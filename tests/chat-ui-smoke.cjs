@@ -45,8 +45,9 @@ async function run() {
     await page.goto(url.href);
     const bridge = (await api("bridge/start", {kind:"web"})).id;
     const peer = (route, fields={}) => api("bridge/" + route, {bridge, ...fields});
-    async function completedTool(id) {
-      for (let i = 0; i < 80; i++) {
+    async function completedTool(id, timeout=8000) {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
         const status = await peer("status");
         if (status.id === id && status.state === "done") return status;
         await delay(100);
@@ -134,6 +135,72 @@ async function run() {
     await commandCard.locator("summary").click();
     await commandCard.getByText("calibration missing", {exact:true}).waitFor();
 
+    // Run a project-owned fixture with all four command outcomes. The subprocess
+    // writes markers only under the temporary project.
+    const workdir = path.join(project,"资料");
+    fs.writeFileSync(path.join(workdir,"fixture.py"), [
+      "import sys, time", "from pathlib import Path", "case = sys.argv[1]",
+      "Path(case + '.started').write_text('started')",
+      "if case == 'failed':", "    print('temporary command failed')", "    sys.exit(7)",
+      "if case == 'timeout':", "    print('x' * 48000 + 'timeout capture tail', flush=True)",
+      "else:", "    print('before stop', flush=True)",
+      "time.sleep(45)", "Path(case + '.finished').write_text('finished')"
+    ].join("\n"));
+    const executable = process.platform === "win32" ? '"' + python + '"' : "'" + python.replaceAll("'", "'\\''") + "'";
+    const shellLine = name => executable + " fixture.py " + name;
+    const commandRequest = name => JSON.stringify({tool:"command",args:{command:shellLine(name),cwd:"资料"}});
+    const started = name => fs.existsSync(path.join(workdir,name+".started"));
+    async function waitStarted(name) {
+      for (let i = 0; !started(name) && i < 100; i++) await delay(60);
+      assert(started(name),"expected the approved command to start");
+    }
+    async function requestCommand(name) {
+      const question = await ask("验证临时命令 " + name);
+      const ticket = await peer("request",{id:name,text:commandRequest(name)});
+      assert.equal(ticket.state,"pending","every temporary command must get individual approval");
+      await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor();
+      const detail = await page.locator("#review-detail").innerText();
+      assert(detail.includes(shellLine(name)) && detail.includes("资料") && /cmd\.exe|\/bin\/sh/i.test(detail));
+      assert(!started(name));
+      return question;
+    }
+    await api("policy",{mode:"all"});
+    const deniedQuestion = await requestCommand("denied");
+    await page.locator("#cancel").click();
+    assert(JSON.parse((await completedTool("denied")).reply).result.cancelled);
+    assert(!started("denied"));
+    await peer("ack",{id:"denied"});
+    await peer("answer",{id:deniedQuestion,text:"已保留原状态。"});
+
+    const failQuestion = await requestCommand("failed");
+    await page.locator("#execute").click();
+    const failResult = JSON.parse((await completedTool("failed")).reply).result;
+    assert.equal(failResult.exit_code,7); assert.equal(failResult.cwd,"资料"); assert(started("failed"));
+    const failedCard = feed.locator('[data-tool="command"] .tool-card').filter({hasText:"退出码 7"});
+    await failedCard.locator("summary").click(); await failedCard.getByText("temporary command failed",{exact:true}).waitFor();
+    await peer("ack",{id:"failed"}); await peer("answer",{id:failQuestion,text:"已报告失败。"});
+
+    const stoppedQuestion = await requestCommand("chat-stop");
+    await page.locator("#execute").click(); await waitStarted("chat-stop");
+    await page.locator("#command-stop").click();
+    assert(JSON.parse((await completedTool("chat-stop")).reply).result.cancelled);
+    await feed.locator('[data-tool="command"][data-state="interrupted"] .tool-status').filter({hasText:"运行已中止"}).waitFor();
+    assert(!fs.existsSync(path.join(workdir,"chat-stop.finished")));
+    await peer("ack",{id:"chat-stop"}); await peer("answer",{id:stoppedQuestion,text:"已中止命令。"});
+
+    const timeoutQuestion = await requestCommand("timeout");
+    await page.locator("#execute").click();
+    const timeoutResult = JSON.parse((await completedTool("timeout",45000)).reply).result;
+    assert(timeoutResult.timed_out && !timeoutResult.cancelled && timeoutResult.output_truncated &&
+      timeoutResult.output.includes("timeout capture tail"));
+    const timeoutCard = feed.locator('[data-tool="command"] .tool-card').filter({hasText:"执行超时"});
+    await timeoutCard.locator("summary").click();
+    await timeoutCard.locator(".command-result pre").filter({hasText:"timeout capture tail"}).waitFor();
+    await timeoutCard.getByText("聊天记录仅显示部分输出。",{exact:true}).waitFor();
+    await timeoutCard.getByText("工具采集的输出已截断。",{exact:true}).waitFor();
+    await peer("ack",{id:"timeout"}); await peer("answer",{id:timeoutQuestion,text:"执行已超时。"});
+    await api("policy",{mode:"ask"});
+
     await page.setViewportSize({width:390, height:844});
     await page.emulateMedia({reducedMotion:"reduce"});
     await page.reload();
@@ -154,8 +221,28 @@ async function run() {
     assert.equal(await feed.locator("details.tool-card").count(), toolCount);
     await peer("stop", {reason:"绑定的测试标签页已关闭。"});
     await page.getByText("绑定的测试标签页已关闭。", {exact:true}).first().waitFor();
+    await page.setViewportSize({width:1280,height:800});
+    await api("policy",{mode:"all"});
+    await page.locator("#manual-panel>summary").click();
+    async function manualPreview(name) {
+      await page.locator("#desk-request").fill(commandRequest(name)); await page.locator("#desk-preview").click();
+      await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor(); assert(!started(name));
+    }
+    await manualPreview("manual-denied"); await page.locator("#cancel").click();
+    const terminal = page.locator("#manual-command-result");
+    await terminal.getByText("临时命令 · 已拒绝",{exact:true}).waitFor();
+    assert(JSON.parse(await page.locator("#desk-result").textContent()).result.cancelled); assert(!started("manual-denied"));
+    await manualPreview("manual-stop"); await page.locator("#execute").click(); await waitStarted("manual-stop");
+    await page.reload(); await page.locator("#command-stop").click();
+    await terminal.locator("strong").filter({hasText:"运行已中止"}).waitFor();
+    await terminal.getByText("before stop",{exact:true}).waitFor();
+    const manualResult = await page.locator("#desk-result").textContent(); assert(JSON.parse(manualResult).result.cancelled);
+    await page.context().grantPermissions(["clipboard-read","clipboard-write"],{origin:url.origin});
+    await page.locator("#copy-result").click(); assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),manualResult);
+    await page.reload(); await terminal.locator("strong").filter({hasText:"运行已中止"}).waitFor();
+    assert.equal(await page.locator("#desk-result").textContent(),manualResult);
     assert.deepEqual(errors, []);
-    console.log("Packaged chat UI passed desktop and mobile round trips, refresh, approvals, command failure, draft rendering, and disconnect.");
+    console.log("Packaged chat UI passed desktop and mobile round trips, approvals, command denial, nonzero exit, timeout, truncated output, interruption and manual result recovery.");
   } finally {
     if (browser) await browser.close();
     const ended = service.exitCode !== null || service.signalCode !== null

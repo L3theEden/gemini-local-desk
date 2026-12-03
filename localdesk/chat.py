@@ -54,9 +54,9 @@ def _history_result(result, reply):
         field, values = "entries", result["entries"]
         summary = {"tool": "list", "path": result["path"], "truncated": result["truncated"],
                    "entry_count": len(values)}
-    elif result.get("tool") == "run" and isinstance(result.get("output"), str):
+    elif result.get("tool") in {"run", "command"} and isinstance(result.get("output"), str):
         field, values = "output", result["output"]
-        summary = {key: result[key] for key in ("tool", "task", "exit_code", "timed_out",
+        summary = {key: result[key] for key in ("tool", "task", "shell", "cwd", "cancelled", "exit_code", "timed_out",
                                                 "output_truncated", "cleanup_warning")
                    if key in result}
     else:
@@ -65,7 +65,10 @@ def _history_result(result, reply):
     # Fit the largest complete prefix in the history, counting JSON escapes and UTF-8.
     # The transport retains the original reply.
     def encode_prefix(length):
-        return json.dumps({"result": {**summary, field: values[:length]}},
+        visible = values[:length]
+        if result.get("tool") == "command":
+            visible = values[len(values) - length:]
+        return json.dumps({"result": {**summary, field: visible}},
                           ensure_ascii=False, separators=(",", ":"))
 
     low, high = 0, min(len(values), MAX_TOOL_RESULT)

@@ -1,6 +1,7 @@
 """The text exchanged with a chat. No model SDK or remote session is involved."""
 
 import json
+import os
 import re
 
 
@@ -69,13 +70,18 @@ def instructions(task_names, *, context=None, question=""):
 {"tool":"edit","args":{"path":"notes.txt","old_text":"旧片段","new_text":"新片段"}}  精确替换已有文件中的一处。先读相关行，old_text 应含足够上下文以唯一匹配。
 {"tool":"mkdir","args":{"path":"docs"}}  在现有父目录中新建一级目录
 {"tool":"write","args":{"path":"notes.txt","content":"完整的新内容"}}  新建或替换文本，父目录需存在。覆盖前先按 next_start 读完全文，遇到 line_truncated 时改用局部编辑或向用户说明。
-查找和搜索可选 path、limit、offset，grep 另可选 glob 和 case_sensitive。结果给出 next_offset 时可翻页；扫描触及上限时缩小 path。改动后根据用户要求用已配置的检查任务验证，并按实际退出码和输出汇报。""",
+查找和搜索可选 path、limit、offset，grep 另可选 glob 和 case_sensitive。结果给出 next_offset 时可翻页；扫描触及上限时缩小 path。""",
     ]
+    shell = "Windows cmd.exe" if os.name == "nt" else "POSIX /bin/sh"
+    sections.append('{"tool":"command","args":{"command":"git status --short","cwd":"."}}'
+                    f'  在本机 {shell} 运行一条临时命令。cwd 是可选的项目相对目录。用户会核对整条命令，'
+                    '每次批准后才启动。可以用它执行用户所需的构建、测试或检查。等待 result，再根据实际输出和退出码作答。'
+                    '用户拒绝或中止后，停止这项操作；若命令失败，先查看错误再决定下一步。')
     if task_names:
         names = json.dumps(sorted(task_names), ensure_ascii=False)
         sections.append('{"tool":"run","args":{"task":"名称"}}  可运行本机命名任务 ' + names)
     else:
-        sections.append("这个工作台尚未配置命令任务。")
+        sections.append("本次没有预先登记的命名任务，临时命令可以通过 command 逐次提交。")
     if context is None:
         sections.append('还没有取得文件资料。要介绍项目用途、结构或启动方式时，先发送 {"tool":"context","args":{}}。'
                         '用户要列目录时，直接用 list 读取指定目录。')

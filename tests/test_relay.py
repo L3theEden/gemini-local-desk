@@ -31,6 +31,58 @@ class RelayTests(unittest.TestCase):
     def start(self):
         return self.api("bridge/start", kind="web")["id"]
 
+    def test_each_temporary_command_needs_its_own_approval_in_every_mode(self):
+        marker = self.root / "approved.txt"
+        cmd = "echo accepted>>approved.txt"
+        for mode in ("ask", "read", "write", "all"):
+            with self.subTest(mode=mode):
+                self.api("policy", mode=mode)
+                bridge = self.start()
+                rejected = self.send(bridge, "reject", "command", command=cmd)
+                self.assertIn(cmd, rejected["preview"]["detail"])
+                self.assertFalse(marker.exists())
+                self.api("cancel", id=rejected["preview"]["id"])
+                self.assertFalse(marker.exists())
+                self.assertRaises(RequestError, self.api, "execute", id=rejected["preview"]["id"])
+                self.api("bridge/ack", bridge=bridge, id="reject")
+                proposal = self.send(bridge, "confirm", "command", command=cmd)
+                key = proposal["preview"]["id"]
+                self.assertNotEqual(key, rejected["preview"]["id"])
+                self.assertRaises(RequestError, self.api, "execute", id=key, command="echo changed")
+                self.assertEqual(self.api("execute", id=key)["result"]["exit_code"], 0)
+                self.assertRaises(RequestError, self.api, "execute", id=key)
+                self.assertEqual(marker.read_text().strip(), "accepted")
+                self.api("bridge/stop", bridge=bridge)
+                marker.unlink()
+
+    def test_manual_cancel_and_concurrent_receipts_are_bound_to_approved_ticket(self):
+        self.api("policy", mode="all")
+        def preview():
+            return self.api("preview", text=request("command", command="echo example"))["id"]
+        one, two = preview(), preview()
+        started = threading.Event()
+
+        def execute(plan, *, cancel_event):
+            started.set()
+            self.assertTrue(cancel_event.wait(4))
+            return {"cancelled": True, "timed_out": False, "exit_code": None, "output": "before stop"}
+
+        with patch.object(self.desk.engine, "execute", side_effect=execute), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.api, "execute", id=one)
+            self.assertTrue(started.wait(3))
+            self.assertEqual(self.api("overview")["command"], {"id": one, "stopping": False})
+            self.assertEqual(self.api("command/result", id=one), {"state":"running"})
+            self.assertRaises(RequestError, self.api, "execute", id=two)
+            self.assertRaises(RequestError, self.api, "command/stop", id=two)
+            self.assertRaises(RequestError, self.api, "execute", id=one)
+            self.api("command/stop", id=one)
+            result = future.result(4)["result"]
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(self.api("command/result", id=one), {"state":"done", "result":result})
+        self.assertIsNone(self.api("overview")["command"])
+        self.assertRaises(RequestError, self.api, "command/stop", id=one)
+        self.assertTrue(self.api("cancel", id=two)["result"]["cancelled"])
+
     def send(self, bridge, message, tool, **args):
         return self.api("bridge/request", bridge=bridge, id=message, text=request(tool, **args))
 

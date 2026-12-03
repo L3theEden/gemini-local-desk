@@ -13,8 +13,10 @@ import secrets
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -25,6 +27,7 @@ from . import search
 MAX_FILE = 128 * 1024
 MAX_READ = 32 * 1024
 MAX_OUTPUT = 32 * 1024
+MAX_COMMAND = 4 * 1024
 TASK_TIMEOUT = 30
 MAX_ENTRIES = 200
 MAX_SCAN = 4000
@@ -221,6 +224,57 @@ class _Plan:
     task: str = ""
     argv: tuple = ()
     original_digest: bytes = b""
+    shell: str = ""
+
+
+def _command_text(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_COMMAND:
+        raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
+    if any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in value):
+        raise ValueError("命令中含有控制字符、不可见格式字符或换行。")
+    if len(value.encode("utf-8")) > MAX_COMMAND:
+        raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
+    return value
+
+
+def _system_shell():
+    if POSIX:
+        return "/bin/sh"
+    import ctypes
+    from ctypes import wintypes
+
+    directory = ctypes.create_unicode_buffer(32768)
+    get_system_dir = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW
+    get_system_dir.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    get_system_dir.restype = wintypes.UINT
+    length = get_system_dir(directory, len(directory))
+    if not 0 < length < len(directory):
+        raise OSError("无法定位 Windows 系统命令解释器。")
+    return str(Path(directory.value) / "cmd.exe")
+
+
+# Run an isolated stdlib interpreter before entering the approved shell. This
+# avoids Python preexec_fn in the threaded server. On POSIX the open descriptor
+# pins the directory across renames. A Windows process holds its current
+# directory while it verifies its identity and starts cmd.exe in that directory.
+_ENTER_POSIX_DIRECTORY = """\
+import os, sys
+fd = int(sys.argv[1])
+os.fchdir(fd)
+os.close(fd)
+shell, command = sys.argv[2:]
+os.execv(shell, [shell, "-c", command])
+"""
+_ENTER_WINDOWS_DIRECTORY = """\
+import os, subprocess, sys
+device, inode, shell, command = sys.argv[1:]
+cwd = os.stat(os.getcwd())
+if (cwd.st_dev, cwd.st_ino) != (int(device), int(inode)):
+    sys.exit("Working directory changed after approval.")
+os.environ["COMSPEC"] = shell
+args = '"' + shell + '" /d /s /c "' + command + '"'
+sys.exit(subprocess.call(args, executable=shell))
+"""
 
 
 def _task_argv(argv, root):
@@ -309,7 +363,8 @@ class Engine:
         if isinstance(tool, str) and tool in search.FIELDS:
             return search.prepare(tool, args)
         fields = {"context": set(), "mkdir": {"path"}, "list": {"path"}, "read": {"path", "start", "limit"},
-                  "write": {"path", "content"}, "edit": {"path", "old_text", "new_text"}, "run": {"task"}}
+                  "write": {"path", "content"}, "edit": {"path", "old_text", "new_text"}, "run": {"task"},
+                  "command": {"command", "cwd"}}
         if not isinstance(tool, str) or tool not in fields:
             raise ValueError("未知工具。")
         if not isinstance(args, dict) or set(args) - fields[tool]:
@@ -318,6 +373,16 @@ class Engine:
             return ({"title": "读取项目概览", "detail": "列出根目录至多 32 项，摘取一份 README 的前 32 行（最多 3 KiB）。"
                      "没有可用的 README 时，只摘取一份项目清单里的名称和描述。"},
                     _Plan(tool))
+        if tool == "command":
+            command = _command_text(args.get("command"))
+            cwd = _relative(args.get("cwd", "."), allow_root=True)
+            shell = _system_shell()
+            with self._directory(PurePosixPath(cwd).parts) as (base, fd):
+                st = os.fstat(fd) if fd is not None else base.stat()
+            options = "-c" if POSIX else "/d /s /c"
+            detail = f"Shell  {shell} {options}\n工作目录  {cwd}\n\n{command}"
+            return ({"title": f"运行命令 · {cwd}", "detail": detail},
+                    _Plan(tool, cwd, content=command, shell=shell, revision=(st.st_dev, st.st_ino)))
         if tool == "run":
             name = args.get("task")
             if not isinstance(name, str) or name not in self.tasks:
@@ -368,7 +433,7 @@ class Engine:
                 _Plan(tool, path, content=content, revision=revision,
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
 
-    def execute(self, approval_state):
+    def execute(self, approval_state, *, cancel_event=None):
         plan = approval_state
         if isinstance(plan, search.SearchPlan):
             return search.execute(self, plan)
@@ -378,8 +443,23 @@ class Engine:
             return self._context()
         if plan.tool == "run":
             with self._directory(()):
-                return _run_task(plan.task, plan.argv, self.root)
+                return {"task": plan.task, **_run_process(plan.argv, self.root)}
         parts = PurePosixPath(plan.path).parts
+        if plan.tool == "command":
+            with self._directory(parts) as (base, fd):
+                st = os.fstat(fd) if fd is not None else base.stat()
+                if (st.st_dev, st.st_ino) != plan.revision:
+                    raise ValueError("工作目录自预览后已变化，请重新预览。")
+                if fd is not None:
+                    args = [_ENTER_POSIX_DIRECTORY, str(fd), plan.shell, plan.content]
+                    cwd, pass_fds = None, (fd,)
+                else:
+                    args = [_ENTER_WINDOWS_DIRECTORY, str(st.st_dev), str(st.st_ino),
+                            plan.shell, plan.content]
+                    cwd, pass_fds = base, ()
+                result = _run_process([sys.executable, "-I", "-S", "-c", *args], cwd,
+                                      command=True, cancel_event=cancel_event, pass_fds=pass_fds)
+            return {"cwd": plan.path, "shell": plan.shell, **result}
         if plan.tool == "list":
             with self._directory(parts) as (base, fd):
                 return self._list(plan.path, fd if fd is not None else base)
@@ -515,11 +595,11 @@ def _kill_task(proc):
                         proc.kill()
                     except PermissionError as exc:
                         if proc.poll() is None:
-                            raise OSError(f"系统拒绝终止命名任务进程 {proc.pid}。") from exc
+                            raise OSError(f"系统拒绝终止进程 {proc.pid}。") from exc
                 return f"主进程已结束或收到停止信号，系统拒绝确认进程组 {proc.pid} 已全部停止。"
     else:
         if proc.poll() is None:
-            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+            taskkill = Path(_system_shell()).with_name("taskkill.exe")
             try:
                 subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -592,12 +672,32 @@ def _pipe_reader(pipe):
     return read
 
 
-def _run_task(name, argv, root):
-    proc = subprocess.Popen(argv, cwd=root, shell=False, stdin=subprocess.DEVNULL,
+def _command_output(raw, truncated):
+    # A tail cut can begin partway through a UTF-8 code point.
+    start = 0
+    if truncated:
+        while start < min(3, len(raw)) and 0x80 <= raw[start] < 0xc0:
+            start += 1
+    try:
+        text = raw[start:].decode("utf-8")
+    except UnicodeDecodeError:
+        # Many Windows command-line programs still write the OEM code page.
+        text = raw.decode("utf-8" if POSIX else "oem", errors="replace")
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_OUTPUT:
+        return encoded[-MAX_OUTPUT:].decode("utf-8", errors="ignore"), True
+    return text, truncated
+
+
+def _run_process(argv, cwd, *, command=False, cancel_event=None, pass_fds=()):
+    if cancel_event is not None and cancel_event.is_set():
+        return {"exit_code": None, "timed_out": False, "cancelled": True,
+                "output_truncated": False, "output": ""}
+    proc = subprocess.Popen(argv, cwd=cwd, shell=False, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
-                            start_new_session=POSIX)
+                            start_new_session=POSIX, pass_fds=pass_fds)
     output = bytearray()
-    truncated = timed_out = False
+    truncated = timed_out = cancelled = False
     deadline = time.monotonic() + TASK_TIMEOUT
     job = None
     cleanup_warning = None
@@ -607,29 +707,40 @@ def _run_task(name, argv, root):
         with proc.stdout as stream:
             read = _pipe_reader(stream)
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
                     break
-                chunk = read(min(8192, MAX_OUTPUT + 1 - len(output)))
+                chunk = read(8192) if read is not None else b""
                 if chunk:
                     output.extend(chunk)
                     if len(output) > MAX_OUTPUT:
                         truncated = True
-                        break
+                        if not command:
+                            break
+                        # Continue draining builds and tests so their actual exit
+                        # status and last diagnostic lines are available.
+                        del output[:-MAX_OUTPUT]
+                    continue
                 elif chunk == b"":
-                    try:
-                        proc.wait(timeout=remaining)
-                    except subprocess.TimeoutExpired:
-                        timed_out = True
-                    break
+                    # A process can close stdout and continue running. Keep
+                    # polling it so that a later stop request stays responsive.
+                    read = None
+                    if proc.poll() is not None:
+                        break
                 elif proc.poll() is not None:
                     # Main process exited but a descendant still owns the pipe.
                     # Close our end here; a detached process cannot strand a reader.
                     truncated = True
                     break
+                delay = min(0.02, remaining)
+                if cancel_event is not None:
+                    cancel_event.wait(delay)
                 else:
-                    time.sleep(min(0.02, remaining))
+                    time.sleep(delay)
     finally:
         if job is not None:
             kernel, handle = job
@@ -637,12 +748,21 @@ def _run_task(name, argv, root):
                 kernel.TerminateJobObject(handle, 1)
             finally:
                 kernel.CloseHandle(handle)
-        if (POSIX and (truncated or timed_out)) or proc.poll() is None:
+        if (POSIX and (command or truncated or timed_out)) or proc.poll() is None:
             cleanup_warning = _kill_task(proc)
         proc.wait()
-    result = {"task": name, "exit_code": proc.returncode, "timed_out": timed_out,
+    if command and not POSIX and job is None and not cleanup_warning:
+        cleanup_warning = "系统未允许工作台跟踪整个命令进程树，后台子进程的停止状态无法确认。"
+    raw = bytes(output[:MAX_OUTPUT])
+    if command:
+        decoded, truncated = _command_output(raw, truncated)
+    else:
+        decoded = raw.decode("utf-8", errors="replace")
+    result = {"exit_code": proc.returncode, "timed_out": timed_out,
               "output_truncated": truncated,
-              "output": bytes(output[:MAX_OUTPUT]).decode("utf-8", errors="replace")}
+              "output": decoded}
+    if command:
+        result["cancelled"] = cancelled
     if cleanup_warning:
         result["cleanup_warning"] = cleanup_warning
     return result

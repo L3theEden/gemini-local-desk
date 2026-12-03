@@ -108,8 +108,26 @@ const ChatView = (() => {
     flush();
     return parent;
   }
-  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal"};
-  const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",error:"未成功",expired:"已过期",stopped:"已停止"};
+  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal"};
+  const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",interrupted:"运行已中止",error:"未成功",expired:"已过期",stopped:"已停止"};
+  function commandStatus(result, state) {
+    const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
+    const exit = Number.isInteger(result?.exit_code) ? "退出码 " + result.exit_code : "";
+    const reason = interrupted ? "运行已中止" : result?.timed_out ? "执行超时" : "";
+    return [reason,exit].filter(Boolean).join(" · ") || states[state] || state;
+  }
+  function commandView(result, historyClipped=false) {
+    const view = node("div","command-result");
+    if (typeof result.output === "string") {
+      view.append(node("h3","","命令输出"),node("pre","output",reviewText(result.output) || "（无输出）"));
+    } else if (result.error || result.message) {
+      view.append(node("p","command-message",reviewText(result.error || result.message)));
+    }
+    if (historyClipped) view.append(node("p","","聊天记录仅显示部分输出。"));
+    if (result.output_truncated) view.append(node("p","","工具采集的输出已截断。"));
+    if (result.cleanup_warning) view.append(node("p","command-message",reviewText(result.cleanup_warning)));
+    return view;
+  }
   function directoryRows(entries) {
     const list = node("ul","directory-entries");
     for (const entry of entries) {
@@ -176,9 +194,8 @@ const ChatView = (() => {
     const listed = row.tool === "list" && row.state === "executed" &&
       (Array.isArray(result?.entries) || (!result && row.result_truncated));
     if (listed) card.dataset.directory = "true";
-    const exit = row.tool === "run" && Number.isInteger(result?.exit_code);
-    const status = [result?.timed_out ? "执行超时" : "", exit ? "退出码 " + result.exit_code : ""]
-      .filter(Boolean).join(" · ") || states[row.state] || row.state;
+    const processTool = row.tool === "run" || row.tool === "command";
+    const status = processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
     badge.append(icon(row.state === "executed" ? "check" : row.state === "error" ? "warning" : "clock"), status);
     arrow.append(icon("chevron"));
     summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
@@ -190,10 +207,10 @@ const ChatView = (() => {
       if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
     }
     if (listed) body.append(directoryView(result,row.result_truncated));
+    else if (processTool && result) body.append(commandView(result,row.result_truncated));
     else if (row.result) {
-      const command = row.tool === "run" && typeof result?.output === "string";
-      const raw = result?.error ?? (command ? result.output : null) ?? (result ? JSON.stringify(result,null,2) : row.result);
-      body.append(node("h3","",command ? "命令输出" : "执行结果"),node("pre","output",reviewText(raw) || "（无输出）"));
+      const raw = result?.error ?? (result ? JSON.stringify(result,null,2) : row.result);
+      body.append(node("h3","","执行结果"),node("pre","output",reviewText(raw) || "（无输出）"));
       if (row.result_truncated) body.append(node("p","","聊天记录仅显示部分输出。"));
       if (result?.output_truncated || result?.truncated) body.append(node("p","","工具采集的输出已截断。"));
     }
@@ -233,6 +250,7 @@ const ChatView = (() => {
       const el = node("article","message " + (m.role === "tool" ? "tool-entry" : m.role + "-message"));
       el.dataset.messageId = m.id; el.dataset.role = m.role;
       if (m.state) el.dataset.state = m.state;
+      if (m.role === "tool") el.dataset.tool = m.tool;
       if (m.preview_id) el.dataset.previewId = m.preview_id;
       if (m.role === "user") {
         el.append(node("div","user-bubble",m.text));
@@ -270,5 +288,5 @@ const ChatView = (() => {
     for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
   }
   document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
-  return {render, detail, reviewText, directoryView};
+  return {render, detail, reviewText, directoryView, commandStatus, commandView};
 })();

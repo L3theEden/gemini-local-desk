@@ -91,6 +91,11 @@ def main():
             assert settings.read_bytes() == b"SHIFTS = 18\n"
             checked = turn("run", {"task": "check"}, approval=True)
             assert checked["exit_code"] == 0 and checked["output"].strip() == "verified"
+            api("policy", {"mode": "all"})
+            command = turn("command", {"command": "echo locally-approved", "cwd": "."}, approval=True)
+            assert command["exit_code"] == 0 and command["output"].strip() == "locally-approved"
+            assert not command["cancelled"] and not command["timed_out"]
+            api("policy", {"mode": "read"})
             turn("mkdir", {"path": "docs"}, approval=True)
             turn("write", {"path": "docs/result.txt", "content": "verified"}, approval=True)
             assert (root / "docs/result.txt").read_bytes() == b"verified"

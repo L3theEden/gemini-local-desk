@@ -4,15 +4,15 @@
 
 主程序是一个 Python 单文件包，使用 Python 3.9+ 和系统标准库。Mac App 通过 macOS 辅助功能连接，网页版通过可选扩展连接。两种方式都使用普通聊天和已有账号。
 
-[下载 v0.4.1](https://github.com/L3theEden/gemini-local-desk/releases/tag/v0.4.1) · [网页对话和异常处理](docs/agent-chat.md) · [Mac App 使用说明](docs/mac-app.md) · [网页扩展](extension/README.md) · [接入方式调研](docs/approach.md)
+[稳定版下载](https://github.com/L3theEden/gemini-local-desk/releases/latest) · [通往 1.0 的版本与验收记录](docs/1.0.md) · [网页对话和异常处理](docs/agent-chat.md) · [Mac App 使用说明](docs/mac-app.md) · [网页扩展](extension/README.md) · [接入方式调研](docs/approach.md)
 
 ## 在一个项目里试用
 
 **在 Mac 上双击启动**
 
-下载并解压 [Mac 工作台](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.1/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command`，在弹出的窗口选择你想让 Gemini 介绍的项目文件夹。在工作台的工作区设置中可核对目录。需要本机已安装 Python 3.9 或更高版本。
+下载并解压 [Mac 工作台](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command`，在弹出的窗口选择你想让 Gemini 介绍的项目文件夹。在工作台的工作区设置中可核对目录。需要本机已安装 Python 3.9 或更高版本。
 
-也可以下载 [gemini-local-desk.pyz](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.1/gemini-local-desk.pyz)，在下载目录打开终端。把下面的示例路径换成要处理的项目目录。
+也可以下载 [gemini-local-desk.pyz](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk.pyz)，在下载目录打开终端。把下面的示例路径换成要处理的项目目录。
 
 **macOS 或 Linux**
 
@@ -41,16 +41,16 @@ py -3 .\gemini-local-desk.pyz "C:\work\project"
 
 ### 使用 Gemini 网页
 
-下载并解压 [网页扩展](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.1/gemini-local-desk-extension.zip)，在桌面 Chrome 或 Edge 加载解压后的扩展目录。首次使用时，分别在本机工作台和目标 Gemini 聊天页打开扩展，按提示配对这两个标签页。回到工作台选择 **网页版**，输入要问的问题并发送。后续的提问、回答、审批和工具结果都可以在工作台处理。保留绑定的 Gemini 标签页。[扩展安装与操作说明](extension/README.md)
+下载并解压 [网页扩展](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk-extension.zip)，在桌面 Chrome 或 Edge 加载解压后的扩展目录。首次使用时，分别在本机工作台和目标 Gemini 聊天页打开扩展，按提示配对这两个标签页。回到工作台选择 **网页版**，输入要问的问题并发送。后续的提问、回答、审批和工具结果都可以在工作台处理。保留绑定的 Gemini 标签页。[扩展安装与操作说明](extension/README.md)
 
 ### 四种批准方式
 
 | 工作台设置 | 自动执行 | 仍需本次确认 |
 | --- | --- | --- |
 | 每次批准（启动默认） | 无 | 每项操作 |
-| 只读批准 | 项目概览、列目录、查找、搜索、读文件 | 局部编辑、写文件、创建目录、运行任务 |
-| 读写批准 | 全部文件和目录工具 | 运行任务 |
-| 全部允许 | 全部文件和目录工具、已配置的命名任务 | 无 |
+| 只读批准 | 项目概览、列目录、查找、搜索、读文件 | 局部编辑、写文件、创建目录、运行任务、临时命令 |
+| 读写批准 | 全部文件和目录工具 | 运行任务、临时命令 |
+| 全部允许 | 全部文件和目录工具、已配置的命名任务 | 每条临时命令 |
 
 设置只在本次工作台进程中生效。在工作台可随时更改，新的设置适用于新请求，屏幕上已有的待审请求仍按原决定处理。需要手动传递特定消息时，停止自动连接后展开 **手动传递**。
 
@@ -58,7 +58,9 @@ py -3 .\gemini-local-desk.pyz "C:\work\project"
 
 ## 让 Gemini 运行项目命令
 
-启动时用 `--tasks` 指定一份本机配置。默认任务列表为空。比如将下面的内容保存成项目目录之外的 `tasks.json`，即可允许 Gemini 查看 Git 工作区状态。需要本机已安装 Git。
+从 v0.5 起，可以直接说「请提出一条命令运行这个项目的测试，等我确认」。工作台会展示完整命令、解释器和工作目录。点确认才会启动，也可以拒绝。运行中可以中止，结束后可以看退出码和输出。每次新提议都需要重新确认，包括使用「全部允许」时。
+
+常用的固定命令可以登记为命名任务。启动时用 `--tasks` 指定配置，默认任务列表为空。例如，把下面的内容保存为项目目录之外的 `tasks.json`，即可让 Gemini 按任务名查看 Git 工作区状态。
 
 ```json
 {
@@ -72,7 +74,7 @@ python3 gemini-local-desk.pyz "/path/to/project" --tasks "/path/to/tasks.json"
 
 现在可以在聊天里说「运行 git-status，告诉我哪些文件还没提交」。要加入项目测试，可在配置中登记测试程序和固定参数。优先使用可执行程序的绝对路径，尤其是在 Windows 上。修改配置后重启工作台即可生效。[Git 任务示例](examples/tasks.json)
 
-模型只选择任务名。需要批准时，工作台显示实际程序和固定参数。任务以启动者的系统权限运行，工作目录为选定项目；运行测试也会执行项目里的测试代码。只给信任的项目启用这类任务。
+命名任务使用固定的程序和参数。临时命令使用本机系统 Shell，可使用管道、重定向和程序参数。两种命令都以启动工作台的系统用户权限运行。项目目录是命令的起始位置，命令调用的程序仍能访问该账户有权限的其他资源。
 
 ## 能力与边界
 
@@ -86,6 +88,7 @@ python3 gemini-local-desk.pyz "/path/to/project" --tasks "/path/to/tasks.json"
 | `edit` | 将已有文件中的一处精确原文替换为新文本，保留文件其余内容。可以在聊天里用普通换行编辑 Windows CRLF 文本，写回时保留 CRLF。原文未匹配、匹配多处或审批后文件已变化时，会返回原因供核对。 |
 | `mkdir` | 在已有的父目录下建一级目录。可以接着用 `write` 创建文件。 |
 | `write` | 在已有目录中新建或替换 128 KiB 以内的 UTF-8 文本。需要批准时显示差异，写入前检查文件版本，再原子替换。 |
+| `command` | 提出一条临时 Shell 命令，可指定项目内的工作目录。每条都须确认，支持用户中止，默认时限 30 秒，最多保留 32 KiB 输出末尾。 |
 | `run` | 运行一个固定参数的命名任务。返回退出码、合并的标准输出与错误输出、超时和截断标记。默认上限为 30 秒、32 KiB 输出。 |
 
 文件工具使用项目相对路径，过滤点开头的名称、常见密钥名称、链接和特殊文件。过滤基于名称，普通文件仍可能含有敏感内容。自动连接会把工具结果发给绑定的 Gemini 聊天。若需逐字挑选回传内容，可选手动传递。

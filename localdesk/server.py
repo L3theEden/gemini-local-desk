@@ -34,6 +34,9 @@ class DeskServer(ThreadingHTTPServer):
         self.work_lock = threading.Lock()
         self.execution_lock = threading.Lock()
         self.lifecycle_lock = threading.RLock()
+        self.active_command = None
+        self.last_manual_command = None
+        self.closing = False
         static = files("localdesk").joinpath("static")
         self.assets = {}
         for route, name, mime in (("/", "index.html", "text/html"),
@@ -49,6 +52,7 @@ class DeskServer(ThreadingHTTPServer):
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/execute": {"id"}, "/api/cancel": {"id"},
+                  "/api/command/stop": {"id"}, "/api/command/result": {"id"},
                   "/api/bridge/start": {"kind"}, "/api/bridge/status": {"bridge"},
                   "/api/bridge/request": {"bridge", "id", "text"},
                   "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
@@ -83,7 +87,12 @@ class DeskServer(ThreadingHTTPServer):
             if route in ("/api/session", "/api/overview"):
                 live = self.bridge if self.bridge and not self.bridge.stopped else None
                 meta = {"id": live.id, "kind": live.kind} if live else None
+                command = None
+                if self.active_command:
+                    key, op = self.active_command
+                    command = {"id": key, "stopping": op.cancel_event.is_set()}
                 overview = {"mode": self.mode, "bridge": meta,
+                            "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
                 if route == "/api/session":
                     return {**self.session_info, **overview}
@@ -98,6 +107,17 @@ class DeskServer(ThreadingHTTPServer):
                     raise RequestError(400, "未知审批模式。")
                 self.mode = mode
                 return {"mode": mode}
+            if route == "/api/command/stop":
+                if not self.active_command or body["id"] != self.active_command[0]:
+                    raise RequestError(409, "这次命令已结束或已更换。")
+                self.active_command[1].cancel_event.set()
+                return {"ok": True}
+            if route == "/api/command/result":
+                if self.active_command and body["id"] == self.active_command[0] and not self.active_command[1].bridge:
+                    return {"state": "running"}
+                if self.last_manual_command and body["id"] == self.last_manual_command[0]:
+                    return {"state": "done", "result": self.last_manual_command[1]}
+                raise RequestError(409, "本机没有这次手动命令的结果。")
             if route == "/api/preview":
                 response = self._prepare(parse_request(body["text"]))
             elif route in ("/api/execute", "/api/cancel"):
@@ -175,6 +195,8 @@ class DeskServer(ThreadingHTTPServer):
                     return {"ok": True, **bridge.status(self.mode)}
                 if reason:
                     reason = str(reason)[:2000]
+                if self.active_command and self.active_command[1].bridge is bridge:
+                    self.active_command[1].cancel_event.set()
                 bridge.chat.stop(reason, bridge.turn)
                 bridge.stopped = True
                 bridge.turn = None
@@ -240,7 +262,7 @@ class DeskServer(ThreadingHTTPServer):
         if bridge:
             bridge.turn.title = public["title"]
             bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
-        if tool in POLICIES[self.mode]:
+        if tool != "command" and tool in POLICIES[self.mode]:
             return op
         if len(self.pending) >= self.max_pending:
             raise RequestError(429, "待确认请求过多，请取消已有预览或等待五分钟。")
@@ -251,19 +273,43 @@ class DeskServer(ThreadingHTTPServer):
     def _consume(self, key, cancel):
         if not isinstance(key, str) or key not in self.pending:
             raise RequestError(409, "预览已过期、已取消或已执行，请重新预览。")
-        op = self.pending.pop(key).operation
+        op = self.pending[key].operation
+        if not cancel and op.tool == "command":
+            if self.active_command or self.closing:
+                raise RequestError(409, "工作台正在关闭或上一条临时命令尚未结束。")
+            op.cancel_event = threading.Event()
+            self.active_command = (key, op)
+            if not op.bridge:
+                self.last_manual_command = None
+        del self.pending[key]
         if op.bridge:
             op.bridge.turn.preview = None
         if not cancel:
             if op.bridge:
                 op.bridge.chat.tool(op.bridge.turn.entry, "running")
             return op
+        result = {"tool": op.tool, "cancelled": True, "message": "用户拒绝了本次操作。"}
         if op.bridge:
-            op.bridge.finish({"tool": op.tool, "cancelled": True, "message": "用户取消了本次操作。"},
-                             "cancelled")
+            op.bridge.finish(result, "cancelled")
+        elif op.tool == "command":
+            return {"ok": True, "result": result}
         return {"ok": True}
 
     def _perform(self, op, reply_to_transport):
+        if op.cancel_event is None:
+            return self._execute(op, reply_to_transport)
+        result = None
+        try:
+            response = self._execute(op, reply_to_transport)
+            result = response["result"]
+            return response
+        finally:
+            with self.work_lock:
+                if result is not None and not op.bridge:
+                    self.last_manual_command = (self.active_command[0], result)
+                self.active_command = None
+
+    def _execute(self, op, reply_to_transport):
         # Keep commands in order without blocking stop, status, or the policy controls.
         # Operations waiting behind another command must recheck their bridge before starting.
         with self.execution_lock:
@@ -271,11 +317,17 @@ class DeskServer(ThreadingHTTPServer):
                 with self.work_lock:
                     self._match(op.bridge.id)
             try:
-                result = {"tool": op.tool, **self.engine.execute(op.state)}
-                failed_run = op.tool == "run" and (result.get("timed_out") or result.get("exit_code", 0) != 0)
+                if op.cancel_event is None:
+                    output = self.engine.execute(op.state)
+                else:
+                    output = self.engine.execute(op.state, cancel_event=op.cancel_event)
+                result = {"tool": op.tool, **output}
+                failed_run = op.tool in {"run", "command"} and (result.get("timed_out") or result.get("exit_code", 0) != 0)
                 outcome = "error" if failed_run else "executed"
+                if op.tool == "command" and result.get("cancelled"):
+                    outcome = "interrupted"
             except Exception as exc:
-                if not op.bridge:
+                if not op.bridge and op.tool != "command":
                     if isinstance(exc, (ValueError, OSError)):
                         raise
                     raise RequestError(500, "本机工具执行失败。") from exc
@@ -289,6 +341,13 @@ class DeskServer(ThreadingHTTPServer):
                     if reply_to_transport:
                         return op.bridge.turn.snapshot()
         return {"result": result}
+
+    def server_close(self):
+        with self.work_lock:
+            self.closing = True
+            if self.active_command:
+                self.active_command[1].cancel_event.set()
+        super().server_close()
 
 
 class DeskHandler(BaseHTTPRequestHandler):

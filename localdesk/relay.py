@@ -3,6 +3,7 @@
 import hashlib
 import json
 import secrets
+import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -107,6 +108,7 @@ class Operation:
     state: object
     tool: str
     bridge: Optional[Bridge] = None
+    cancel_event: Optional[threading.Event] = None
 
 
 @dataclass

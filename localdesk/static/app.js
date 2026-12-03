@@ -15,6 +15,7 @@ let mode = "ask", source = null, macAvailable = false, paired = false, bridge = 
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
 let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, again = false, generation = 0;
+let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
 
 function takeSessionToken() {
   const key = "gemini-local-desk.token";
@@ -27,6 +28,16 @@ function takeSessionToken() {
   try { return sessionStorage.getItem(key); } catch { return null; }
 }
 const token = takeSessionToken();
+const manualCommandKey = "gemini-local-desk.manual-command";
+let manualCommandId;
+try {manualCommandId = sessionStorage.getItem(manualCommandKey);} catch { /* Memory still works. */ }
+function rememberManualCommand(id) {
+  manualCommandId = id; renderedManualId = null;
+  try {
+    if (id) sessionStorage.setItem(manualCommandKey,id);
+    else sessionStorage.removeItem(manualCommandKey);
+  } catch { /* The current page can still receive the result. */ }
+}
 async function api(action, body={}) {
   let response;
   try {
@@ -55,7 +66,8 @@ function feedback(text) {
 function connection(state,text) { $("connection").dataset.state = state; $("connection-label").textContent = text; }
 function report(error, prefix="", action="") {
   if ([401,403].includes(error.status)) {
-    ready = false; bridge = null; lastError = "";
+    ready = false; bridge = null; activeCommand = null; lastError = "";
+    rememberManualCommand(null);
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
     setTicket(null); clearManualResult();
     $("desk-prompt").textContent = ""; $("prompt-details").hidden = true;
@@ -129,7 +141,7 @@ function controls() {
   start.textContent = (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
   $("policy-options").disabled = locked || changingPolicy;
-  $("question-help").textContent = mode === "ask" ? "每次批准后才读取或修改项目。" : mode === "read" ? "自动读取目录和 README，修改前询问。" : mode === "write" ? "自动读写文件，命名任务执行前询问。连接时可读取 README。" : "自动执行文件操作及命名任务。连接时可读取 README。";
+  $("question-help").textContent = mode === "ask" ? "每次批准后才读取、修改项目或运行命令。" : mode === "read" ? "自动读取目录和 README，修改或运行命令前询问。" : mode === "write" ? "自动读写文件，命名任务与临时命令执行前询问。连接时可读取 README。" : "自动执行文件操作及已登记的命名任务。临时命令仍需逐条批准。连接时可读取 README。";
   if (!changingPolicy) {
     for (const radio of document.querySelectorAll("input[name=policy]")) radio.checked = mode === radio.value;
   }
@@ -140,8 +152,16 @@ function controls() {
   $("copy-prompt").disabled = !$("desk-prompt").textContent;
   $("execute").disabled = $("cancel").disabled = locked || !!task || !ticket;
   $("execute").textContent = task === "approve" ? "正在执行…" : "确认执行";
+  if (ticket?.tool === "command" && activeCommand && activeCommand.id !== ticket.id) {
+    $("execute").disabled = true;
+    $("execute").textContent = "等待上一条命令结束";
+  }
   for (const suggestion of document.querySelectorAll("[data-prompt]")) suggestion.disabled = !ready;
-  review.hidden = !ticket;
+  review.hidden = !ticket || (ticket.tool === "command" && activeCommand?.id === ticket.id);
+  $("command-active").hidden = !activeCommand;
+  const stopping = !!activeCommand && (activeCommand.stopping || stoppingId === activeCommand.id);
+  $("command-progress").textContent = stopping ? "正在中止临时命令…" : "临时命令已批准，等待执行结果…";
+  $("command-stop").disabled = locked || !activeCommand || stopping;
 }
 function notifyApproval() {
   if (!document.hidden || !$("notify-pending").checked || !("Notification" in window) || Notification.permission !== "granted") return;
@@ -154,13 +174,16 @@ function notifyApproval() {
 function clearManualResult() {
   $("result-panel").hidden = true; $("desk-result").textContent = ""; $("intro-text").textContent = "";
   $("manual-directory-result").replaceChildren(); $("manual-directory-result").hidden = true;
+  $("manual-command-result").replaceChildren(); $("manual-command-result").hidden = true;
 }
 function setTicket(next,origin) {
   if (ticket?.id === next?.id) return;
   ticket = next; ticketSource = next ? origin : null;
   if (next) {
     clearManualResult();
-    $("review-heading").textContent = origin === "manual" ? "确认手动请求" : "允许此次操作？";
+    $("review-heading").textContent = next.tool === "command" ? "允许执行这条临时命令？" :
+      next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
+    $("command-review-note").hidden = next.tool !== "command";
     $("review-title").textContent = ChatView.reviewText(next.title);
     $("tool-label").textContent = next.tool;
     ChatView.detail($("review-detail"),next.tool,next.detail);
@@ -177,7 +200,11 @@ function mountReview() {
   $("review-title").hidden = !!target;
 }
 function applyOverview(data) {
-  if (data.bridge && data.bridge.id !== bridge?.id && ticketSource !== "manual") clearManualResult();
+  if (data.bridge && data.bridge.id !== bridge?.id) {
+    rememberManualCommand(null);
+    if (ticketSource !== "manual") clearManualResult();
+  }
+  activeCommand = data.command || null;
   bridge = data.bridge;
   if (!changingPolicy && data.mode) mode = data.mode;
   macAvailable = !!data.mac_available;
@@ -239,6 +266,7 @@ async function refresh() {
     if (localOffline) {localOffline = false; notice();}
     connection("ok","本机已连接");
     renderChat(!h.unchanged);
+    void recoverManualCommand();
     if (follow && (previousCount !== historyData.messages.length || !h.unchanged && historyData.draft)) scroller.scrollTop = scroller.scrollHeight;
   } catch (err) {
     if (ready && !localOffline) {
@@ -392,22 +420,46 @@ function projectQuestion(info) {
   else if (info.manifest) parts.push([info.manifest.path,info.manifest.name,info.manifest.description].filter(Boolean).join("\n"));
   return [...parts,...info.warnings,field.value.trim() || $("question-example").dataset.prompt].join("\n\n");
 }
-function showResult(response) {
+function showResult(response, focus=true) {
   $("desk-result").textContent = JSON.stringify(response,null,2);
   const directory = response.result?.tool === "list" && Array.isArray(response.result.entries);
   const listing = $("manual-directory-result");
   listing.replaceChildren();
   if (directory) listing.append(ChatView.directoryView(response.result));
   listing.hidden = !directory;
-  $("desk-result").hidden = directory;
+  const info = response.result;
+  const command = info?.tool === "command" || info?.tool === "run";
+  const terminal = $("manual-command-result");
+  terminal.replaceChildren(); terminal.hidden = !command;
+  if (command) {
+    const status = info.cancelled ? "cancelled" : info.error ? "error" : "executed";
+    const title = document.createElement("strong");
+    title.textContent = (info.tool === "command" ? "临时命令" : "命名任务") + " · " + ChatView.commandStatus(info,status);
+    terminal.append(title,ChatView.commandView(info));
+  }
+  $("desk-result").hidden = directory || command;
   $("plain-intro").hidden = response.result?.tool !== "context";
   $("intro-text").textContent = response.result?.tool === "context" ? projectQuestion(response.result) : "";
   $("result-panel").hidden = false;
-  closeDrawer(); $("result-heading").focus();
+  if (focus) {closeDrawer(); $("result-heading").focus();}
+}
+async function recoverManualCommand() {
+  const id = manualCommandId;
+  if (!id || renderedManualId === id || recoveringManual || activeCommand?.id === id || task || bridge || ticket) return;
+  recoveringManual = true;
+  try {
+    const reply = await api("command/result",{id});
+    if (id === manualCommandId && !bridge && !ticket && !task && reply.state === "done") {
+      renderedManualId = id;
+      showResult({result:reply.result},false);
+    }
+  } catch (err) {
+    if (err.status === 409 && manualCommandId === id) rememberManualCommand(null);
+  } finally {recoveringManual = false;}
 }
 async function preview() {
   if (request.disabled || !request.value.trim()) return;
-  task = "preview"; ++generation; controls(); notice(); clearManualResult();
+  task = "preview"; ++generation; controls(); notice(); rememberManualCommand(null); clearManualResult();
   try {
     const next = await api("preview",{text:request.value});
     if ("result" in next) {request.value = ""; showResult(next);}
@@ -423,16 +475,33 @@ $("desk-preview").onclick = preview;
 $("prepare-intro").onclick = () => {if (!request.disabled && !request.value) {request.value = '{"tool":"context","args":{}}'; void preview();}};
 async function resolveTicket(approve) {
   if (!ticket || task) return;
-  const id = ticket.id, manual = ticketSource === "manual";
+  const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";
   task = approve ? "approve" : "deny"; ++generation; controls(); notice();
+  if (manual && command && approve) rememberManualCommand(id);
   try {
     const response = await api(approve ? "execute" : "cancel",{id});
-    if (approve && manual) {request.value = ""; showResult(response);}
+    if (manual && (approve || (command && response.result))) {
+      if (!command || !approve || manualCommandId === id) {
+        if (command && approve) renderedManualId = id;
+        request.value = ""; showResult({result:response.result});
+      }
+    }
     else feedback(approve ? "已批准" : "已拒绝");
   } catch (err) {report(err,approve && (!err.status || err.status >= 500) ? "执行状态尚未确认，请先核对工作区。" : "");}
   finally {setTicket(null); mountReview(); task = ""; ++generation; controls(); await refresh();}
 }
 $("execute").onclick = () => resolveTicket(true); $("cancel").onclick = () => resolveTicket(false);
+$("command-stop").onclick = async () => {
+  const id = activeCommand?.id;
+  if (!id || $("command-stop").disabled) return;
+  stoppingId = id; controls();
+  try {await api("command/stop",{id}); feedback("已请求中止本次命令");}
+  catch (err) {
+    if (stoppingId === id) stoppingId = null;
+    if (err.status === 409) feedback("这次执行已结束，请查看结果");
+    else report(err);
+  } finally {await refresh(); controls();}
+};
 $("retry").onclick = async () => {await connect();};
 if ("Notification" in window) {
   $("notify-option").hidden = false;

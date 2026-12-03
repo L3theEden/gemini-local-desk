@@ -257,3 +257,10 @@ dialog form {margin-top:9px;text-align:right}
 .tool-entry:has(>.approval:not([hidden]))>.tool-card {border:0;border-radius:0}
 .tool-entry>.approval {border:0;border-top:1px solid var(--warn-edge);border-radius:0;margin:0}
 .tool-entry>.approval .approval-title {margin-bottom:5px}
+#command-review-note {margin:5px 0 9px;font-size:12px;color:var(--amber)}
+#command-active {display:flex;align-items:center;gap:9px;padding:9px 12px;margin-bottom:8px;border:1px solid var(--line);border-radius:13px;background:var(--well);font-size:13px;color:var(--secondary)}
+#command-active>span:first-child {display:inline-flex;color:var(--accent)}
+#command-stop {margin-left:auto;flex:none;font-size:12px;padding:6px 11px}
+.command-result h3 {margin:7px 0 4px;font-size:12px;font-weight:550;color:var(--secondary)}
+.command-result p {margin-top:6px;color:var(--muted);font-size:12px}
+#manual-command-result>strong {font-size:14px}

@@ -97,13 +97,16 @@
         <div id="fallback-zone">
           <section class="approval" id="review" aria-labelledby="review-heading" hidden>
             <div class="approval-title"><span class="approval-icon" data-icon="shield"></span><h2 id="review-heading" tabindex="-1">确认操作</h2><code id="tool-label"></code></div>
-            <strong id="review-title"></strong><pre id="review-detail" class="output" dir="auto"></pre>
+            <strong id="review-title"></strong>
+            <p id="command-review-note" hidden>请核对解释器、工作目录和整条命令。批准后将以当前系统用户的权限执行。</p>
+            <pre id="review-detail" class="output" dir="auto"></pre>
             <div class="approval-actions"><button id="cancel" class="secondary">拒绝</button><button id="execute" class="primary">确认执行</button></div>
           </section>
           <section class="manual-result" id="result-panel" aria-labelledby="result-heading" hidden>
             <div class="section-head"><h2 id="result-heading" tabindex="-1">手动执行结果</h2><button id="copy-result" class="secondary">复制结果</button></div>
             <div id="plain-intro" hidden><button id="copy-intro" class="primary">复制普通提问</button><details><summary>查看项目资料和问题</summary><pre id="intro-text" dir="auto"></pre></details></div>
             <div id="manual-directory-result" hidden></div>
+            <div id="manual-command-result" hidden></div>
             <pre id="desk-result" class="output" dir="auto"></pre>
           </section>
         </div>
@@ -112,6 +115,7 @@
     </div>
     <div class="composer-dock">
       <div class="page-width">
+        <section id="command-active" aria-label="临时命令进度" hidden><span data-icon="terminal"></span><span id="command-progress" role="status"></span><button type="button" id="command-stop" class="secondary">中止本次命令</button></section>
         <div id="bridge-error" class="notice" role="alert" hidden></div>
         <form id="composer" autocomplete="off">
           <label class="sr-only" for="opening-question">发送给 Gemini 的消息</label>
