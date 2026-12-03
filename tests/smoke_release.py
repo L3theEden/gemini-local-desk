@@ -94,13 +94,18 @@ def main():
             checked = turn("run", {"task": "check"}, approval=True)
             assert checked["exit_code"] == 0 and checked["output"].strip() == "verified"
             api("policy", {"mode": "all"})
-            command = turn("command", {"command": "echo locally-approved", "cwd": "."}, approval=True)
+            command = turn("command", {"command": "echo locally-approved", "cwd": ".", "timeout_seconds": 45}, approval=True)
             assert command["exit_code"] == 0 and command["output"].strip() == "locally-approved"
+            assert command["timeout_seconds"] == 45
             assert not command["cancelled"] and not command["timed_out"]
             api("policy", {"mode": "read"})
             turn("mkdir", {"path": "docs"}, approval=True)
             turn("write", {"path": "docs/result.txt", "content": "verified"}, approval=True)
             assert (root / "docs/result.txt").read_bytes() == b"verified"
+            listing = turn("list", {"path": "."})
+            expected = [{"name": p.name, "type": "dir" if p.is_dir() else "file"}
+                        for p in sorted(root.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))]
+            assert listing["path"] == "." and listing["entries"] == expected and not listing["truncated"]
             api("bridge/answer", {"bridge": bridge, "id": first["question_id"], "text": "灯塔换班检查已通过。"})
             asked = {"bridge": bridge, "id": "follow-up", "text": "文件在哪里？"}
             api("chat/send", asked)

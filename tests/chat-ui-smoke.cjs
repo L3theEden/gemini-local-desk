@@ -41,7 +41,9 @@ async function run() {
     browser = await chromium.launch({channel:"chrome"});
     const page = await browser.newPage({viewport:{width:1280, height:800}});
     const errors = [];
+    const localPreviews = [];
     page.on("pageerror", e => errors.push(e.message));
+    page.on("request", r => { if (r.url().endsWith("/api/preview")) localPreviews.push(JSON.parse(r.postDataJSON().text)); });
     await page.goto(url.href);
     const bridge = (await api("bridge/start", {kind:"web"})).id;
     const peer = (route, fields={}) => api("bridge/" + route, {bridge, ...fields});
@@ -87,7 +89,13 @@ async function run() {
     await listingView.locator('[data-type="file"]').filter({hasText:"notes.md"}).waitFor();
     assert.equal(await listingView.getByText(".hidden").count(), 0);
     await peer("ack", {id:"list-root"});
-    await peer("answer", {id:directoryQuestion, text:"找到了这两项。"});
+    await peer("answer", {id:directoryQuestion, text:'{"path":"."}'});
+    const listCard = feed.locator('[data-tool="list"] details.tool-card').first();
+    await listCard.locator(":scope > summary").click();
+    await listCard.locator(":scope > summary").getByText("已列出 2 项",{exact:true}).waitFor();
+    await feed.getByRole("button",{name:"在本机查看目录"}).click();
+    await listingView.locator('[data-type="file"]').filter({hasText:"notes.md"}).waitFor();
+    assert.equal(localPreviews.length,0,"Reveal the verified result from this turn without another read");
 
     const emptyQuestion = await ask("资料目录里有什么？");
     await peer("request", {id:"list-empty", text:JSON.stringify({tool:"list",args:{path:"资料"}})});
@@ -96,6 +104,17 @@ async function run() {
     await feed.locator(".directory-empty").filter({hasText:"此目录没有可见条目。"}).waitFor();
     await peer("ack", {id:"list-empty"});
     await peer("answer", {id:emptyQuestion, text:"资料目录里没有可见条目。"});
+
+    const contextQuestion = await ask("查看项目概览");
+    await peer("request",{id:"context",text:JSON.stringify({tool:"context",args:{}})});
+    await page.locator("#execute").click();
+    await completedTool("context");
+    const contextCard = feed.locator('[data-tool="context"]');
+    await contextCard.locator(".directory-entry").getByText("notes.md",{exact:true}).waitFor();
+    await contextCard.getByText("项目概览原始结果",{exact:true}).click();
+    await contextCard.locator(".context-data pre").filter({hasText:"entries_truncated"}).waitFor();
+    await peer("ack",{id:"context"});
+    await peer("answer",{id:contextQuestion,text:"概览已返回。"});
 
     await input.fill("把记录改为已校准");
     await input.dispatchEvent("keydown", {key:"Enter", code:"Enter", isComposing:true});
@@ -150,7 +169,11 @@ async function run() {
     ].join("\n"));
     const executable = process.platform === "win32" ? '"' + python + '"' : "'" + python.replaceAll("'", "'\\''") + "'";
     const shellLine = name => executable + " fixture.py " + name;
-    const commandRequest = name => JSON.stringify({tool:"command",args:{command:shellLine(name),cwd:"资料"}});
+    const commandRequest = name => {
+      const args = {command:shellLine(name),cwd:"资料"};
+      if (name === "timeout") args.timeout_seconds = 3;
+      return JSON.stringify({tool:"command",args});
+    };
     const started = name => fs.existsSync(path.join(workdir,name+".started"));
     async function waitStarted(name) {
       for (let i = 0; !started(name) && i < 100; i++) await delay(60);
@@ -193,9 +216,9 @@ async function run() {
     const timeoutQuestion = await requestCommand("timeout");
     await page.locator("#execute").click();
     const timeoutResult = JSON.parse((await completedTool("timeout",45000)).reply).result;
-    assert(timeoutResult.timed_out && !timeoutResult.cancelled && timeoutResult.output_truncated &&
+    assert(timeoutResult.timeout_seconds === 3 && timeoutResult.timed_out && !timeoutResult.cancelled && timeoutResult.output_truncated &&
       timeoutResult.output.includes("timeout capture tail"));
-    const timeoutCard = feed.locator('[data-tool="command"] .tool-card').filter({hasText:"执行超时"});
+    const timeoutCard = feed.locator('[data-tool="command"] .tool-card').filter({hasText:"执行超时（3 秒）"});
     await timeoutCard.locator("summary").click();
     await timeoutCard.locator(".command-result pre").filter({hasText:"timeout capture tail"}).waitFor();
     await timeoutCard.getByText("聊天记录仅显示部分输出。",{exact:true}).waitFor();
@@ -218,9 +241,40 @@ async function run() {
     assert.equal(fs.readFileSync(notes, "utf8"), "已校准\n");
     const pathOnly = await ask("返回路径");
     const toolCount = await feed.locator("details.tool-card").count();
-    await peer("answer", {id:pathOnly, text:'{"path":"."}'});
-    await feed.locator(".directory-hint").waitFor();
+    await peer("answer", {id:pathOnly, text:"{'path':'.'}"});
+    const pathMessage = feed.locator('[data-role="assistant"]').filter({hasText:"{'path':'.'}"});
+    const reveal = pathMessage.getByRole("button",{name:"在本机查看目录"});
+    await reveal.waitFor();
     assert.equal(await feed.locator("details.tool-card").count(), toolCount);
+    assert.equal(localPreviews.length,0,"A path-only reply does not authorize reading anything");
+    await input.fill("保留我的草稿");
+    await reveal.click();
+    assert.deepEqual(localPreviews,[{tool:"list",args:{path:"."}}]);
+    assert.equal(await pathMessage.locator(".directory-entry").count(),0);
+    await pathMessage.getByRole("button",{name:"取消",exact:true}).click();
+    await reveal.click();
+    await pathMessage.getByRole("button",{name:"确认读取"}).click();
+    await pathMessage.locator('[data-type="file"]').getByText("notes.md",{exact:true}).waitFor();
+    assert.equal(await input.inputValue(),"保留我的草稿");
+    assert.equal((await peer("status")).outbound,undefined,"Local recovery does not share the listing with Gemini");
+    await input.fill("");
+    await api("policy",{mode:"read"});
+    // Replay an incomplete historical result through the normal history UI.
+    // Only its stored result is changed. The directory read still uses the real service.
+    const historyPage = await browser.newPage();
+    await historyPage.route("**/api/chat/history",async route => {
+      const history = await (await route.fetch()).json();
+      const row = history.messages?.find(m => m.tool === "list");
+      if (row) row.result = JSON.stringify({result:{tool:"list",path:"."}});
+      await route.fulfill({json:history});
+    });
+    await historyPage.goto(url.href);
+    const incomplete = historyPage.locator('[data-tool="list"]').filter({hasText:"清单缺失"});
+    await incomplete.getByText("这条记录没有保存子项清单，无法判断目录是否为空。").waitFor();
+    await incomplete.getByRole("button",{name:"在本机查看目录"}).click();
+    await incomplete.locator(".directory-entry").getByText("notes.md",{exact:true}).waitFor();
+    assert.equal(await incomplete.getByRole("button",{name:"确认读取"}).count(),0);
+    await historyPage.close();
     await peer("stop", {reason:"绑定的测试标签页已关闭。"});
     await page.getByText("绑定的测试标签页已关闭。", {exact:true}).first().waitFor();
     await page.setViewportSize({width:1280,height:800});

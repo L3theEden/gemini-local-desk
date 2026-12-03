@@ -164,6 +164,34 @@ class MacChatTests(unittest.TestCase):
         self.assertEqual(window.editor.get("AXValue"), "尚未发送的请求")
         self.assertFalse(window.rows.children)
 
+    def test_missing_or_application_placeholder_at_start(self):
+        window = ChatWindow()
+        app = window.api.app
+        for main in (None, app):
+            with self.subTest(main=main):
+                app.attrs["AXMainWindow"] = main
+                chat = MacChat()
+                with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                        patch("localdesk.mac_chat._composer") as composer:
+                    with self.assertRaisesRegex(ValueError, "解锁 Mac.*可见的空白聊天"):
+                        chat.start("test")
+                    composer.assert_not_called()
+                self.assertIsNone(chat.window)
+                self.assertIsNone(chat.ax)
+
+    def test_bound_window_replaced_or_minimized(self):
+        for state in ("replaced", "minimized"):
+            with self.subTest(state=state):
+                window, chat = ChatWindow(), MacChat()
+                with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api):
+                    chat.start("test")
+                if state == "replaced":
+                    window.api.app.attrs["AXMainWindow"] = window.api.app
+                else:
+                    window.window.attrs["AXMinimized"] = True
+                with self.assertRaisesRegex(ValueError, "已绑定的 Gemini 主窗口已更换、关闭或最小化"):
+                    chat.poll()
+
     def test_missing_reply_and_obsolete_tool_never_consume_a_later_question(self):
         first = self.turns[0]
         self.chat.posted_user = _signature([first])

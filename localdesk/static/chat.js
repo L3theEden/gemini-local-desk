@@ -113,7 +113,8 @@ const ChatView = (() => {
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
     const exit = Number.isInteger(result?.exit_code) ? "退出码 " + result.exit_code : "";
-    const reason = interrupted ? "运行已中止" : result?.timed_out ? "执行超时" : "";
+    const timeout = result?.timeout_seconds ? `执行超时（${result.timeout_seconds} 秒）` : "执行超时";
+    const reason = interrupted ? "运行已中止" : result?.timed_out ? timeout : "";
     return [reason,exit].filter(Boolean).join(" · ") || states[state] || state;
   }
   function commandView(result, historyClipped=false) {
@@ -139,6 +140,12 @@ const ChatView = (() => {
     }
     return list;
   }
+  function directoryRecovery(path) {
+    const box = node("div","directory-recovery"), button = node("button","secondary","在本机查看目录");
+    button.type = "button"; button.dataset.directoryPath = path;
+    box.append(button);
+    return box;
+  }
   function directoryView(result, historyClipped=false) {
     const panel = node("section","directory-result");
     const heading = node("div","directory-heading");
@@ -146,7 +153,8 @@ const ChatView = (() => {
     panel.append(heading);
     const entries = result?.entries;
     if (!Array.isArray(entries)) {
-      panel.append(node("p","directory-notice","这条历史记录未保存完整的目录结果，可在原聊天查看。"));
+      panel.append(node("p","directory-notice","这条记录没有保存子项清单，无法判断目录是否为空。"));
+      if (typeof result?.path === "string") panel.append(directoryRecovery(result.path));
       return panel;
     }
     const total = result.entry_count ?? entries.length;
@@ -165,23 +173,29 @@ const ChatView = (() => {
         panel.append(more);
       }
     } else {
-      const empty = historyClipped ? "历史预览中没有完整条目。" : result.truncated ? "本次扫描未找到可见条目。" : "此目录没有可见条目。";
+      const empty = historyClipped ? "历史预览中没有完整条目。" : result.truncated || result.entries_truncated ? "本次扫描未找到可见条目。" : "此目录没有可见条目。";
       panel.append(node("p","directory-empty",empty));
     }
-    if (result.truncated) panel.append(node("p","directory-notice","已达到目录扫描或返回数量上限，可能还有其他条目。"));
+    if (result.truncated || result.entries_truncated) panel.append(node("p","directory-notice","已达到目录扫描或返回数量上限，可能还有其他条目。"));
     if (historyClipped) panel.append(node("p","directory-notice",`聊天记录仅保留 ${entries.length} 项，可在原聊天查看本次返回的条目。`));
     return panel;
   }
 
-  function isPathOnly(text) {
+  function pathOnlyValue(text) {
     const value = text.trim();
-    const fenced = /^(`{3,}|~{3,})(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n\1$/i.exec(value);
-    if (!fenced && !value.startsWith("{")) return false;
+    const fenced = /^(`{3,}|~{3,})(?:json|python|text)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n\1$/i.exec(value);
+    const source = (fenced ? fenced[2] : value).trim();
+    if (!source.startsWith("{")) return null;
     try {
-      const data = JSON.parse(fenced ? fenced[2] : value);
-      return data !== null && typeof data === "object" && !Array.isArray(data) &&
-        Object.keys(data).length === 1 && typeof data.path === "string";
-    } catch { return false; }
+      const data = JSON.parse(source);
+      const item = Object.keys(data).length === 1 && data.result ? data.result : data;
+      if (typeof item?.path !== "string") return null;
+      const keys = Object.keys(item);
+      return keys.length === 1 || (keys.length === 2 && item.tool === "list") ? item.path : null;
+    } catch {
+      // Recognize just this literal; never evaluate model text as Python or JS.
+      return /^\{\s*'path'\s*:\s*'([^'\\\r\n]*)'\s*\}$/.exec(source)?.[1] ?? null;
+    }
   }
 
   function toolCard(row) {
@@ -191,11 +205,13 @@ const ChatView = (() => {
     badge.dataset.state = row.state;
     let result;
     try { result = JSON.parse(row.result).result; } catch { /* A shortened result remains available as plain text. */ }
-    const listed = row.tool === "list" && row.state === "executed" &&
-      (Array.isArray(result?.entries) || (!result && row.result_truncated));
+    const entries = Array.isArray(result?.entries) ? result.entries : null;
+    const listed = row.state === "executed" && (row.tool === "list" || (row.tool === "context" && entries));
     if (listed) card.dataset.directory = "true";
+    if (listed && entries && typeof result.path === "string") card.dataset.listedPath = result.path;
     const processTool = row.tool === "run" || row.tool === "command";
-    const status = processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
+    const status = listed ? (entries ? `已列出 ${result.entry_count ?? entries.length} 项` : "清单缺失")
+      : processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
     badge.append(icon(row.state === "executed" ? "check" : row.state === "error" ? "warning" : "clock"), status);
     arrow.append(icon("chevron"));
     summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
@@ -206,7 +222,14 @@ const ChatView = (() => {
       body.append(node("h3","","操作预览"),output);
       if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
     }
-    if (listed) body.append(directoryView(result,row.result_truncated));
+    if (listed) {
+      body.append(directoryView(result,row.result_truncated));
+      if (row.tool === "context") {
+        const data = node("details","context-data");
+        data.append(node("summary","","项目概览原始结果"),node("pre","output",reviewText(JSON.stringify(result,null,2))));
+        body.append(data);
+      }
+    }
     else if (processTool && result) body.append(commandView(result,row.result_truncated));
     else if (row.tool === "read" && typeof result?.text === "string") {
       const position = Number.isInteger(result.offset_bytes) ? "字节偏移 " + result.offset_bytes : "第 " + result.start + " 行起";
@@ -274,10 +297,10 @@ const ChatView = (() => {
       } else if (m.role === "assistant") {
         const label = node("div","author");
         label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
-        const pathOnly = !m.text_truncated && isPathOnly(m.text);
-        const content = pathOnly && m.text.trim().startsWith("{") ? node("pre","output",m.text) : prose(m.text);
+        const path = m.text_truncated ? null : pathOnlyValue(m.text);
+        const content = path !== null && m.text.trim().startsWith("{") ? node("pre","output",m.text) : prose(m.text);
         el.append(label,content);
-        if (pathOnly) el.append(node("p","directory-hint","这条回复只包含路径。要查看目录内容，可以让 Gemini 调用 list 工具。"));
+        if (path !== null) el.append(node("p","directory-hint","这条回复只包含路径。"),directoryRecovery(path));
         if (m.text_truncated) el.append(node("p","history-note","此回复仅显示部分内容。"));
       } else if (m.role === "tool") {
         const card = toolCard(m);

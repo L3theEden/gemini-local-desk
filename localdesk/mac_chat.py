@@ -166,8 +166,10 @@ class MacChat:
         if sys.platform != "darwin":
             raise ValueError("Mac App 自动连接需要 macOS。")
         self.ax = MacAX()
-        self.window = self.ax.app.get("AXMainWindow")
         try:
+            self.window = self.ax.app.get("AXMainWindow")
+            if self.window is None or self.window.text("AXRole") != "AXWindow":
+                raise ValueError("未找到可操作的 Gemini 主窗口。请解锁 Mac，并在 Gemini App 主窗口打开可见的空白聊天后重试。")
             editor, pane, turns = self._view()
             if turns or any(_rows(pane)) or editor.get("AXValue") != "":
                 raise ValueError("请在 Gemini 主窗口新建空白聊天后连接，当前聊天或草稿会保留。")

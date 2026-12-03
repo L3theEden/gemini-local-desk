@@ -31,6 +31,7 @@ MAX_RANGE_FILE = 8 * 1024 * 1024
 MAX_OUTPUT = 32 * 1024
 MAX_COMMAND = 4 * 1024
 TASK_TIMEOUT = 30
+MAX_COMMAND_TIMEOUT = 600
 MAX_ENTRIES = 200
 MAX_SCAN = 4000
 # Dotfiles and these common key/credential names are excluded at every depth.
@@ -294,6 +295,7 @@ class _Plan:
     argv: tuple = ()
     original_digest: bytes = b""
     shell: str = ""
+    timeout_seconds: int | None = None
     offset_bytes: int | None = None
     limit_bytes: int = MAX_READ
 
@@ -470,7 +472,7 @@ class Engine:
         fields = {"context": set(), "mkdir": {"path"}, "list": {"path"},
                   "read": {"path", "start", "limit", "offset_bytes", "limit_bytes", "version"},
                   "write": {"path", "content"}, "edit": {"path", "old_text", "new_text", "edits"}, "run": {"task"},
-                  "command": {"command", "cwd"}}
+                  "command": {"command", "cwd", "timeout_seconds"}}
         if not isinstance(tool, str) or tool not in fields:
             raise ValueError("未知工具。")
         if not isinstance(args, dict) or set(args) - fields[tool]:
@@ -482,13 +484,17 @@ class Engine:
         if tool == "command":
             command = _command_text(args.get("command"))
             cwd = _relative(args.get("cwd", "."), allow_root=True)
+            timeout = None
+            if "timeout_seconds" in args:
+                timeout = _integer(args["timeout_seconds"], 1, MAX_COMMAND_TIMEOUT, "timeout_seconds")
             shell = _system_shell()
             with self._directory(PurePosixPath(cwd).parts) as (base, fd):
                 st = os.fstat(fd) if fd is not None else base.stat()
             options = "-c" if POSIX else "/d /s /c"
-            detail = f"Shell  {shell} {options}\n工作目录  {cwd}\n\n{command}"
+            detail = f"Shell  {shell} {options}\n工作目录  {cwd}\n时限  {timeout or TASK_TIMEOUT} 秒\n\n{command}"
             return ({"title": f"运行命令 · {cwd}", "detail": detail},
-                    _Plan(tool, cwd, content=command, shell=shell, revision=(st.st_dev, st.st_ino)))
+                    _Plan(tool, cwd, content=command, shell=shell, revision=(st.st_dev, st.st_ino),
+                          timeout_seconds=timeout))
         if tool == "run":
             name = args.get("task")
             if not isinstance(name, str) or name not in self.tasks:
@@ -557,9 +563,10 @@ class Engine:
                     args = [_ENTER_WINDOWS_DIRECTORY, str(st.st_dev), str(st.st_ino),
                             plan.shell, plan.content]
                     cwd, pass_fds = base, ()
-                result = _run_process([sys.executable, "-I", "-S", "-c", *args], cwd,
-                                      command=True, cancel_event=cancel_event, pass_fds=pass_fds)
-            return {"cwd": plan.path, "shell": plan.shell, **result}
+                timeout = plan.timeout_seconds or TASK_TIMEOUT
+                result = _run_process([sys.executable, "-I", "-S", "-c", *args], cwd, command=True,
+                                      timeout_seconds=timeout, cancel_event=cancel_event, pass_fds=pass_fds)
+            return {"cwd": plan.path, "shell": plan.shell, "timeout_seconds": timeout, **result}
         if plan.tool == "list":
             with self._directory(parts) as (base, fd):
                 return self._list(plan.path, fd if fd is not None else base)
@@ -791,7 +798,7 @@ def _command_output(raw, truncated):
     return text, truncated
 
 
-def _run_process(argv, cwd, *, command=False, cancel_event=None, pass_fds=()):
+def _run_process(argv, cwd, *, command=False, timeout_seconds=None, cancel_event=None, pass_fds=()):
     if cancel_event is not None and cancel_event.is_set():
         return {"exit_code": None, "timed_out": False, "cancelled": True,
                 "output_truncated": False, "output": ""}
@@ -800,7 +807,7 @@ def _run_process(argv, cwd, *, command=False, cancel_event=None, pass_fds=()):
                             start_new_session=POSIX, pass_fds=pass_fds)
     output = bytearray()
     truncated = timed_out = cancelled = False
-    deadline = time.monotonic() + TASK_TIMEOUT
+    deadline = time.monotonic() + (TASK_TIMEOUT if timeout_seconds is None else timeout_seconds)
     job = None
     cleanup_warning = None
     try:

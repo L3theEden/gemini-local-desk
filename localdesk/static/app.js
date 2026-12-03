@@ -422,9 +422,57 @@ function projectQuestion(info) {
   else if (info.manifest) parts.push([info.manifest.path,info.manifest.name,info.manifest.description].filter(Boolean).join("\n"));
   return [...parts,...info.warnings,field.value.trim() || $("question-example").dataset.prompt].join("\n\n");
 }
+// A path in an assistant message is data. Only an explicit click can open
+// an earlier result or ask the local service for a new directory listing.
+document.querySelector(".conversation").addEventListener("click",async event => {
+  const button = event.target.closest("button[data-directory-path]");
+  if (!button || button.disabled) return;
+  const box = button.parentElement, path = button.dataset.directoryPath;
+  for (let row = button.closest("[data-message-id]")?.previousElementSibling; row?.dataset.role === "tool"; row = row.previousElementSibling) {
+    const card = row.querySelector(".tool-card");
+    if (card?.dataset.listedPath !== path) continue;
+    const summary = card.querySelector("summary");
+    if (!card.open) summary.click();
+    summary.focus(); card.scrollIntoView({block:"nearest"});
+    return;
+  }
+  const message = document.createElement("p");
+  message.className = "directory-notice"; message.setAttribute("role","status");
+  box.replaceChildren(button,message);
+  button.disabled = true; message.textContent = "正在查看本机目录…";
+  function show(listing) {
+    if (listing?.error) {failed(new Error(listing.error)); return;}
+    box.replaceChildren(ChatView.directoryView(listing));
+  }
+  function failed(error) {
+    box.replaceChildren(button,message); button.disabled = false;
+    message.textContent = error.message || "读取目录失败。";
+  }
+  try {
+    const next = await api("preview",{text:JSON.stringify({tool:"list",args:{path}})});
+    if (next.result) {show(next.result); return;}
+    if (!box.isConnected) {await api("cancel",{id:next.id}); return;}
+    message.textContent = "允许在本机读取此目录的名称和类型？ " + ChatView.reviewText(path);
+    const approve = document.createElement("button"), cancel = document.createElement("button");
+    approve.type = cancel.type = "button"; approve.className = "primary"; cancel.className = "secondary";
+    approve.textContent = "确认读取"; cancel.textContent = "取消";
+    box.replaceChildren(message,approve,cancel);
+    const finish = async allowed => {
+      if (approve.disabled) return;
+      approve.disabled = cancel.disabled = true;
+      try {
+        const reply = await api(allowed ? "execute" : "cancel",{id:next.id});
+        if (allowed) show(reply.result);
+        else {button.disabled = false; box.replaceChildren(button); button.focus();}
+      } catch (error) {failed(error);}
+    };
+    approve.onclick = () => finish(true); cancel.onclick = () => finish(false); approve.focus();
+  } catch (error) {failed(error);}
+});
 function showResult(response, focus=true) {
   $("desk-result").textContent = JSON.stringify(response,null,2);
-  const directory = response.result?.tool === "list" && Array.isArray(response.result.entries);
+  const directory = (response.result?.tool === "list" && !response.result.error && !response.result.cancelled) ||
+    (response.result?.tool === "context" && Array.isArray(response.result.entries));
   const listing = $("manual-directory-result");
   listing.replaceChildren();
   if (directory) listing.append(ChatView.directoryView(response.result));
@@ -439,7 +487,7 @@ function showResult(response, focus=true) {
     title.textContent = (info.tool === "command" ? "临时命令" : "命名任务") + " · " + ChatView.commandStatus(info,status);
     terminal.append(title,ChatView.commandView(info));
   }
-  $("desk-result").hidden = directory || command;
+  $("desk-result").hidden = (directory && info.tool === "list") || command;
   $("plain-intro").hidden = response.result?.tool !== "context";
   $("intro-text").textContent = response.result?.tool === "context" ? projectQuestion(response.result) : "";
   $("result-panel").hidden = false;

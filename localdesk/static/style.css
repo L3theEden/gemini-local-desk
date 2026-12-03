@@ -173,6 +173,9 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .directory-more>.directory-entries {max-height:min(38vh,320px);overflow:auto;overscroll-behavior:contain}
 .directory-result .directory-empty,.directory-result .directory-notice,.directory-hint {margin:7px 0;color:var(--muted);font-size:12px;line-height:1.6}
 .directory-hint {padding-left:10px;border-left:2px solid var(--line)}
+.directory-recovery {margin:8px 0}
+.directory-recovery button+button {margin-left:8px}
+.directory-recovery .directory-notice,.context-data>summary {margin:6px 0;font-size:13px}
 .tool-entry {margin-block:-7px}
 .approval {margin:9px 0 0;padding:15px;border:1px solid var(--warn-edge);border-radius:13px;background:var(--warn-bg)}
 .approval-title {display:flex;align-items:center;gap:8px;color:var(--amber);margin-bottom:8px}
