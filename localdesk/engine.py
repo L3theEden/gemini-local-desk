@@ -32,6 +32,7 @@ PRIVATE_NAMES = (
     "service-account*.json", "service_account*.json",
 )
 DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\.|$)", re.I)
+DOS_ALIAS = re.compile(r"~[1-9][0-9]*(?:\.[^.]{0,3})?$")
 POSIX = os.name == "posix"
 
 
@@ -41,6 +42,7 @@ def _private(name):
 
 def _invalid_name(name):
     return (not name or name.endswith((" ", ".")) or DEVICE_NAME.match(name)
+            or (not POSIX and DOS_ALIAS.search(name))
             or any(ord(c) < 32 or c in '\\<>:"|?*\x7f' for c in name)
             or any(0xD800 <= ord(c) <= 0xDFFF for c in name))
 
@@ -182,7 +184,12 @@ def _task_argv(argv, root):
         candidates = []
         for value in os.get_exec_path():
             directory = Path(value)
-            if not directory.is_absolute() or directory.resolve().is_relative_to(root):
+            if not directory.is_absolute():
+                continue
+            try:
+                if directory.resolve().is_relative_to(root):
+                    continue
+            except (OSError, RuntimeError):
                 continue
             candidates.append(directory / program)
     for candidate in candidates:

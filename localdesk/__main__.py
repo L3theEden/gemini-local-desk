@@ -10,6 +10,9 @@ from .server import DeskServer
 
 
 def main():
+    # Keep launch output readable by UTF-8 log readers and GUI launchers on Windows.
+    if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="gemini-local-desk", description="在浏览器中打开项目的本地工具工作台")
     parser.add_argument("workspace", type=Path, help="允许文件工具访问的项目目录")
     parser.add_argument("--tasks", type=Path, metavar="FILE", help="本机命名任务 JSON 文件")

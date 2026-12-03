@@ -92,7 +92,7 @@ class EngineTests(unittest.TestCase):
 
     def test_page_byte_budget_resumes_at_complete_line(self):
         text = "abcde\n" * 4
-        (self.root / "page").write_text(text)
+        (self.root / "page").write_bytes(text.encode("utf-8"))
         with patch.object(engine, "MAX_READ", 10):
             first = self.execute("read", path="page")
             self.assertEqual(first["text"], "abcde\n")
