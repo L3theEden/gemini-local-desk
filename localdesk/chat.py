@@ -65,23 +65,23 @@ def _history_result(result, reply):
     else:
         return shown, True
 
-    # Fit the largest complete prefix in the history, counting JSON escapes and UTF-8.
-    # The transport retains the original reply.
-    def encode_prefix(length):
-        visible = values[:length]
-        if result.get("tool") == "command":
-            visible = values[len(values) - length:]
+    # Keep the end of shell output and of a named task whose earlier output
+    # already fell outside the engine's collection limit.
+    keep_tail = result.get("tool") == "command" or (result.get("tool") == "run" and result.get("output_truncated"))
+
+    def encode_preview(length):
+        visible = values[len(values) - length:] if keep_tail else values[:length]
         return json.dumps({"result": {**summary, field: visible}},
                           ensure_ascii=False, separators=(",", ":"))
 
     low, high = 0, min(len(values), MAX_TOOL_RESULT)
     while low < high:
         length = (low + high + 1) // 2
-        if len(encode_prefix(length).encode("utf-8")) <= MAX_TOOL_RESULT:
+        if len(encode_preview(length).encode("utf-8")) <= MAX_TOOL_RESULT:
             low = length
         else:
             high = length - 1
-    return encode_prefix(low), True
+    return encode_preview(low), True
 
 
 class Chat:
@@ -264,9 +264,9 @@ class Chat:
             row.pop("preview_id", None)
         self._size_row(row)
 
-    def finish_tool(self, row, state, title, result, reply):
+    def finish_tool(self, row, state, title, result, reply, *, delivery="pending"):
         row["result"], row["result_truncated"] = _history_result(result, reply)
-        self.tool(row, state, title=title, delivery="pending")
+        self.tool(row, state, title=title, delivery=delivery)
 
     def ack_tool(self, row):
         self._clear_activity()

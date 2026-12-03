@@ -216,8 +216,11 @@
     for (const body of bodies) append(body);
     return parts.join("").trim();
   }
-  function protocolLike(text) {
-    return /^(?:`{3}(?:json)?\s*)?[{[]/.test(text.trim()) && /"(?:tool|args|result)"\s*:/.test(text);
+  function echoedToolResult(s, position, text) {
+    if (s.lastResult?.position !== position || !text.includes('"result"')) return false;
+    const fenced = /^`{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(text.trim());
+    try { return JSON.stringify(JSON.parse(fenced ? fenced[1] : text)) === s.lastResult.json; }
+    catch { return false; }
   }
   function requestText(model) {
     if (!complete(model)) return null;
@@ -227,12 +230,17 @@
     const blocks = [...body.querySelectorAll("pre")];
     let text;
     if (blocks.length === 1) {
+      const preNode = blocks[0];
+      const code = preNode.querySelector("code");
+      const language = code?.dataset.language || preNode.dataset.language || preNode.closest("code-block")?.dataset.language ||
+        [preNode.className, code?.className].join(" ").match(/(?:^|\s)language-([\w+-]+)/i)?.[1];
+      if (language && !/^(json|text|plaintext)$/i.test(language)) return null;
       const outside = body.cloneNode(true);
       const pre = outside.querySelector("pre");
       (pre.closest("code-block") || pre).remove();
       outside.querySelectorAll('button, [aria-hidden="true"], .cdk-visually-hidden').forEach(el => el.remove());
       if (outside.textContent.trim()) return null;
-      text = (blocks[0].querySelector("code") || blocks[0]).textContent.trim();
+      text = (code || preNode).textContent.trim();
     } else if (!blocks.length) {
       text = body.innerText.trim();
       const fenced = /^`{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(text);
@@ -379,6 +387,7 @@
         await rpc(s, "delivered", {id:s.answering.id});
       } else if (s.pending) {
         await rpc(s, "ack", {id:s.pending.id});
+        s.lastResult = {position:s.pending.position + 1, json:JSON.stringify(JSON.parse(echo.text))};
         if (s.answering) s.answering.position = s.pending.position + 1;
         s.pending = null;
       }
@@ -392,7 +401,7 @@
     if (s.answering && position > s.answering.position) {
       const prior = olderModel(s, s.answering.position);
       const priorText = prior && complete(prior) && !requestText(prior) && answerText(finalBodies(prior));
-      if (!priorText || protocolLike(priorText)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
+      if (!priorText || echoedToolResult(s, s.answering.position, priorText)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
       await acceptAnswer(s, s.answering.id, priorText, s.answering.position);
     }
     const model = last(modelSelector);
@@ -415,7 +424,7 @@
       }
       const toolText = requestText(model);
       const text = toolText || answerText(bodies);
-      if (!text || (!toolText && protocolLike(text))) {
+      if (!text || (!toolText && echoedToolResult(s, position, text))) {
         if (s.answering && Date.now() - s.progressAt > 150000) throw Error("无法识别 Gemini 当前回复，请在原聊天查看。");
         await activity(s, "waiting_user", "工作台未识别这条回复，请在 Gemini 网页查看。");
         return;

@@ -15,7 +15,7 @@ from .relay import Bridge, Operation, POLICIES, RequestError, Ticket, Turn
 
 
 class DeskServer(ThreadingHTTPServer):
-    # Let an approved command finish or reach its timeout when the user closes the Desk.
+    # Join worker threads after signalling the active temporary command to stop.
     daemon_threads = False
     ttl = 300
     max_pending = 12
@@ -316,6 +316,7 @@ class DeskServer(ThreadingHTTPServer):
             if op.bridge:
                 with self.work_lock:
                     self._match(op.bridge.id)
+                    turn = op.bridge.turn
             try:
                 if op.cancel_event is None:
                     output = self.engine.execute(op.state)
@@ -336,6 +337,11 @@ class DeskServer(ThreadingHTTPServer):
                 outcome = "error"
             if op.bridge:
                 with self.work_lock:
+                    if op.bridge.stopped and op.cancel_event is not None:
+                        # Keep the actual local outcome with the original session.
+                        reply = json.dumps({"result": result}, ensure_ascii=False)
+                        op.bridge.chat.finish_tool(turn.entry, outcome, turn.title, result, reply,
+                                                   delivery="undelivered")
                     self._match(op.bridge.id)
                     op.bridge.finish(result, outcome)
                     if reply_to_transport:

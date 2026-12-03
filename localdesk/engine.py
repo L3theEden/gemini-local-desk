@@ -817,12 +817,18 @@ def _run_process(argv, cwd, *, command=False, cancel_event=None, pass_fds=()):
                     timed_out = True
                     break
                 chunk = read(8192) if read is not None else b""
+                if chunk is None and proc.poll() is not None:
+                    # The last write and process exit can occur between read and
+                    # poll. Recheck the pipe after observing exit before deciding
+                    # that a descendant is holding an otherwise empty pipe open.
+                    chunk = read(8192)
+                    if chunk is None:
+                        truncated = True
+                        break
                 if chunk:
                     output.extend(chunk)
                     if len(output) > MAX_OUTPUT:
                         truncated = True
-                        if not command:
-                            break
                         # Continue draining builds and tests so their actual exit
                         # status and last diagnostic lines are available.
                         del output[:-MAX_OUTPUT]
@@ -833,11 +839,6 @@ def _run_process(argv, cwd, *, command=False, cancel_event=None, pass_fds=()):
                     read = None
                     if proc.poll() is not None:
                         break
-                elif proc.poll() is not None:
-                    # Main process exited but a descendant still owns the pipe.
-                    # Close our end here; a detached process cannot strand a reader.
-                    truncated = True
-                    break
                 delay = min(0.02, remaining)
                 if cancel_event is not None:
                     cancel_event.wait(delay)
@@ -855,11 +856,7 @@ def _run_process(argv, cwd, *, command=False, cancel_event=None, pass_fds=()):
         proc.wait()
     if command and not POSIX and job is None and not cleanup_warning:
         cleanup_warning = "系统未允许工作台跟踪整个命令进程树，后台子进程的停止状态无法确认。"
-    raw = bytes(output[:MAX_OUTPUT])
-    if command:
-        decoded, truncated = _command_output(raw, truncated)
-    else:
-        decoded = raw.decode("utf-8", errors="replace")
+    decoded, truncated = _command_output(bytes(output), truncated)
     result = {"exit_code": proc.returncode, "timed_out": timed_out,
               "output_truncated": truncated,
               "output": decoded}

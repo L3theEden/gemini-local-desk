@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from localdesk import engine
+from localdesk import chat, engine
 
 
 class EngineTests(unittest.TestCase):
@@ -199,9 +200,12 @@ class EngineTests(unittest.TestCase):
     def test_child_holding_pipe_does_not_outlive_task(self):
         marker = self.root / "marker"
         child = "import pathlib,time; time.sleep(0.5); pathlib.Path('marker').touch()"
-        parent = "import subprocess,sys; subprocess.Popen([sys.executable,'-c',sys.argv[1]])"
+        parent = ("import pathlib,subprocess,sys; sys.stdout.buffer.write(b'x' * 100000); sys.stdout.flush(); "
+                  "subprocess.Popen([sys.executable,'-c',sys.argv[1]]); pathlib.Path('child-started').touch()")
         self.tools = engine.Engine(self.root, {"check": [sys.executable, "-c", parent, child]})
         result = self.execute("run", task="check")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue((self.root / "child-started").exists())
         self.assertTrue(result["output_truncated"])
         time.sleep(0.6)
         self.assertFalse(marker.exists())
@@ -221,16 +225,44 @@ class EngineTests(unittest.TestCase):
             self.assertIn("12345", engine._kill_task(proc))
         proc.kill.assert_called_once()
 
-    def test_task_timeout_and_output_bound(self):
+    def test_task_timeout_and_large_output_preserve_completion_and_history_tail(self):
+        program = ("import pathlib,sys; sys.stdout.buffer.write(b'x' * 100000); sys.stdout.flush(); "
+                   "pathlib.Path('finished').touch(); sys.stderr.buffer.write(b'final diagnostic\\n'); sys.exit(13)")
         self.tools = engine.Engine(self.root, {
-            "busy": [sys.executable, "-c", "import time; time.sleep(20)"],
-            "large": [sys.executable, "-c", "print('x' * 90000)"],
+            "busy": [sys.executable, "-c", "import sys,time; sys.stdout.buffer.write(b'x' * 100000); time.sleep(20)"],
+            "large": [sys.executable, "-c", program],
         })
-        with patch.object(engine, "TASK_TIMEOUT", 0.2):
+        with patch.object(engine, "TASK_TIMEOUT", 0.4):
             self.assertTrue(self.execute("run", task="busy")["timed_out"])
-        result = self.execute("run", task="large")
+        result = {"tool": "run", **self.execute("run", task="large")}
+        self.assertTrue((self.root / "finished").exists())
+        self.assertEqual(result["exit_code"], 13)
+        self.assertFalse(result["timed_out"])
         self.assertTrue(result["output_truncated"])
-        self.assertEqual(len(result["output"]), engine.MAX_OUTPUT)
+        self.assertEqual(len(result["output"].encode()), engine.MAX_OUTPUT)
+        self.assertTrue(result["output"].endswith("final diagnostic\n"))
+        history = chat.Chat()
+        row = history.begin_tool("run")
+        history.finish_tool(row, "error", "large", result, json.dumps({"result": result}))
+        self.assertTrue(row["result_truncated"])
+        self.assertLessEqual(len(row["result"].encode()), chat.MAX_TOOL_RESULT)
+        preview = json.loads(row["result"])["result"]
+        self.assertEqual(preview["exit_code"], 13)
+        self.assertTrue(result["output"].endswith(preview["output"]))
+        self.assertTrue(preview["output"].endswith("final diagnostic\n"))
+
+    def test_reader_rechecks_when_child_exits_between_read_and_poll(self):
+        proc = Mock()
+        proc.stdout = io.BytesIO()
+        proc.returncode = proc.poll.return_value = 13
+        # read would block immediately before the process's final write and exit.
+        read = Mock(side_effect=[None, b"last write\n", b""])
+        with patch.object(subprocess, "Popen", return_value=proc), patch.object(engine, "_windows_job", return_value=None), \
+                patch.object(engine, "_kill_task") as cleanup, patch.object(engine, "_pipe_reader", return_value=read):
+            result = engine._run_process(["unused"], self.root)
+        self.assertEqual(result["output"], "last write\n")
+        self.assertFalse(result["output_truncated"])
+        cleanup.assert_not_called()
 
 
 if __name__ == "__main__":

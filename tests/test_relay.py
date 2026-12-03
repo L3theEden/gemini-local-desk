@@ -86,6 +86,35 @@ class RelayTests(unittest.TestCase):
     def send(self, bridge, message, tool, **args):
         return self.api("bridge/request", bridge=bridge, id=message, text=request(tool, **args))
 
+    def test_interrupted_command_saves_local_receipt_only_in_original_session(self):
+        old = self.start()
+        original = self.desk.bridge
+        ticket = self.send(old, "one", "command", command="echo first")["preview"]["id"]
+        started, resume = threading.Event(), threading.Event()
+
+        def execute(plan, *, cancel_event):
+            started.set()
+            self.assertTrue(cancel_event.wait(3))
+            self.assertTrue(resume.wait(3))
+            return {"cancelled": True, "exit_code": None, "output": "first session output"}
+
+        with patch.object(self.desk.engine, "execute", side_effect=execute), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.api, "execute", id=ticket)
+            try:
+                self.assertTrue(started.wait(3))
+                self.api("bridge/stop", bridge=old)
+                new = self.start()
+            finally:
+                resume.set()
+            self.assertRaises(RequestError, future.result, 4)
+        row, = (r for r in original.chat.messages if r["role"] == "tool")
+        self.assertEqual((row["state"], row["delivery"]), ("interrupted", "undelivered"))
+        self.assertEqual(json.loads(row["result"])["result"]["output"], "first session output")
+        self.assertNotIn("reply", self.api("bridge/status", bridge=new))
+        self.assertFalse(any(r["role"] == "tool" for r in self.api("chat/history")["messages"]))
+        self.assertRaises(RequestError, self.api, "command/result", id=ticket)
+        self.assertRaises(RequestError, self.api, "command/stop", id=ticket)
+
     def test_first_question_uses_current_project_under_each_policy(self):
         question = "介绍下这个项目是做什么的？"
         readme = self.root / "README.md"

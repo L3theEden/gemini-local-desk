@@ -141,6 +141,8 @@ async function run() {
     fs.writeFileSync(path.join(workdir,"fixture.py"), [
       "import sys, time", "from pathlib import Path", "case = sys.argv[1]",
       "Path(case + '.started').write_text('started')",
+      "if case.startswith('recover-'):", "    with open(case + '.count', 'a') as f: f.write('ran\\n')",
+      "    print(case)", "    sys.exit(4)",
       "if case == 'failed':", "    print('temporary command failed')", "    sys.exit(7)",
       "if case == 'timeout':", "    print('x' * 48000 + 'timeout capture tail', flush=True)",
       "else:", "    print('before stop', flush=True)",
@@ -241,6 +243,39 @@ async function run() {
     await page.locator("#copy-result").click(); assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),manualResult);
     await page.reload(); await terminal.locator("strong").filter({hasText:"运行已中止"}).waitFor();
     assert.equal(await page.locator("#desk-result").textContent(),manualResult);
+    await page.locator("#manual-panel>summary").click();
+    const draft = page.locator("#desk-request");
+    for (const name of ["recover-original","recover-edited"]) {
+      await manualPreview(name);
+      // Let the real server run once, then lose only its response to the tab.
+      await page.route("**/api/execute",async route => {
+        assert((await route.fetch()).ok());
+        await route.abort("failed");
+      },{times:1});
+      let release;
+      const gate = new Promise(resolve => {release = resolve;});
+      await page.route("**/api/command/result",async route => {
+        await gate; await route.continue();
+      },{times:1});
+      const requested = page.waitForRequest("**/api/command/result");
+      await page.locator("#execute").click();
+      await page.locator("#notice-text").filter({hasText:"执行状态尚未确认"}).waitFor();
+      await requested;
+      const edited = name === "recover-edited" ? listRequest : "";
+      try {if (edited) await draft.fill(edited);}
+      finally {release();}
+      await terminal.getByText(name,{exact:true}).waitFor();
+      assert.equal(await draft.inputValue(),edited);
+      assert.equal(await page.locator("#notice").isVisible(),false);
+      assert.equal(fs.readFileSync(path.join(workdir,name+".count"),"utf8").trim(),"ran");
+    }
+    // A second tab replaces the locally retained manual result. The old tab
+    // must explain the missing result after reload instead of silently losing it.
+    const superseding = await api("preview",{text:JSON.stringify({tool:"command",args:{command:"echo new-result"}})});
+    await api("execute",{id:superseding.id});
+    await page.reload();
+    await page.locator("#notice-text").filter({hasText:"未能恢复这次手动命令的结果"}).waitFor();
+    assert.equal(await page.locator("#result-panel").isVisible(),false);
     assert.deepEqual(errors, []);
     console.log("Packaged chat UI passed desktop and mobile round trips, approvals, command denial, nonzero exit, timeout, truncated output, interruption and manual result recovery.");
   } finally {

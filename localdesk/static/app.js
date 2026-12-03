@@ -16,6 +16,7 @@ let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
 let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, again = false, generation = 0;
 let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
+let submittedManualDraft = null, noticeCommandId = null;
 
 function takeSessionToken() {
   const key = "gemini-local-desk.token";
@@ -32,7 +33,7 @@ const manualCommandKey = "gemini-local-desk.manual-command";
 let manualCommandId;
 try {manualCommandId = sessionStorage.getItem(manualCommandKey);} catch { /* Memory still works. */ }
 function rememberManualCommand(id) {
-  manualCommandId = id; renderedManualId = null;
+  manualCommandId = id; renderedManualId = null; submittedManualDraft = null;
   try {
     if (id) sessionStorage.setItem(manualCommandKey,id);
     else sessionStorage.removeItem(manualCommandKey);
@@ -51,7 +52,8 @@ async function api(action, body={}) {
   }
   return data;
 }
-function notice(text="", action="") {
+function notice(text="", action="", commandId=null) {
+  noticeCommandId = commandId;
   $("notice-text").textContent = text;
   $("retry").hidden = action !== "retry";
   $("fix-connection").hidden = action !== "connection";
@@ -64,7 +66,7 @@ function feedback(text) {
   noticeTimer = setTimeout(() => { $("feedback").hidden = true; },2400);
 }
 function connection(state,text) { $("connection").dataset.state = state; $("connection-label").textContent = text; }
-function report(error, prefix="", action="") {
+function report(error, prefix="", action="", commandId=null) {
   if ([401,403].includes(error.status)) {
     ready = false; bridge = null; activeCommand = null; lastError = "";
     rememberManualCommand(null);
@@ -74,7 +76,7 @@ function report(error, prefix="", action="") {
     renderChat(); connection("error","链接已失效");
     notice("请从启动终端重新打开带令牌的完整工作台链接。");
   }
-  else notice(prefix + error.message,action);
+  else notice(prefix + error.message,action,commandId);
 }
 function updateDrawer(open, focus) {
   const mobile = media.matches;
@@ -451,10 +453,19 @@ async function recoverManualCommand() {
     const reply = await api("command/result",{id});
     if (id === manualCommandId && !bridge && !ticket && !task && reply.state === "done") {
       renderedManualId = id;
+      if (request.value === submittedManualDraft) request.value = "";
+      submittedManualDraft = null;
+      if (noticeCommandId === id) notice();
+      const follow = nearEnd();
       showResult({result:reply.result},false);
+      controls();
+      if (follow) $("result-heading").scrollIntoView({block:"nearest"});
     }
   } catch (err) {
-    if (err.status === 409 && manualCommandId === id) rememberManualCommand(null);
+    if (err.status === 409 && manualCommandId === id) {
+      rememberManualCommand(null);
+      if (!bridge && !ticket && !task) notice("未能恢复这次手动命令的结果。请先核对工作区，再决定是否重新执行。");
+    }
   } finally {recoveringManual = false;}
 }
 async function preview() {
@@ -477,17 +488,24 @@ async function resolveTicket(approve) {
   if (!ticket || task) return;
   const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";
   task = approve ? "approve" : "deny"; ++generation; controls(); notice();
-  if (manual && command && approve) rememberManualCommand(id);
+  if (manual && command && approve) {
+    rememberManualCommand(id);
+    submittedManualDraft = request.value;
+  }
   try {
     const response = await api(approve ? "execute" : "cancel",{id});
     if (manual && (approve || (command && response.result))) {
       if (!command || !approve || manualCommandId === id) {
-        if (command && approve) renderedManualId = id;
+        if (command && approve) {renderedManualId = id; submittedManualDraft = null;}
         request.value = ""; showResult({result:response.result});
       }
     }
     else feedback(approve ? "已批准" : "已拒绝");
-  } catch (err) {report(err,approve && (!err.status || err.status >= 500) ? "执行状态尚未确认，请先核对工作区。" : "");}
+  } catch (err) {
+    const uncertain = approve && (!err.status || err.status >= 500);
+    if (manual && command && approve && !uncertain && manualCommandId === id) rememberManualCommand(null);
+    report(err,uncertain ? "执行状态尚未确认，请先核对工作区。" : "","",uncertain && manual && command ? id : null);
+  }
   finally {setTicket(null); mountReview(); task = ""; ++generation; controls(); await refresh();}
 }
 $("execute").onclick = () => resolveTicket(true); $("cancel").onclick = () => resolveTicket(false);

@@ -13,9 +13,12 @@ const chatUrl = "https://gemini.google.com/app";
 const openingQuestion = "介绍下这个项目是做什么的？";
 const readmeFact = "GLD-731";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
+const exampleData = '{"tool":"write","args":{"path":"example-only.txt","content":"example"}}';
+const dataQuestion = "解释 JSON 里的 tool 和 result。\n第二行  保留空格与引号：\"示例\"。";
 // Synthetic page at the intercepted Gemini origin. Only explicit user-query and
 // completed model-response nodes are observed, just as in the real adapter.
 const fixture = `<!doctype html><meta charset="utf-8">
+<style>.ql-editor,.query-text-line {white-space:pre-wrap}</style>
 <section id="history"><user-query><p class="query-text">old task</p></user-query>
 <model-response><message-content><pre id="reply">${reply}</pre></message-content><message-actions>done</message-actions></model-response></section>
 <form><rich-textarea><div class="ql-editor" role="textbox" contenteditable="true"><p><br></p></div>
@@ -68,6 +71,14 @@ send.addEventListener("click", () => {
     window.answer(text.includes("${openingQuestion}") ? "${readmeFact} 日晷校准项目。" : "已连接工作台。");
   }
   if (text === "继续解释校准表") window.answer("表格用于校准日晷的读数。");
+  if (text === ${JSON.stringify(dataQuestion)}) window.answer('{"result":"普通数据","tool":"统计字段"}');
+  if (text === "展示带语言标记的示例") {
+    window.answer(${JSON.stringify(exampleData)});
+    historyEl.lastElementChild.querySelector("pre").className = "language-python";
+  }
+  if (text === "查看示例文件") window.answer('{"tool":"read","args":{"path":"example.json"}}');
+  if (text === "打印示例记录") window.answer('{"tool":"run","args":{"task":"record"}}');
+  if (text === "按原格式展示刚才的执行记录") window.answer(window.lastProgramResult);
   if (text === "将校准结果存起来") window.answer(JSON.stringify({tool:"write",args:{path:"checked.txt",content:"checked"}}));
   if (text === "模拟生成中") window.answer("正在计算温差", false);
   if (text === "模拟服务错误") {
@@ -77,7 +88,12 @@ send.addEventListener("click", () => {
   }
   try {
     const packet = JSON.parse(text);
-    if (packet.result?.tool === "read") {
+    if (packet.result?.tool === "read" && packet.result.path === "example.json") {
+      window.answer("文件里的 tool 只是示例字段。");
+    } else if (packet.result?.tool === "run" && packet.result.task === "record") {
+      window.lastProgramResult = text;
+      window.answer("标准输出中的 tool 和 args 是记录的内容。");
+    } else if (packet.result?.tool === "read") {
       window.answer(JSON.stringify({tool:"write", args:{path:"summary.txt",content:"approved"}}));
     } else if (packet.result?.tool === "grep") {
       window.answer(JSON.stringify({tool:"edit", args:{path:"sample.txt",old_text:"sample result",new_text:"updated sample"}}));
@@ -168,9 +184,12 @@ async function smoke() {
   const workspace = path.join(base, "example");
   fs.mkdirSync(workspace);
   fs.writeFileSync(path.join(workspace, "sample.txt"), "sample result\n");
+  fs.writeFileSync(path.join(workspace, "example.json"), exampleData);
   fs.writeFileSync(path.join(workspace, "README.md"), "# 合成项目\n将日晷读数转换成 " + readmeFact + " 校准表。\n");
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
-  const child = spawn(python, ["-m", "localdesk", "--no-browser", workspace], { cwd: repo });
+  const tasks = path.join(base, "tasks.json");
+  fs.writeFileSync(tasks, JSON.stringify({record:[python, "-c", "import sys; print(sys.argv[1])", exampleData]}));
+  const child = spawn(python, ["-m", "localdesk", "--no-browser", workspace, "--tasks", tasks], { cwd: repo });
   let context;
   try {
     const url = await serverUrl(child);
@@ -182,9 +201,10 @@ async function smoke() {
     const { id } = await cdp.send("Extensions.loadUnpacked", { path: path.join(repo, "extension") });
     const action = async (page, name, feedback, question) => (await openAction(cdp, id, page))(name, feedback, question);
     const desk = context.pages()[0];
-    const starts = [];
+    const starts = [], toolRequests = [];
     desk.on("request", request => {
       if (request.url().endsWith("/api/bridge/start")) starts.push(request.postDataJSON());
+      if (request.url().endsWith("/api/bridge/request")) toolRequests.push(JSON.parse(request.postDataJSON().text));
     });
     await desk.goto(url);
     await desk.waitForFunction(() => document.querySelector("#desk-prompt")?.textContent);
@@ -425,6 +445,34 @@ async function smoke() {
     const natural = (await answers.allTextContents()).join("");
     assert(!natural.includes("old task") && !natural.includes('"tool":') && !natural.includes("thoughts"),
       "Only new natural answers enter the local conversation");
+    const beforeExamples = toolRequests.length;
+    await sendQuestion(dataQuestion);
+    await answers.filter({hasText:"普通数据"}).waitFor();
+    assert.equal(await chat.evaluate(q => window.sent.filter(text => text === q).length, dataQuestion), 1,
+      "The multiline local message, quotes and punctuation arrive intact");
+    await sendQuestion("展示带语言标记的示例");
+    await answers.filter({hasText:"example-only.txt"}).waitFor();
+    assert.equal(toolRequests.length, beforeExamples, "Data and explicitly labeled code examples are not tool calls");
+    await desk.locator('input[name="policy"][value="all"]').click();
+    await desk.locator("#question-help").filter({hasText:"自动"}).waitFor();
+    await sendQuestion("查看示例文件");
+    await answers.filter({hasText:"文件里的 tool 只是示例字段。"}).waitFor();
+    await sendQuestion("打印示例记录");
+    await answers.filter({hasText:"标准输出中的 tool 和 args 是记录的内容。"}).waitFor();
+    assert.deepEqual(toolRequests.slice(beforeExamples), [
+      {tool:"read",args:{path:"example.json"}}, {tool:"run",args:{task:"record"}}
+    ], "Only the two completed assistant calls ran across remounted historical bubbles");
+    const recorded = await chat.evaluate(() => window.sent.flatMap(text => {
+      try { return [JSON.parse(text).result].filter(Boolean); } catch { return []; }
+    }));
+    assert.equal(recorded.find(result => result.path === "example.json").text, exampleData);
+    const printed = recorded.find(result => result.task === "record");
+    assert.equal(printed.exit_code, 0);
+    assert.equal(printed.output.trimEnd(), exampleData);
+    assert(!fs.existsSync(path.join(workspace,"example-only.txt")), "File data and command output cannot initiate another call");
+    await sendQuestion("按原格式展示刚才的执行记录");
+    await answers.filter({hasText:'"exit_code": 0'}).waitFor();
+    assert.equal(toolRequests.length, beforeExamples + 2, "A later question can quote tool output as ordinary data");
     await sendQuestion("模拟服务错误");
     await desk.locator('#messages > [data-role="system"]').filter({hasText:"服务暂不可用"}).waitFor();
     assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "模拟服务错误").length), 1,
