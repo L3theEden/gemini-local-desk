@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import difflib
 import fnmatch
 import hashlib
@@ -26,6 +27,7 @@ from . import search
 
 MAX_FILE = 128 * 1024
 MAX_READ = 32 * 1024
+MAX_RANGE_FILE = 8 * 1024 * 1024
 MAX_OUTPUT = 32 * 1024
 MAX_COMMAND = 4 * 1024
 TASK_TIMEOUT = 30
@@ -76,6 +78,10 @@ def _stamp(st):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+def _read_version(revision):
+    return hashlib.sha256(repr(revision).encode("ascii")).hexdigest()
+
+
 def _text(data):
     try:
         value = data.decode("utf-8")
@@ -86,30 +92,40 @@ def _text(data):
     return value
 
 
-def _read_file(base, fd, name, *, max_bytes=MAX_FILE):
+@contextmanager
+def _open_regular_file(base, fd, name, revision=None, *, buffering=-1):
     path = base / name
     first = os.stat(path, dir_fd=fd, follow_symlinks=False)
     if not _regular(first):
         raise ValueError("仅支持普通文件，链接和特殊文件受保护。")
+    if revision is not None and _stamp(first) != revision:
+        raise ValueError("文件自预览后已变化，请重新预览。")
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
              | getattr(os, "O_BINARY", 0))
-    with os.fdopen(os.open(path, flags, dir_fd=fd), "rb") as stream:
+    with os.fdopen(os.open(path, flags, dir_fd=fd), "rb", buffering=buffering) as stream:
         current = os.fstat(stream.fileno())
         # On Windows path-based stat can synthesize executable mode bits from
         # the extension. Compare file identity here, full path metadata below.
         if (not _regular(current) or not os.path.samestat(first, current)
                 or first.st_size != current.st_size or first.st_mtime_ns != current.st_mtime_ns):
             raise ValueError("文件已变化，请重新预览。")
-        if current.st_size > MAX_FILE:
-            raise ValueError("仅支持 128 KiB 以内的 UTF-8 文本。")
-        if current.st_size > max_bytes:
-            raise ValueError("文件已变化，请重新预览。")
-        data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes or _stamp(os.fstat(stream.fileno())) != _stamp(current):
+        yield stream, first
+        if _stamp(os.fstat(stream.fileno())) != _stamp(current):
             raise ValueError("文件已变化，请重新预览。")
     last = os.stat(path, dir_fd=fd, follow_symlinks=False)
     if _stamp(first) != _stamp(last) or not _regular(last):
         raise ValueError("文件已变化，请重新预览。")
+
+
+def _read_file(base, fd, name, *, max_bytes=MAX_FILE):
+    with _open_regular_file(base, fd, name) as (stream, first):
+        if first.st_size > MAX_FILE:
+            raise ValueError("仅支持 128 KiB 以内的 UTF-8 文本。")
+        if first.st_size > max_bytes:
+            raise ValueError("文件已变化，请重新预览。")
+        data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("文件已变化，请重新预览。")
     return _text(data), _stamp(first)
 
 
@@ -132,26 +148,43 @@ def _bounded_text(value, field):
 
 
 def _edit_content(before, args):
-    old = _bounded_text(args.get("old_text"), "old_text")
-    new = _bounded_text(args.get("new_text"), "new_text")
-    if not old:
-        raise ValueError("old_text 必须包含待替换的原文。")
+    if "edits" in args:
+        edits = args["edits"]
+        if set(args) != {"path", "edits"} or not isinstance(edits, list) or not 1 <= len(edits) <= 32:
+            raise ValueError("批量编辑请提供 path 和 1 至 32 项 edits。")
+    else:
+        edits = [{"old_text": args.get("old_text"), "new_text": args.get("new_text")}]
     # Chat editors commonly represent newlines as LF. In a uniformly CRLF
     # file, interpret those as logical newlines and preserve the file's format.
-    if "\r\n" in before:
-        rest = before.replace("\r\n", "")
-        if "\n" not in rest and "\r" not in rest:
+    rest = before.replace("\r\n", "")
+    crlf = "\r\n" in before and "\n" not in rest and "\r" not in rest
+    spans = []
+    for index, edit in enumerate(edits, start=1):
+        if not isinstance(edit, dict) or set(edit) != {"old_text", "new_text"}:
+            raise ValueError(f"第 {index} 处编辑需要 old_text 和 new_text。")
+        old = _bounded_text(edit["old_text"], "old_text")
+        new = _bounded_text(edit["new_text"], "new_text")
+        if not old:
+            raise ValueError("old_text 必须包含待替换的原文。")
+        if crlf:
             old = old.replace("\r\n", "\n").replace("\n", "\r\n")
             new = new.replace("\r\n", "\n").replace("\n", "\r\n")
-    if old == new:
-        raise ValueError("新旧片段相同，没有改动。")
-    first = before.find(old)
-    if first < 0:
-        raise ValueError("找不到 old_text，请读取目标文件并核对片段、空格和换行。")
-    # Search one character later: overlapping occurrences are ambiguous, too.
-    if before.find(old, first + 1) >= 0:
-        raise ValueError("old_text 出现多次，请在新旧片段中补充可区分位置的上下文。")
-    return _bounded_text(before[:first] + new + before[first + len(old):], "编辑后的内容")
+        if old == new:
+            raise ValueError(f"第 {index} 处新旧片段相同，没有改动。")
+        first = before.find(old)
+        if first < 0:
+            raise ValueError(f"第 {index} 处找不到 old_text，请重新读取并核对原文。")
+        if before.find(old, first + 1) >= 0:
+            raise ValueError(f"第 {index} 处 old_text 出现多次，请补充可区分位置的上下文。")
+        spans.append((first, first + len(old), new))
+    parts, end = [], 0
+    for start, stop, new in sorted(spans):
+        if start < end:
+            raise ValueError("待编辑片段重叠，请将它们合并成一处改动。")
+        parts.extend((before[end:start], new))
+        end = stop
+    parts.append(before[end:])
+    return _bounded_text("".join(parts), "编辑后的内容")
 
 
 def _diff(path, before, after, new_file):
@@ -207,10 +240,46 @@ def _page(content, plan):
         used += len(encoded)
     next_offset = offset + len(selected)
     more = next_offset < len(lines)
-    return {"path": plan.path, "start": plan.start, "total_lines": len(lines),
-            "text": "".join(selected), "byte_limit_reached": byte_limit,
-            "line_truncated": clipped_line, "more_lines": more,
-            "next_start": next_offset + 1 if more else None}
+    result = {"path": plan.path, "start": plan.start, "total_lines": len(lines),
+              "text": "".join(selected), "byte_limit_reached": byte_limit,
+              "line_truncated": clipped_line, "more_lines": more,
+              "next_start": next_offset + 1 if more else None}
+    if clipped_line:
+        preceding_bytes = sum(len(line.encode("utf-8")) for line in lines[:offset])
+        result["next_offset_bytes"] = preceding_bytes + len(selected[0].encode("utf-8"))
+        result["version"] = _read_version(plan.revision)
+    return result
+
+
+def _byte_page(base, fd, name, plan):
+    offset, limit = plan.offset_bytes, plan.limit_bytes
+    with _open_regular_file(base, fd, name, plan.revision, buffering=0) as (stream, st):
+        stream.seek(offset)
+        # Look ahead at most three bytes to validate a code point crossing
+        # the page boundary. Only characters entirely within the page are returned.
+        count = min(limit + 3, st.st_size - offset)
+        raw = stream.read(count)
+        if len(raw) != count:
+            raise ValueError("文件已变化，请重新预览。")
+    page = raw[:limit]
+    if offset and page and 0x80 <= page[0] < 0xc0:
+        raise ValueError("offset_bytes 未指向有效的 UTF-8 字符开头。")
+    try:
+        text, used = codecs.utf_8_decode(page, "strict", offset + len(page) == st.st_size)
+        if used < len(page):
+            lead = page[used]
+            width = 2 if lead < 0xe0 else (3 if lead < 0xf0 else 4)
+            raw[used:used + width].decode("utf-8")
+            if not used:
+                raise ValueError(f"limit_bytes 太小，当前位置的字符至少需要 {width} 字节。")
+    except UnicodeDecodeError as exc:
+        raise ValueError("所选范围包含无效的 UTF-8 文本。") from exc
+    if "\x00" in text:
+        raise ValueError("所选范围含有二进制数据。")
+    end = offset + used
+    return {"path": plan.path, "offset_bytes": offset, "bytes_read": used, "total_bytes": st.st_size,
+            "text": text, "next_offset_bytes": end if end < st.st_size else None,
+            "eof": end == st.st_size, "version": _read_version(plan.revision)}
 
 
 @dataclass(frozen=True)
@@ -225,6 +294,42 @@ class _Plan:
     argv: tuple = ()
     original_digest: bytes = b""
     shell: str = ""
+    offset_bytes: int | None = None
+    limit_bytes: int = MAX_READ
+
+
+def _preview_read(path, args, base, fd, name):
+    version = args.get("version")
+    byte_mode = any(key in args for key in ("offset_bytes", "limit_bytes", "version"))
+    if byte_mode:
+        if "offset_bytes" not in args or "start" in args or "limit" in args:
+            raise ValueError("按字节读取需要 offset_bytes，可选 limit_bytes 和 version，不能与 start 或 limit 混用。")
+        if "version" in args and (not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version)):
+            raise ValueError("version 必须是上一页返回的版本。")
+        offset = _integer(args["offset_bytes"], 0, MAX_RANGE_FILE, "offset_bytes")
+        limit = _integer(args.get("limit_bytes", MAX_READ), 1, MAX_READ, "limit_bytes")
+    else:
+        start = _integer(args.get("start", 1), 1, MAX_FILE + 1, "start")
+        limit = _integer(args.get("limit", 200), 1, 1000, "limit")
+
+    st = os.stat(base / name, dir_fd=fd, follow_symlinks=False)
+    if not _regular(st):
+        raise ValueError("只可读取普通文件，链接和特殊文件受保护。")
+    if version is not None and version != _read_version(_stamp(st)):
+        raise ValueError("文件在两次读取间已变化，请从 offset_bytes=0 重新读取并使用新版本。")
+    if st.st_size > MAX_RANGE_FILE:
+        raise ValueError("只可读取 8 MiB 以内的 UTF-8 文本。")
+    if byte_mode:
+        if offset > st.st_size:
+            raise ValueError(f"offset_bytes 超过文件末尾（{st.st_size} 字节）。")
+        detail = f"从字节偏移 {offset} 起读取至多 {limit} 字节。"
+        plan = _Plan("read", path, revision=_stamp(st), offset_bytes=offset, limit_bytes=limit)
+    else:
+        if st.st_size > MAX_FILE:
+            raise ValueError("按行读取仅支持 128 KiB 以内的文本，请用 offset_bytes: 0 开始按字节分页读取。")
+        detail = f"从第 {start} 行起读取至多 {limit} 行。"
+        plan = _Plan("read", path, start, limit, revision=_stamp(st))
+    return {"title": f"读取文件 · {path}", "detail": detail}, plan
 
 
 def _command_text(value):
@@ -362,8 +467,9 @@ class Engine:
         tool, args = request["tool"], request["args"]
         if isinstance(tool, str) and tool in search.FIELDS:
             return search.prepare(tool, args)
-        fields = {"context": set(), "mkdir": {"path"}, "list": {"path"}, "read": {"path", "start", "limit"},
-                  "write": {"path", "content"}, "edit": {"path", "old_text", "new_text"}, "run": {"task"},
+        fields = {"context": set(), "mkdir": {"path"}, "list": {"path"},
+                  "read": {"path", "start", "limit", "offset_bytes", "limit_bytes", "version"},
+                  "write": {"path", "content"}, "edit": {"path", "old_text", "new_text", "edits"}, "run": {"task"},
                   "command": {"command", "cwd"}}
         if not isinstance(tool, str) or tool not in fields:
             raise ValueError("未知工具。")
@@ -407,13 +513,7 @@ class Engine:
                 return ({"title": f"新建目录 · {path}", "detail": "在现有父目录中新建一个空目录。"},
                         _Plan(tool, path, revision=(parent.st_dev, parent.st_ino)))
             if tool == "read":
-                start = _integer(args.get("start", 1), 1, MAX_FILE + 1, "start")
-                limit = _integer(args.get("limit", 200), 1, 1000, "limit")
-                st = os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
-                if not _regular(st) or st.st_size > MAX_FILE:
-                    raise ValueError("只可读取 128 KiB 以内的普通文件。")
-                return ({"title": f"读取文件 · {path}", "detail": f"从第 {start} 行起读取至多 {limit} 行。"},
-                        _Plan(tool, path, start, limit, revision=_stamp(st)))
+                return _preview_read(path, args, base, fd, parts[-1])
             try:
                 before, revision = _read_file(base, fd, parts[-1])
             except FileNotFoundError:
@@ -471,6 +571,8 @@ class Engine:
                 os.mkdir(base / parts[-1], 0o755, dir_fd=fd)
                 return {"path": plan.path, "created": True}
             if plan.tool == "read":
+                if plan.offset_bytes is not None:
+                    return _byte_page(base, fd, parts[-1], plan)
                 content, revision = _read_file(base, fd, parts[-1])
                 if revision != plan.revision:
                     raise ValueError("文件自预览后已变化，请重新预览。")

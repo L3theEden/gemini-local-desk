@@ -17,6 +17,31 @@ class ExactEditTests(unittest.TestCase):
     def preview(self, old, new, path="notes.md"):
         return self.engine.preview({"tool": "edit", "args": {"path": path, "old_text": old, "new_text": new}})
 
+    def test_multiple_edits_match_one_original_and_commit_together(self):
+        before = "\ufeff标题\r\n甲一\r\n乙二\r\n"
+        self.file.write_bytes(before.encode())
+        edits = [{"old_text":"乙二\n", "new_text":"甲一\n"},
+                 {"old_text":"甲一\n", "new_text":"乙二\n"}]
+        preview, plan = self.engine.preview({"tool":"edit", "args":{"path":"notes.md","edits":edits}})
+        self.assertIn("乙二", preview["detail"])
+        self.assertEqual(self.file.read_bytes(), before.encode())
+        edits[0]["new_text"] = "篡改提议"
+        self.engine.execute(plan)
+        self.assertEqual(self.file.read_bytes(), "\ufeff标题\r\n乙二\r\n甲一\r\n".encode())
+
+    def test_invalid_batch_never_applies_an_earlier_edit(self):
+        before = b"alpha beta\n"
+        self.file.write_bytes(before)
+        good = {"old_text":"alpha", "new_text":"one"}
+        for invalid in ({"old_text":"absent","new_text":"two"}, {"old_text":"pha b","new_text":"two"},
+                        {"old_text":"one","new_text":"two"}, {"old_text":"beta"}, good):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.engine.preview({"tool":"edit","args":{"path":"notes.md","edits":[good,invalid]}})
+            self.assertEqual(self.file.read_bytes(), before)
+        for fields in ({"edits":[]}, {"edits":[good]*33}, {"edits":[good],**good}):
+            with self.assertRaises(ValueError):
+                self.engine.preview({"tool":"edit","args":{"path":"notes.md",**fields}})
+
     def test_preview_then_atomic_edit_keeps_unmatched_bytes_and_newline_style(self):
         original = "\ufeff# 记录\r\n前言\n策略：公开\r\n状态：准备中\r\n备注 🧊"
         self.file.write_bytes(original.encode())

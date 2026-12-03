@@ -27,9 +27,9 @@ def main():
         (root / "sample.txt").write_text("standalone ✓", encoding="utf-8")
         (root / "README.md").write_text("灯塔换班排班表", encoding="utf-8")
         settings = root / "settings.py"
-        settings.write_bytes(b"SHIFTS = 12\n")
+        settings.write_bytes(b"SHIFTS = 12\nUNITS = 'hours'\n")
         config = Path(tmp) / "tasks.json"
-        check = "from pathlib import Path\nassert Path('settings.py').read_bytes() == b'SHIFTS = 18\\n'\nprint('verified')"
+        check = "from pathlib import Path\nexec(Path('settings.py').read_text())\nassert SHIFTS == 18 and UNITS == 'days'\nprint('verified')"
         config.write_text(json.dumps({"check": [sys.executable, "-I", "-c", check]}))
         child = subprocess.Popen([sys.executable, "-I", str(archive), str(root),
                                   "--no-browser", "--tasks", str(config)],
@@ -72,7 +72,7 @@ def main():
                     assert state["state"] == "pending"
                     if tool == "edit":
                         assert "SHIFTS = 12" in state["preview"]["detail"]
-                        assert settings.read_bytes() == b"SHIFTS = 12\n"
+                        assert settings.read_bytes() == b"SHIFTS = 12\nUNITS = 'hours'\n"
                     api("execute", {"id": state["preview"]["id"]})
                     state = api("bridge/status", {"bridge": bridge})
                 assert state["state"] == "done", state
@@ -86,9 +86,11 @@ def main():
             matches = turn("grep", {"query": "SHIFTS", "glob": "*.py"})
             hit, = matches["matches"]
             assert (hit["path"], hit["line"], hit["text"]) == ("settings.py", 1, "SHIFTS = 12")
-            assert turn("read", {"path": "settings.py"})["text"] == "SHIFTS = 12\n"
-            turn("edit", {"path": "settings.py", "old_text": "SHIFTS = 12", "new_text": "SHIFTS = 18"}, approval=True)
-            assert settings.read_bytes() == b"SHIFTS = 18\n"
+            assert turn("read", {"path": "settings.py", "offset_bytes": 0})["text"] == "SHIFTS = 12\nUNITS = 'hours'\n"
+            edits = [{"old_text":"SHIFTS = 12","new_text":"SHIFTS = 18"},
+                     {"old_text":"UNITS = 'hours'","new_text":"UNITS = 'days'"}]
+            turn("edit", {"path": "settings.py", "edits": edits}, approval=True)
+            assert settings.read_bytes() == b"SHIFTS = 18\nUNITS = 'days'\n"
             checked = turn("run", {"task": "check"}, approval=True)
             assert checked["exit_code"] == 0 and checked["output"].strip() == "verified"
             api("policy", {"mode": "all"})

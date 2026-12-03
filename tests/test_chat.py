@@ -152,6 +152,20 @@ class ChatTests(unittest.TestCase):
             self.tool("timeout", "run", task="tests")
         self.assertEqual(self.history()["messages"][-1]["state"], "error")
 
+    def test_read_history_keeps_the_actual_page_cursor_and_valid_text(self):
+        self.connect()
+        self.api("policy", mode="read")
+        (self.root / "records.txt").write_bytes(b"a" * 50000)
+        opened = self.tool("page", "read", path="records.txt", offset_bytes=0)
+        full = json.loads(opened["reply"])["result"]
+        row = self.history()["messages"][-1]
+        stored = json.loads(row["result"])["result"]
+        self.assertTrue(row["result_truncated"])
+        self.assertLess(len(stored["text"]), len(full["text"]))
+        self.assertTrue(full["text"].startswith(stored["text"]))
+        self.assertEqual(full["next_offset_bytes"], 32768)
+        self.assertEqual(stored["next_offset_bytes"], full["next_offset_bytes"])
+
     def test_final_from_gemini_and_incremental_history(self):
         self.connect()
         self.call("activity", state="generating", id="native-1", text="尚未完成")

@@ -208,6 +208,13 @@ const ChatView = (() => {
     }
     if (listed) body.append(directoryView(result,row.result_truncated));
     else if (processTool && result) body.append(commandView(result,row.result_truncated));
+    else if (row.tool === "read" && typeof result?.text === "string") {
+      const position = Number.isInteger(result.offset_bytes) ? "字节偏移 " + result.offset_bytes : "第 " + result.start + " 行起";
+      body.append(node("h3","","文件内容 · " + position),node("pre","output",reviewText(result.text) || "（本页为空）"));
+      if (row.result_truncated) body.append(node("p","","工作台仅预览本页的开头。"));
+      if (Number.isInteger(result.next_offset_bytes)) body.append(node("p","","下次可从字节偏移 " + result.next_offset_bytes + " 继续读取。"));
+      else if (result.next_start) body.append(node("p","","下次可从第 " + result.next_start + " 行继续读取。"));
+    }
     else if (row.result) {
       const raw = result?.error ?? (result ? JSON.stringify(result,null,2) : row.result);
       body.append(node("h3","","执行结果"),node("pre","output",reviewText(raw) || "（无输出）"));

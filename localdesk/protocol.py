@@ -67,9 +67,11 @@ def instructions(task_names, *, context=None, question=""):
 {"tool":"find","args":{"pattern":"*.py","path":"src"}}  递归按 glob 找路径
 {"tool":"grep","args":{"query":"目标文本","path":".","glob":"*.py"}}  按固定文本搜内容，返回文件和行号
 {"tool":"read","args":{"path":"README.md","start":1,"limit":80}}  读取文本（start、limit 可省略）
+{"tool":"read","args":{"path":"build.log","offset_bytes":0,"limit_bytes":32768}}  按 UTF-8 字节分段读取至多 8 MiB 的普通文件。offset_bytes 从 0 起，下一页使用结果中的 next_offset_bytes 和 version；版本变化时从头重读。按行读取遇到被截断的长行时也可用该字段续读。
 {"tool":"edit","args":{"path":"notes.txt","old_text":"旧片段","new_text":"新片段"}}  精确替换已有文件中的一处。先读相关行，old_text 应含足够上下文以唯一匹配。
+{"tool":"edit","args":{"path":"notes.txt","edits":[{"old_text":"第一处原文","new_text":"新内容一"},{"old_text":"第二处原文","new_text":"新内容二"}]}}  同一文件的多处改动可一起预览并原子写入。每个 old_text 都匹配同一份原文件，片段须唯一且互不重叠。
 {"tool":"mkdir","args":{"path":"docs"}}  在现有父目录中新建一级目录
-{"tool":"write","args":{"path":"notes.txt","content":"完整的新内容"}}  新建或替换文本，父目录需存在。覆盖前先按 next_start 读完全文，遇到 line_truncated 时改用局部编辑或向用户说明。
+{"tool":"write","args":{"path":"notes.txt","content":"完整的新内容"}}  新建或替换文本，父目录需存在。覆盖前先读完全文，按 next_start 或长行的 next_offset_bytes 续读。
 查找和搜索可选 path、limit、offset，grep 另可选 glob 和 case_sensitive。结果给出 next_offset 时可翻页；扫描触及上限时缩小 path。""",
     ]
     shell = "Windows cmd.exe" if os.name == "nt" else "POSIX /bin/sh"
