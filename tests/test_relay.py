@@ -34,6 +34,61 @@ class RelayTests(unittest.TestCase):
     def send(self, bridge, message, tool, **args):
         return self.api("bridge/request", bridge=bridge, id=message, text=request(tool, **args))
 
+    def test_first_question_uses_current_project_under_each_policy(self):
+        question = "介绍下这个项目是做什么的？"
+        readme = self.root / "README.md"
+        for mode in ("ask", "read", "write", "all"):
+            with self.subTest(mode=mode):
+                fact = f"晚星观测站 {mode} 负责统计观测时长"
+                readme.write_text(fact, encoding="utf-8")
+                self.api("policy", mode=mode)
+                session = self.api("session")
+                self.assertNotIn(fact, session["prompt"])
+                transport = []
+                self.desk.on_bridge_start = lambda kind, key, prompt: transport.append(prompt)
+                opened = self.api("bridge/start", kind="web", question=question)
+                prompt = opened["prompt"]
+                self.assertEqual(transport, [prompt])
+                self.assertTrue(prompt.endswith(question))
+                self.assertNotIn(str(self.root), prompt)
+                key = opened["id"]
+                if mode == "ask":
+                    self.assertNotIn(fact, prompt)
+                    pending = self.send(key, "first", "context")
+                    self.assertNotIn(fact, json.dumps(pending, ensure_ascii=False))
+                    self.api("execute", id=pending["preview"]["id"])
+                    reply = self.api("bridge/status", bridge=key)["reply"]
+                    self.assertEqual(json.loads(reply)["result"]["readme"]["text"], fact)
+                else:
+                    self.assertIn(fact, prompt)
+                    self.assertIn('"path":"README.md"', prompt)
+                self.assertNotIn(fact, json.dumps(self.api("overview"), ensure_ascii=False))
+                self.api("bridge/stop", bridge=key)
+
+    def test_connect_then_ask_does_not_collect_files_in_ask_mode(self):
+        with patch.object(self.desk.engine, "execute", wraps=self.desk.engine.execute) as execute:
+            key = self.start()
+            denied = self.send(key, "context", "context")
+            self.api("cancel", id=denied["preview"]["id"])
+            execute.assert_not_called()
+        self.assertTrue(json.loads(self.api("bridge/status", bridge=key)["reply"])["result"]["cancelled"])
+        self.api("bridge/stop", bridge=key)
+        self.api("policy", mode="read")
+        (self.root / "README.md").write_text("柑橘样本分拣", encoding="utf-8")
+        opening = self.api("bridge/start", kind="web")
+        self.assertIn("柑橘样本分拣", opening["prompt"])
+        self.assertNotIn("用户的第一个问题", opening["prompt"])
+
+    def test_first_question_validation_happens_before_connecting(self):
+        for bad in (None, ["a"], "a" * 2001, "a\x00b", "\ud800"):
+            with self.assertRaises(RequestError):
+                self.api("bridge/start", kind="web", question=bad)
+            self.assertIsNone(self.api("session")["bridge"])
+        with self.assertRaises(RequestError):
+            self.api("bridge/start", kind="web", question="可以吗", extra=True)
+        question = "🌳" * 2000
+        self.assertTrue(self.api("bridge/start", kind="web", question=question)["prompt"].endswith(question))
+
     def test_manual_modes_and_nonretroactive_policy(self):
         self.assertEqual(self.api("session")["mode"], "ask")
         old = self.api("preview", text=request("write", path="a", content="new"))

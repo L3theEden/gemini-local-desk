@@ -12,17 +12,27 @@ from zipfile import ZipFile
 def main():
     archive = (Path(__file__).resolve().parents[1] / "dist/gemini-local-desk.pyz").resolve()
     with ZipFile(archive) as app:
-        for module in ("desktop", "mac_chat", "mac_ax", "relay"):
+        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search"):
             assert f"localdesk/{module}.py" in app.namelist(), module
     with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
         manifest = json.loads(ext.read("manifest.json"))
         for asset in (manifest["background"]["service_worker"], "watcher.js", "pages.js"):
             assert ext.read(asset), asset
+    with ZipFile(archive.with_name("gemini-local-desk-mac.zip")) as mac:
+        assert mac.read(archive.name) == archive.read_bytes()
+        assert (mac.getinfo("选择项目并启动.command").external_attr >> 16) & 0o100
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "示例项目"
         root.mkdir()
         (root / "sample.txt").write_text("standalone ✓", encoding="utf-8")
-        child = subprocess.Popen([sys.executable, "-I", str(archive), str(root), "--no-browser"],
+        (root / "README.md").write_text("灯塔换班排班表", encoding="utf-8")
+        settings = root / "settings.py"
+        settings.write_bytes(b"SHIFTS = 12\n")
+        config = Path(tmp) / "tasks.json"
+        check = "from pathlib import Path\nassert Path('settings.py').read_bytes() == b'SHIFTS = 18\\n'\nprint('verified')"
+        config.write_text(json.dumps({"check": [sys.executable, "-I", "-c", check]}))
+        child = subprocess.Popen([sys.executable, "-I", str(archive), str(root),
+                                  "--no-browser", "--tasks", str(config)],
                                  cwd=tmp, stdout=subprocess.PIPE, encoding="utf-8")
         try:
             link = next(line.strip() for line in child.stdout if line.startswith("http://127."))
@@ -45,12 +55,45 @@ def main():
             assert result["result"]["text"] == "standalone ✓"
             assert api("overview", {})["mode"] == "ask"
             api("policy", {"mode": "read"})
-            bridge = api("bridge/start", {"kind": "web"})["id"]
+            question = "介绍下这个项目是做什么的？"
+            first = api("bridge/start", {"kind": "web", "question": question})
+            assert first["prompt"].endswith(question) and "灯塔换班排班表" in first["prompt"]
+            bridge = first["id"]
             received = api("bridge/request", {"bridge": bridge, "id": "first",
                                               "text": json.dumps(request)})
             assert json.loads(received["reply"])["result"]["text"] == "standalone ✓"
             api("bridge/ack", {"bridge": bridge, "id": "first"})
             assert api("bridge/status", {"bridge": bridge})["state"] == "idle"
+
+            def turn(tool, args, *, approval=False):
+                text = json.dumps({"tool": tool, "args": args})
+                state = api("bridge/request", {"bridge": bridge, "id": tool, "text": text})
+                if approval:
+                    assert state["state"] == "pending"
+                    if tool == "edit":
+                        assert "SHIFTS = 12" in state["preview"]["detail"]
+                        assert settings.read_bytes() == b"SHIFTS = 12\n"
+                    api("execute", {"id": state["preview"]["id"]})
+                    state = api("bridge/status", {"bridge": bridge})
+                assert state["state"] == "done", state
+                result = json.loads(state["reply"])["result"]
+                assert "error" not in result, result
+                api("bridge/ack", {"bridge": bridge, "id": tool})
+                return result
+
+            found = turn("find", {"pattern": "*.py"})
+            assert found["matches"] == [{"path": "settings.py", "type": "file"}]
+            matches = turn("grep", {"query": "SHIFTS", "glob": "*.py"})
+            hit, = matches["matches"]
+            assert (hit["path"], hit["line"], hit["text"]) == ("settings.py", 1, "SHIFTS = 12")
+            assert turn("read", {"path": "settings.py"})["text"] == "SHIFTS = 12\n"
+            turn("edit", {"path": "settings.py", "old_text": "SHIFTS = 12", "new_text": "SHIFTS = 18"}, approval=True)
+            assert settings.read_bytes() == b"SHIFTS = 18\n"
+            checked = turn("run", {"task": "check"}, approval=True)
+            assert checked["exit_code"] == 0 and checked["output"].strip() == "verified"
+            turn("mkdir", {"path": "docs"}, approval=True)
+            turn("write", {"path": "docs/result.txt", "content": "verified"}, approval=True)
+            assert (root / "docs/result.txt").read_bytes() == b"verified"
             api("bridge/stop", {"bridge": bridge})
         finally:
             child.terminate()

@@ -61,6 +61,29 @@ class EngineTests(unittest.TestCase):
                 self.tools.execute(op)
         self.assertEqual(target.read_text(), "another user edit")
 
+    def test_mkdir_creates_only_the_previewed_directory(self):
+        preview, plan = self.preview("mkdir", path="source")
+        self.assertIn("source", preview["title"])
+        self.assertFalse((self.root / "source").exists())
+        self.assertEqual(self.tools.execute(plan), {"path": "source", "created": True})
+        self.assertTrue(self.execute("mkdir", path="source/组件")["created"])
+        with self.assertRaises(ValueError):
+            self.preview("mkdir", path="source")
+        for path in ("../outside", ".", ".private", "missing/child"):
+            with self.assertRaises((ValueError, OSError)):
+                self.preview("mkdir", path=path)
+        _, pending = self.preview("mkdir", path="source/leaf")
+        (self.root / "source").rename(self.root / "previous")
+        (self.root / "source").mkdir()
+        with self.assertRaisesRegex(ValueError, "父目录"):
+            self.tools.execute(pending)
+        self.assertFalse((self.root / "source" / "leaf").exists())
+        _, race = self.preview("mkdir", path="occupied")
+        (self.root / "occupied").write_bytes(b"kept")
+        with self.assertRaises(FileExistsError):
+            self.tools.execute(race)
+        self.assertEqual((self.root / "occupied").read_bytes(), b"kept")
+
     def test_overlapping_writes_consume_same_base_once(self):
         (self.root / "draft.txt").write_text("old")
         plans = [self.preview("write", path="draft.txt", content=str(i))[1] for i in range(2)]

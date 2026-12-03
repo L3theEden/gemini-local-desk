@@ -4,11 +4,15 @@
 
 主程序是一个 Python 单文件包，使用 Python 3.9+ 和系统标准库。Mac App 通过 macOS 辅助功能连接，网页版通过可选扩展连接。两种方式都使用普通聊天和已有账号。
 
-[下载 v0.2.0](https://github.com/L3theEden/gemini-local-desk/releases/tag/v0.2.0) · [Mac App 使用说明](docs/mac-app.md) · [网页扩展](extension/README.md) · [接入方式调研](docs/approach.md)
+[下载 v0.3.0](https://github.com/L3theEden/gemini-local-desk/releases/tag/v0.3.0) · [Mac App 使用说明](docs/mac-app.md) · [网页扩展](extension/README.md) · [接入方式调研](docs/approach.md)
 
 ## 在一个项目里试用
 
-下载 [gemini-local-desk.pyz](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.2.0/gemini-local-desk.pyz)，在下载目录打开终端。把下面的示例路径换成要处理的项目目录。
+**在 Mac 上双击启动**
+
+下载并解压 [Mac 工作台](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.3.0/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command`，在弹出的窗口选择你想让 Gemini 介绍的项目文件夹。在工作台顶部可核对目录。需要本机已安装 Python 3.9 或更高版本。
+
+也可以下载 [gemini-local-desk.pyz](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.3.0/gemini-local-desk.pyz)，在下载目录打开终端。把下面的示例路径换成要处理的项目目录。
 
 **macOS 或 Linux**
 
@@ -26,28 +30,31 @@ py -3 .\gemini-local-desk.pyz "C:\work\project"
 
 ### 使用 Gemini Mac App
 
-1. 在 Gemini Mac App 主窗口新建一个空白聊天。回到工作台，选定 **本次会话的批准方式**，点 **连接 Gemini Mac App**。
+1. 在 Gemini Mac App 主窗口新建空白聊天。回到工作台，选择 **只读批准**，点 **连接 Gemini Mac App**。如果想让 Gemini 连接后立刻回答，可以先在工作台填好 **第一个问题**。
 2. 第一次使用时，macOS 需要允许启动工作台的终端使用「辅助功能」。如果工作台提示缺少权限，在「系统设置 → 隐私与安全性 → 辅助功能」中开启相应终端，再连接。[Apple 设置说明](https://support.apple.com/zh-cn/guide/mac-help/mh43185/mac)
-3. 在已连接的 Gemini 聊天里说「请读 README.md，把启动步骤写入 summary.md」。选 **只读批准** 时，读取和结果回传自动完成，写入会在工作台显示差异，点一次 **确认执行** 或 **拒绝** 即可。选 **读写批准** 时，这两步都可以在聊天中连续完成。
+3. 回到同一个 Gemini 聊天，直接问 **「介绍下这个项目是做什么的？」**。只读批准会让首条连接消息携带根目录清单和 README 摘录，Gemini 可以引用真实文件回答。如果选了 **每次批准**，工作台会在 Gemini 请求项目概览时请你确认一次。
+4. 可以接着问「把启动步骤写入 summary.md」。选 **只读批准** 时，写入前会显示差异，点 **确认执行** 或 **拒绝** 即可。
 
 连接会绑定当前聊天。使用期间保持终端和该聊天窗口打开。需要人工批准时，工作台标签页会显示「待批准」，也可在连接后勾选桌面提醒。结束时点 **停止自动连接**，或在终端按 Ctrl+C。[Mac App 连接详情](docs/mac-app.md)
 
-![工作台中的批准方式和写入预览](docs/workbench.png)
+![在工作台选择批准方式并填写第一个项目问题](docs/workbench.png)
 
 ### 使用 Gemini 网页
 
-下载并解压 [v0.2.0 网页扩展](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.2.0/gemini-local-desk-extension.zip)，在桌面 Chrome 或 Edge 加载解压后的扩展目录。先在工作台标签页点扩展并配对，再到 Gemini 聊天页点 **连接并自动发送工具说明**。保留两个标签页，后续操作和结果会自动往返。[扩展安装与操作说明](extension/README.md)
+下载并解压 [v0.3.0 网页扩展](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.3.0/gemini-local-desk-extension.zip)，在桌面 Chrome 或 Edge 加载解压后的扩展目录。先在工作台标签页点扩展并配对，再到 Gemini 聊天页打开扩展。可带入工作台里的第一个问题，也可以留空，连接后直接在 Gemini 提问。保留两个标签页，后续操作和结果会自动往返。[扩展安装与操作说明](extension/README.md)
 
 ### 四种批准方式
 
 | 工作台设置 | 自动执行 | 仍需本次确认 |
 | --- | --- | --- |
-| 每次批准（启动默认） | 无 | 列目录、读、写、运行任务 |
-| 只读批准 | 列目录、读文件 | 写文件、运行任务 |
-| 读写批准 | 列目录、读写文件 | 运行任务 |
-| 全部允许 | 列目录、读写文件、已配置的命名任务 | 无 |
+| 每次批准（启动默认） | 无 | 每项操作 |
+| 只读批准 | 项目概览、列目录、查找、搜索、读文件 | 局部编辑、写文件、创建目录、运行任务 |
+| 读写批准 | 全部文件和目录工具 | 运行任务 |
+| 全部允许 | 全部文件和目录工具、已配置的命名任务 | 无 |
 
 设置只在本次工作台进程中生效。在工作台可随时更改，新的设置适用于新请求，屏幕上已有的待审请求仍按原决定处理。需要手动传递特定消息时，停止自动连接后展开 **手动传递请求**。
+
+如果 Gemini 回复「我只是个语言模型」，可以停止连接，在工作台展开 **手动传递请求**，点 **准备项目介绍**。按当前模式确认读取后点 **复制普通提问**。把这段带有文件名、README 摘录和问题的文字粘到 Gemini 普通聊天，即可直接讨论项目资料。
 
 ## 让 Gemini 运行项目命令
 
@@ -71,12 +78,21 @@ python3 gemini-local-desk.pyz "/path/to/project" --tasks "/path/to/tasks.json"
 
 | 工具 | 范围 |
 | --- | --- |
+| `context` | 读取根目录至多 32 项和一份 README 摘录（前 32 行，最多 3 KiB）。无可用 README 时，从 package.json、pyproject.toml、Cargo.toml 或 setup.cfg 中提取一份项目名称和描述。 |
 | `list` | 列出一层目录，最多返回 200 项；结果中标明是否截断。 |
+| `find` | 用 `*.py`、`src/**/*.ts` 等 glob 按路径查找项目中的文件和目录。 |
+| `grep` | 搜索固定文本，返回文件、行号、列号及匹配行摘录。可限制目录或文件类型、忽略大小写并翻页。 |
 | `read` | 读取 128 KiB 以内的 UTF-8 普通文件，支持按行分页。单次最多返回 32 KiB，结果包含下一页起始行或截断标记。 |
+| `edit` | 将已有文件中的一处精确原文替换为新文本，保留文件其余内容。原文未匹配、匹配多处或审批后文件已变化时，会返回原因供核对。 |
+| `mkdir` | 在已有的父目录下建一级目录。可以接着用 `write` 创建文件。 |
 | `write` | 在已有目录中新建或替换 128 KiB 以内的 UTF-8 文本。需要批准时显示差异，写入前检查文件版本，再原子替换。 |
 | `run` | 运行一个固定参数的命名任务。返回退出码、合并的标准输出与错误输出、超时和截断标记。默认上限为 30 秒、32 KiB 输出。 |
 
 文件工具使用项目相对路径，过滤点开头的名称、常见密钥名称、链接和特殊文件。过滤基于名称，普通文件仍可能含有敏感内容。自动连接会把工具结果发给绑定的 Gemini 聊天。若需逐字挑选回传内容，可选手动传递。
+
+按名称查找和内容搜索默认略过 `node_modules`、`__pycache__`、`target`、`build`、`dist` 和 `vendor` 的内部文件。需要查看其中一个目录时，可把它指定为搜索起点。结果中的 `next_offset` 给出下一页的位置。`scan_truncated` 表示扫描触及上限，可以缩小搜索范围后继续。
+
+例如，项目配置了名为 `check` 的任务后，可以在同一聊天说「找到默认值 12 的实现，把它改成 18，运行 check，告诉我改了哪一行、检查是否通过」。模型可以先搜索、读到具体实现，提交一处可审阅的修改，再按实际命令输出汇报结果。
 
 工作台仅监听 `127.0.0.1`。API 校验本机来源、主机地址和每次启动随机生成的令牌。预览有效期为五分钟，确认或取消后即失效。会话和审批保存在内存中。命令的系统权限独立于文件工具的路径检查。
 

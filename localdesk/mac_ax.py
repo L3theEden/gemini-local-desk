@@ -6,6 +6,10 @@ from pathlib import Path
 import plistlib
 
 
+class _Range(C.Structure):
+    _fields_ = [("location", C.c_long), ("length", C.c_long)]
+
+
 @lru_cache(maxsize=2)
 def _attachment_labels(bundle, languages):
     """Use the running app's localized VoiceOver labels, including upload failures."""
@@ -87,7 +91,7 @@ class MacAX:
         cf_type = bind(cf, "CFGetTypeID", C.c_ulong, p)
         cf_string = bind(cf, "CFStringCreateWithBytes", p, p, string, n, C.c_uint, C.c_bool)
         cf_len = bind(cf, "CFStringGetLength", n, p)
-        cf_get = bind(cf, "CFStringGetCString", C.c_bool, p, p, n, C.c_uint)
+        cf_get = bind(cf, "CFStringGetCharacters", None, p, _Range, p)
         count = bind(cf, "CFArrayGetCount", n, p)
         item = bind(cf, "CFArrayGetValueAtIndex", p, p, n)
         boolean = bind(cf, "CFBooleanGetValue", C.c_bool, p)
@@ -104,9 +108,12 @@ class MacAX:
         def decode(ref):
             tag = cf_type(ref)
             if tag == types["CFString"]:
-                buffer = C.create_string_buffer(4 * cf_len(ref) + 1)
-                if cf_get(ref, buffer, len(buffer), utf8):
-                    return buffer.value.decode("utf-8")
+                # CF counts UTF-16 code units. A C string would silently discard
+                # text after an embedded NUL and could make a draft look empty.
+                length = cf_len(ref)
+                buffer = (C.c_uint16 * length)()
+                cf_get(ref, _Range(0, length), buffer)
+                return bytes(buffer).decode("utf-16-le")
             if tag == types["CFArray"]:
                 return [decode(item(ref, i)) for i in range(count(ref))]
             if tag == types["CFBoolean"]:

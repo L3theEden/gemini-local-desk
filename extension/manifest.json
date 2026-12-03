@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Local Desk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minimum_chrome_version": "102",
   "description": "连接 Gemini 官方聊天与本机工作台，按工作台授权自动传递新请求和结果。",
   "permissions": [

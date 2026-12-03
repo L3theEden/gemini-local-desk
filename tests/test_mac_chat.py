@@ -1,7 +1,9 @@
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 from localdesk.mac_chat import MacChat, _check_composer, _signature, _turns
+from localdesk.protocol import instructions
 
 
 class Node:
@@ -26,6 +28,38 @@ class Node:
 def response(*nodes):
     toolbar = Node("AXGroup", Node("AXButton", AXIdentifier="copy-button"))
     return Node("AXRow", Node("AXCell", Node("AXGroup", *nodes, toolbar)))
+
+
+class ChatWindow:
+    """The editor, post action and transcript exposed by the native chat AX tree."""
+    def __init__(self):
+        self.editor = Node("AXTextArea", AXValue="")
+        self.rows = Node("AXGroup")
+        post = Node("AXButton", AXIdentifier="send_button", AXEnabled=False)
+        field = Node("AXScrollArea", self.editor)
+        pane = Node("AXGroup", field, Node("AXButton", AXIdentifier="tab_stop_model_selector"),
+                    post, Node("AXScrollArea", self.rows))
+        self.editor.attrs["AXParent"] = field
+        field.attrs["AXParent"] = pane
+        self.window = Node("AXWindow", pane)
+        self.api = SimpleNamespace(app=Node("AXApplication", AXMainWindow=self.window), attachment_labels=set())
+
+        def fill(text):
+            self.editor.attrs["AXValue"] = text
+            post.attrs["AXEnabled"] = bool(text)
+
+        def submit():
+            self.user(self.editor.get("AXValue"))
+            fill("")
+
+        self.editor.set_text = fill
+        post.press = submit
+
+    def user(self, text):
+        self.rows.children.append(Node("AXRow", Node("AXCell", Node("AXHeading", AXDescription=text))))
+
+    def model(self, text):
+        self.rows.children.append(response(Node("AXStaticText", AXValue=text)))
 
 
 class MacChatTests(unittest.TestCase):
@@ -86,6 +120,41 @@ class MacChatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "预期不同"):
             self.chat.send("result")
         send.press.assert_called_once_with()
+
+    def test_project_intro_in_opening_or_later_native_turn(self):
+        question = "介绍下这个项目是做什么的？"
+        context = {"path": "README.md", "excerpt": "# 温控仪 🧊\n```text\n冷柜温度\n```\n编号 e\u0301"}
+        for ask_in_desk in (True, False):
+            with self.subTest(ask_in_desk=ask_in_desk):
+                window, chat = ChatWindow(), MacChat()
+                prompt = instructions([], context=context, question=question if ask_in_desk else "")
+                with patch("localdesk.mac_chat.sys.platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api):
+                    chat.start(prompt.replace("\n", "\r\n"))
+                posted = _turns(window.editor.get("AXParent").get("AXParent"))
+                self.assertEqual(posted, [("user", chat.marker + "\n" + prompt)])
+                if not ask_in_desk:
+                    window.model("已连接工作台。")
+                    with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+                        self.assertIsNone(chat.poll())
+                        self.assertEqual(chat.poll(), "已连接工作台。")
+                    window.user(question)  # User types in the bound Gemini conversation.
+                    self.assertIsNone(chat.poll())
+                answer = "README.md 说明该项目用于监测冷柜温度。"
+                window.model(answer)
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=[3, 4]):
+                    self.assertIsNone(chat.poll())
+                    self.assertEqual(chat.poll(), answer)
+                    self.assertIsNone(chat.poll())
+                self.assertEqual(window.editor.get("AXValue"), "")
+
+    def test_prefilled_start_keeps_existing_draft(self):
+        window, chat = ChatWindow(), MacChat()
+        window.editor.set_text("尚未发送的请求")
+        with patch("localdesk.mac_chat.sys.platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api):
+            with self.assertRaisesRegex(ValueError, "草稿"):
+                chat.start("工作台工具说明")
+        self.assertEqual(window.editor.get("AXValue"), "尚未发送的请求")
+        self.assertFalse(window.rows.children)
 
 
 if __name__ == "__main__":

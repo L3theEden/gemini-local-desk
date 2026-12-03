@@ -52,10 +52,11 @@ class DeskServer(ThreadingHTTPServer):
                   "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}}
         if route not in shapes:
             raise RequestError(404, "未知接口。")
-        if not isinstance(body, dict) or set(body) != shapes[route]:
+        optional = {"question"} if route == "/api/bridge/start" else set()
+        if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
         if route == "/api/bridge/start":
-            return self._start_bridge(body["kind"])
+            return self._start_bridge(body["kind"], body.get("question", ""))
         if route == "/api/bridge/stop":
             return self._stop_bridge(body["bridge"])
         with self.work_lock:
@@ -101,7 +102,10 @@ class DeskServer(ThreadingHTTPServer):
             raise RequestError(409, "桥接已停止或会话已更换。")
         return bridge
 
-    def _start_bridge(self, kind):
+    def _start_bridge(self, kind, question):
+        if (not isinstance(question, str) or len(question) > 2000 or "\x00" in question
+                or any(0xD800 <= ord(c) <= 0xDFFF for c in question)):
+            raise RequestError(400, "第一个问题应为 2000 字以内的文本。")
         with self.lifecycle_lock:
             with self.work_lock:
                 if kind not in ("web", "mac"):
@@ -113,14 +117,19 @@ class DeskServer(ThreadingHTTPServer):
                     raise RequestError(400, self.bridge_error)
                 bridge = self.bridge = Bridge(kind)
                 self.bridge_error = None
-                prompt = self.session_info["prompt"]
-            if self.on_bridge_start:
-                try:
+                include_context = "context" in POLICIES[self.mode]
+            try:
+                context = None
+                if include_context:
+                    _, plan = self.engine.preview({"tool": "context", "args": {}})
+                    context = self.engine.execute(plan)
+                prompt = instructions(self.session_info["tasks"], context=context, question=question.strip())
+                if self.on_bridge_start:
                     self.on_bridge_start(kind, bridge.id, prompt)
-                except Exception as exc:
-                    reason = str(exc) or "无法启动聊天连接。"
-                    self.fail_bridge(bridge.id, reason)
-                    raise RequestError(400, reason) from exc
+            except Exception as exc:
+                reason = str(exc) or "无法启动聊天连接。"
+                self.fail_bridge(bridge.id, reason)
+                raise RequestError(400, reason) from exc
             return {"id": bridge.id, "kind": kind, "prompt": prompt}
 
     def _stop_bridge(self, key, reason=None):

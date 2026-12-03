@@ -3,7 +3,7 @@
   color: #1e3330;
   background: #f6f8f5;
 }
-body { width: 250px; margin: 0; padding: 16px; }
+body { width: 296px; margin: 0; padding: 16px; }
 header { font-size: 17px; letter-spacing: -.025em; }
 p { margin: 8px 0 0; color: #4c605c; overflow-wrap: anywhere; }
 p:empty { display: none; }
@@ -21,3 +21,9 @@ button:disabled { opacity: .5; cursor: progress; }
 #stop { border-color: #b98879; color: #823e29; text-align: center; }
 details { margin-top: 14px; }
 summary { cursor: pointer; }
+
+#chat label { display: block; margin: 14px 0 5px; font-weight: 600; }
+#chat label small { font-weight: normal; color: #4c605c; }
+#question { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #b2c7bc; border-radius: 6px; font: inherit; resize: vertical; }
+#example { width: fit-content; padding: 3px 8px; margin-top: 4px; color: #175a42; font-size: 12px; background: #e7f2eb; }
+#project-info { font-size: 12px; }

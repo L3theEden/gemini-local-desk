@@ -2,7 +2,22 @@ import { deskPage, geminiPage } from "./pages.js";
 
 const context = document.getElementById("context");
 const feedback = document.getElementById("feedback");
-const buttons = [...document.querySelectorAll("button")];
+const buttons = [...document.querySelectorAll("button[data-action]")];
+const question = document.getElementById("question");
+const example = document.getElementById("example");
+
+function updateQuestion() {
+  const value = question.value.trim();
+  question.setCustomValidity([...value].length > 2000 ? "第一个问题最多可写 2,000 个字符。" : "");
+  example.hidden = !!value;
+  document.getElementById("start").textContent = value ? "连接并提问" : "连接聊天";
+}
+question.addEventListener("input", updateQuestion);
+example.addEventListener("click", () => {
+  question.value = example.textContent;
+  updateQuestion();
+  question.focus();
+});
 let tab;
 let pageUrl;
 let desk;
@@ -47,6 +62,12 @@ async function initialize() {
   } else if (pageUrl.origin === "https://gemini.google.com" &&
       /^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/.test(pageUrl.pathname)) {
     context.textContent = desk ? "已配对 " + desk.origin : "请先在本机工作台打开扩展并配对。";
+    if (desk) {
+      const setup = await pageCall(desk.tabId, deskPage, [desk.origin, "setup"]);
+      question.value = setup.question;
+      document.getElementById("project-info").textContent = setup.policyHint;
+      updateQuestion();
+    }
     document.getElementById("chat").hidden = !desk;
   } else {
     context.textContent = "请在本机工作台或 Gemini 官方聊天页面打开扩展。";
@@ -55,10 +76,16 @@ async function initialize() {
 
 async function act(action) {
   if (action === "start" || action === "stop") {
-    const result = await chrome.runtime.sendMessage({command: action, tabId: tab.id, path: pageUrl.pathname});
+    if (action === "start" && !question.reportValidity()) return;
+    const result = await chrome.runtime.sendMessage({
+      command: action, tabId: tab.id, path: pageUrl.pathname,
+      ...(action === "start" ? {question: question.value.trim(), desk} : {})
+    });
     if (result?.error || !result?.data?.ok) throw Error(result?.error || "连接未响应。");
     await initialize();
-    tell(action === "start" ? "已发送工具说明，自动往返已开启。" : "已停止自动往返。");
+    tell(action === "start"
+      ? (question.value.trim() ? "问题已随连接发送，自动往返已开启。" : "自动往返已开启，可直接在聊天中提问。")
+      : "已停止自动往返。");
     return;
   }
   if (action === "pair") {
@@ -96,4 +123,4 @@ buttons.forEach(button => button.addEventListener("click", async () => {
     buttons.forEach(item => { item.disabled = false; });
   }
 }));
-initialize().catch(() => tell("浏览器未能读取当前页面，请使用 Chrome 或 Edge 的常规窗口。", true));
+initialize().catch(error => tell(error.message || "浏览器未能读取当前页面。", true));

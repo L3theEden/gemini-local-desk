@@ -2,6 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const requestText = byId("desk-request");
+const openingQuestion = byId("opening-question");
 const previewButton = byId("desk-preview");
 const promptText = byId("desk-prompt");
 const resultText = byId("desk-result");
@@ -40,6 +41,7 @@ function setPhase(next) {
   const busy = ["connecting", "previewing", "executing", "cancelling"].includes(phase);
   requestText.disabled = phase !== "editing" || !!bridge || policyBusy;
   previewButton.disabled = requestText.disabled || !requestText.value.trim();
+  byId("prepare-intro").disabled = requestText.disabled || !!requestText.value || bridgeBusy;
   previewButton.firstChild.textContent = phase === "previewing" ? "正在处理…" : (mode === "ask" ? "预览请求 " : "处理请求 ");
   byId("shortcut").textContent = (/Mac/.test(navigator.platform) ? "⌘" : "Ctrl") + " + Enter " + (mode === "ask" ? "预览" : "处理");
   byId("editor").hidden = reviewing;
@@ -53,6 +55,11 @@ function setPhase(next) {
   byId("copy-prompt").disabled = !promptText.textContent;
   byId("policy-options").disabled = !ready || policyBusy;
   byId("mac-start").disabled = !ready || bridgeBusy || policyBusy || reviewing || busy;
+  openingQuestion.disabled = !ready || bridgeBusy || !!bridge;
+  byId("question-example").disabled = openingQuestion.disabled;
+  byId("question-help").textContent = mode === "ask"
+    ? "当前为每次批准。Gemini 需要项目概况时，你可以在工作台审核读取请求。"
+    : "当前模式允许读取。连接时会发送项目顶层目录清单，以及可读取的 README 摘录或项目清单简介。";
   byId("bridge-stop").disabled = !ready || bridgeBusy;
 }
 
@@ -104,6 +111,7 @@ function reportError(error, prefix = "") {
     previewId = null;
     promptText.textContent = "";
     resultText.textContent = "";
+    byId("intro-text").textContent = "";
     byId("result-panel").hidden = true;
     byId("prompt-details").hidden = true;
     setPhase("disconnected");
@@ -166,7 +174,7 @@ function reviewText(text) {
 function showDetail(tool, detail) {
   const output = byId("review-detail");
   output.hidden = !detail;
-  if (tool !== "write" || detail.length > 80000 || detail.split("\n", 1201).length > 1200) {
+  if ((tool !== "write" && tool !== "edit") || detail.length > 80000 || detail.split("\n", 1201).length > 1200) {
     output.textContent = detail;
     return;
   }
@@ -257,8 +265,11 @@ async function copyText(text) {
   }
 }
 
-requestText.addEventListener("input", () => {
-  previewButton.disabled = requestText.disabled || !requestText.value.trim();
+requestText.addEventListener("input", () => setPhase(phase));
+byId("prepare-intro").addEventListener("click", () => {
+  if (requestText.disabled || requestText.value || !openingQuestion.reportValidity()) return;
+  requestText.value = JSON.stringify({tool:"context", args:{}});
+  preview();
 });
 requestText.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
@@ -272,11 +283,30 @@ byId("cancel").addEventListener("click", cancelPreview);
 byId("retry").addEventListener("click", connect);
 byId("copy-prompt").addEventListener("click", () => copyText(promptText.textContent));
 byId("copy-result").addEventListener("click", () => copyText(resultText.textContent));
+byId("copy-intro").addEventListener("click", () => copyText(byId("intro-text").textContent));
 byId("copy-dialog").addEventListener("close", () => { byId("copy-text").value = ""; });
 function showResult(response) {
   resultText.textContent = JSON.stringify(response, null, 2);
+  const info = response.result;
+  byId("plain-intro").hidden = info?.tool !== "context";
+  byId("intro-text").textContent = info?.tool === "context" ? formatProjectQuestion(info) : "";
   byId("result-panel").hidden = false;
   byId("result-heading").focus();
+}
+
+function formatProjectQuestion(info) {
+  const parts = ["这是我选定的项目。下面是本机工作台读取的资料，请据此回答并注明依据的文件。如果资料不足，请指出还需查看哪个文件。"];
+  const paths = info.entries.map(e => e.name + (e.type === "dir" ? "/" : ""));
+  parts.push("根目录" + (info.entries_truncated ? "（部分条目）" : "") + "\n" + (paths.join("、") || "未列出条目"));
+  if (info.readme) {
+    const {path, text, truncated} = info.readme;
+    parts.push(path + (truncated ? "（节选）" : "") + "\n" + text);
+  } else if (info.manifest) {
+    const {path, name, description} = info.manifest;
+    parts.push([path, name, description].filter(Boolean).join("\n"));
+  }
+  parts.push(...info.warnings, openingQuestion.value.trim() || byId("question-example").textContent.trim());
+  return parts.join("\n\n");
 }
 
 function showPreview(draft, source) {
@@ -297,6 +327,7 @@ function showPreview(draft, source) {
   }
   byId("result-panel").hidden = true;
   resultText.textContent = "";
+  byId("intro-text").textContent = "";
   setPhase("review");
   byId("review-heading").focus();
 }
@@ -329,7 +360,10 @@ function applyOverview(data) {
   byId("bridge-last").hidden = !last;
   if (last) {
     const outcomes = {executed:"已执行",cancelled:"已拒绝",error:"未成功",expired:"已过期"};
-    byId("bridge-last").textContent = "最近操作 · " + (outcomes[last.outcome] || "") + " " + reviewText(last.title || last.tool);
+    const toolNames = {context:"获取项目概况", list:"列出目录", find:"查找文件", grep:"搜索正文",
+      read:"读取文件", mkdir:"创建目录", edit:"局部编辑", write:"写入文件", run:"运行命名任务"};
+    byId("bridge-last").textContent = "最近操作 · " + (outcomes[last.outcome] || "") + " " +
+      reviewText(last.title || toolNames[last.tool] || last.tool);
   }
   if (reviewSource === "bridge" && phase === "review" && (!pending || prior !== bridge?.id || pending.id !== previewId)) {
     previewId = null;
@@ -391,7 +425,10 @@ async function changeBridge(start) {
   setPhase(phase);
   byId("bridge-state").textContent = start ? "正在连接 Mac App…" : "正在停止…";
   try {
-    if (start) await api("bridge/start", {kind:"mac"});
+    if (start) {
+      const question = openingQuestion.value.trim();
+      await api("bridge/start", question ? {kind:"mac", question} : {kind:"mac"});
+    }
     else if (bridge) await api("bridge/stop", {bridge:bridge.id});
   } catch (error) {
     reportError(error);
@@ -403,7 +440,21 @@ async function changeBridge(start) {
   }
 }
 
-byId("mac-start").addEventListener("click", () => changeBridge(true));
+function updateQuestion() {
+  const question = openingQuestion.value.trim();
+  openingQuestion.setCustomValidity([...question].length > 2000 ? "第一个问题最多可写 2,000 个字符。" : "");
+  byId("question-example").hidden = !!question;
+  byId("mac-start").textContent = question ? "连接 Mac App 并提问" : "连接 Gemini Mac App";
+}
+openingQuestion.addEventListener("input", updateQuestion);
+byId("question-example").addEventListener("click", event => {
+  openingQuestion.value = event.currentTarget.textContent;
+  updateQuestion();
+  openingQuestion.focus();
+});
+byId("mac-start").addEventListener("click", () => {
+  if (openingQuestion.reportValidity()) changeBridge(true);
+});
 byId("bridge-stop").addEventListener("click", () => changeBridge(false));
 
 // The paired extension asks this authenticated Desk tab to transport chat messages.

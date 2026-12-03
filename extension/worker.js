@@ -25,14 +25,17 @@ async function stop(id, reason) {
   ]);
 }
 
-async function start(tabId, expectedPath) {
+async function start(tabId, expectedPath, question, expectedDesk) {
   if (starting) throw Error("正在启动连接。");
   starting = true;
   let active;
   try {
     const {desk, active: previous} = await store.get(["desk", "active"]);
     if (previous) throw Error("已有聊天连接，请先停止。");
-    if (!desk) throw Error("请先配对工作台。");
+    if (!desk || desk.tabId !== expectedDesk?.tabId || desk.origin !== expectedDesk?.origin) {
+      throw Error("工作台配对已变更，请重新打开扩展。");
+    }
+    if (typeof question !== "string" || [...question].length > 2000) throw Error("第一个问题最多可写 2,000 个字符。");
     const tab = await chrome.tabs.get(tabId);
     const url = new URL(tab.url);
     if (url.origin !== "https://gemini.google.com" || url.pathname !== expectedPath ||
@@ -40,7 +43,7 @@ async function start(tabId, expectedPath) {
     await chrome.scripting.executeScript({target: {tabId}, files: ["watcher.js"]});
     const ready = await chrome.tabs.sendMessage(tabId, {command: "check", path: expectedPath});
     if (!ready?.ok) throw Error(ready?.error || "无法识别聊天编辑器。");
-    const opened = await deskCall(desk, "start", {kind: "web"});
+    const opened = await deskCall(desk, "start", question ? {kind: "web", question} : {kind: "web"});
     active = {tabId, desk, bridge: opened.id};
     await store.set({active, lastStop: ""});
     const response = await chrome.tabs.sendMessage(tabId, {
@@ -59,7 +62,7 @@ async function handle(message, sender) {
   if (sender.id !== chrome.runtime.id) throw Error("未知消息来源。");
   const {active} = await store.get("active");
   if (sender.url === popupURL) {
-    if (message.command === "start") return start(message.tabId, message.path);
+    if (message.command === "start") return start(message.tabId, message.path, message.question, message.desk);
     if (message.command === "stop" && active) await stop(active.bridge, "已手动停止。");
     return {ok: true};
   }

@@ -13,11 +13,13 @@ class RequestError(ValueError):
         self.status = status
 
 
+READ_TOOLS = frozenset({"context", "list", "find", "grep", "read"})
+FILE_TOOLS = READ_TOOLS | {"mkdir", "edit", "write"}
 POLICIES = {
     "ask": frozenset(),
-    "read": frozenset({"list", "read"}),
-    "write": frozenset({"list", "read", "write"}),
-    "all": frozenset({"list", "read", "write", "run"}),
+    "read": READ_TOOLS,
+    "write": FILE_TOOLS,
+    "all": FILE_TOOLS | {"run"},
 }
 
 

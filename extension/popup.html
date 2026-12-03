@@ -14,7 +14,11 @@
       <button data-action="pair">配对此工作台</button>
     </div>
     <div id="chat" hidden>
-      <button id="start" data-action="start">连接并自动发送工具说明</button>
+      <label for="question">第一个问题 <small>（可选）</small></label>
+      <textarea id="question" rows="2" aria-describedby="project-info" placeholder="想了解或处理项目里的什么？"></textarea>
+      <button type="button" id="example">介绍下这个项目是做什么的？</button>
+      <p id="project-info"></p>
+      <button id="start" data-action="start">连接聊天</button>
       <details>
         <summary>手动传递</summary>
         <button data-action="prompt">插入工具说明</button>

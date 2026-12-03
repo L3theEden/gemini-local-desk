@@ -41,7 +41,7 @@
             <pre id="workspace-path" dir="auto"></pre>
           </details>
           <dl class="capabilities">
-            <dt>文件工具</dt><dd>列出目录、读取、写入</dd>
+            <dt>文件工具</dt><dd>查看概况、列目录、找文件、搜正文、读取、创建目录、编辑和写入</dd>
             <dt>可运行的任务</dt><dd id="task-list">—</dd>
           </dl>
         </section>
@@ -50,9 +50,9 @@
           <fieldset id="policy-options" disabled>
             <legend class="sr-only">选择自动批准的范围</legend>
             <label><input type="radio" name="policy" value="ask" checked><span>每次批准<small>每条工具请求都等你确认</small></span></label>
-            <label><input type="radio" name="policy" value="read"><span>只读批准<small>自动列目录、读文件</small></span></label>
-            <label><input type="radio" name="policy" value="write"><span>读写批准<small>自动读写文件，命令仍需确认</small></span></label>
-            <label><input type="radio" name="policy" value="all"><span>全部允许<small>自动读写及运行已配置的任务</small></span></label>
+            <label><input type="radio" name="policy" value="read"><span>只读批准<small>自动获取概况、列目录、搜索和读取</small></span></label>
+            <label><input type="radio" name="policy" value="write"><span>读写批准<small>可创建目录、编辑和写入，命令需确认</small></span></label>
+            <label><input type="radio" name="policy" value="all"><span>全部允许<small>自动执行文件操作和已配置的任务</small></span></label>
           </fieldset>
         </section>
       </aside>
@@ -64,11 +64,15 @@
             <span id="bridge-state" role="status">尚未连接</span>
           </div>
           <div id="bridge-setup">
+            <label for="opening-question" class="question-label">第一个问题 <span>（可选）</span></label>
+            <textarea id="opening-question" rows="2" placeholder="想了解或处理项目里的什么？" aria-describedby="question-help" disabled></textarea>
+            <button type="button" id="question-example" class="example-question" disabled>介绍下这个项目是做什么的？</button>
+            <p id="question-help" class="description"></p>
             <div id="mac-setup" hidden>
-              <p class="description">先在 Gemini Mac App 打开一个空白聊天。连接后，直接在那段聊天里提问，工具结果会自动发回。</p>
+              <p class="description">在 Gemini Mac App 打开空白聊天后连接。后续问题直接发在同一个聊天里。</p>
               <button type="button" id="mac-start" class="button primary">连接 Gemini Mac App</button>
             </div>
-            <p class="description" id="web-setup">使用网页版时，在此标签页点 Local Desk 扩展配对，再到 Gemini 聊天页启动自动连接。</p>
+            <p class="description" id="web-setup">使用网页版时，在这个工作台标签页点扩展配对，再到 Gemini 聊天页点扩展。弹窗会带入上面的问题，点击连接即可发送。</p>
           </div>
           <div id="bridge-live" hidden>
             <p class="description" id="bridge-help"></p>
@@ -81,7 +85,8 @@
 
         <details class="panel manual" id="manual-panel">
           <summary>手动传递请求</summary>
-          <p class="description">也可以把工具说明发进聊天，将回复粘到这里处理。</p>
+          <p class="description">如果只想让 Gemini 介绍项目，可以准备一段带资料的普通提问，复制到聊天。要继续传递工具请求，可复制工具说明。</p>
+          <button id="prepare-intro" class="button secondary" disabled>准备项目介绍</button>
           <button id="copy-prompt" class="button secondary" disabled>复制工具说明</button>
           <details id="prompt-details" hidden>
             <summary>查看工具说明</summary>
@@ -111,6 +116,10 @@
 
         <section class="panel result" id="result-panel" aria-labelledby="result-heading" hidden>
           <div class="section-line"><h2 id="result-heading" tabindex="-1">执行结果</h2><button id="copy-result" class="button secondary">复制结果</button></div>
+          <div id="plain-intro" hidden>
+            <button id="copy-intro" class="button primary">复制普通提问</button>
+            <details><summary>查看将复制的项目资料和问题</summary><pre id="intro-text" dir="auto"></pre></details>
+          </div>
           <p class="description">手动传递时，可复制结果发回原聊天。</p>
           <pre id="desk-result" class="output" dir="auto"></pre>
         </section>

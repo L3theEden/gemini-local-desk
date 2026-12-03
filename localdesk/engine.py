@@ -19,6 +19,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from . import context as project_context
+from . import search
+
 MAX_FILE = 128 * 1024
 MAX_READ = 32 * 1024
 MAX_OUTPUT = 32 * 1024
@@ -80,7 +83,7 @@ def _text(data):
     return value
 
 
-def _read_file(base, fd, name):
+def _read_file(base, fd, name, *, max_bytes=MAX_FILE):
     path = base / name
     first = os.stat(path, dir_fd=fd, follow_symlinks=False)
     if not _regular(first):
@@ -96,8 +99,10 @@ def _read_file(base, fd, name):
             raise ValueError("文件已变化，请重新预览。")
         if current.st_size > MAX_FILE:
             raise ValueError("仅支持 128 KiB 以内的 UTF-8 文本。")
-        data = stream.read(MAX_FILE + 1)
-        if len(data) > MAX_FILE or _stamp(os.fstat(stream.fileno())) != _stamp(current):
+        if current.st_size > max_bytes:
+            raise ValueError("文件已变化，请重新预览。")
+        data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes or _stamp(os.fstat(stream.fileno())) != _stamp(current):
             raise ValueError("文件已变化，请重新预览。")
     last = os.stat(path, dir_fd=fd, follow_symlinks=False)
     if _stamp(first) != _stamp(last) or not _regular(last):
@@ -111,6 +116,34 @@ def _integer(value, low, high, field):
     return value
 
 
+def _bounded_text(value, field):
+    if not isinstance(value, str) or "\x00" in value or len(value) > MAX_FILE:
+        raise ValueError(f"{field} 必须是 128 KiB 以内的 UTF-8 文本。")
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{field} 含有无效的 Unicode 字符。") from exc
+    if size > MAX_FILE:
+        raise ValueError(f"{field} 必须是 128 KiB 以内的 UTF-8 文本。")
+    return value
+
+
+def _edit_content(before, args):
+    old = _bounded_text(args.get("old_text"), "old_text")
+    new = _bounded_text(args.get("new_text"), "new_text")
+    if not old:
+        raise ValueError("old_text 必须包含待替换的原文。")
+    if old == new:
+        raise ValueError("新旧片段相同，没有改动。")
+    first = before.find(old)
+    if first < 0:
+        raise ValueError("找不到 old_text，请读取目标文件并核对片段、空格和换行。")
+    # Search one character later: overlapping occurrences are ambiguous, too.
+    if before.find(old, first + 1) >= 0:
+        raise ValueError("old_text 出现多次，请在新旧片段中补充可区分位置的上下文。")
+    return _bounded_text(before[:first] + new + before[first + len(old):], "编辑后的内容")
+
+
 def _diff(path, before, after, new_file):
     if before == after:
         return "新建空文件。" if new_file else "内容相同。"
@@ -118,13 +151,26 @@ def _diff(path, before, after, new_file):
     new = io.StringIO(after).readlines()
     source = "/dev/null" if new_file else "a/" + path
     destination = "b/" + path
-    # SequenceMatcher has quadratic worst cases. Show a complete replacement
-    # hunk for large comparisons, so approval still includes every changed line.
+    # Bound work on large comparisons. Trim equal outer lines so a localized
+    # edit still produces a reviewable hunk with the actual line numbers.
     if len(old) * len(new) > 4_000_000:
+        common = min(len(old), len(new))
+        first = 0
+        while first < common and old[first] == new[first]:
+            first += 1
+        tail = 0
+        while tail < common - first and old[-tail - 1] == new[-tail - 1]:
+            tail += 1
+        start = max(0, first - 3)
+        old_end, new_end = len(old) - tail, len(new) - tail
+        context = min(3, tail)
         lines = [f"--- {source}\n", f"+++ {destination}\n",
-                 f"@@ -1,{len(old)} +1,{len(new)} @@\n"]
-        lines.extend("-" + line for line in old)
-        lines.extend("+" + line for line in new)
+                 f"@@ -{start + 1},{old_end + context - start} "
+                 f"+{start + 1},{new_end + context - start} @@\n"]
+        lines.extend(" " + line for line in old[start:first])
+        lines.extend("-" + line for line in old[first:old_end])
+        lines.extend("+" + line for line in new[first:new_end])
+        lines.extend(" " + line for line in old[old_end:old_end + context])
     else:
         lines = difflib.unified_diff(old, new, fromfile=source, tofile=destination)
     body = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
@@ -253,12 +299,18 @@ class Engine:
         if not isinstance(request, dict) or set(request) != {"tool", "args"}:
             raise ValueError("请求必须只包含 tool 和 args。")
         tool, args = request["tool"], request["args"]
-        fields = {"list": {"path"}, "read": {"path", "start", "limit"},
-                  "write": {"path", "content"}, "run": {"task"}}
+        if isinstance(tool, str) and tool in search.FIELDS:
+            return search.prepare(tool, args)
+        fields = {"context": set(), "mkdir": {"path"}, "list": {"path"}, "read": {"path", "start", "limit"},
+                  "write": {"path", "content"}, "edit": {"path", "old_text", "new_text"}, "run": {"task"}}
         if not isinstance(tool, str) or tool not in fields:
             raise ValueError("未知工具。")
         if not isinstance(args, dict) or set(args) - fields[tool]:
             raise ValueError("参数格式错误或包含未知字段。")
+        if tool == "context":
+            return ({"title": "读取项目概览", "detail": "列出根目录至多 32 项，摘取一份 README 的前 32 行（最多 3 KiB）。"
+                     "没有可用的 README 时，只摘取一份项目清单里的名称和描述。"},
+                    _Plan(tool))
         if tool == "run":
             name = args.get("task")
             if not isinstance(name, str) or name not in self.tasks:
@@ -273,6 +325,15 @@ class Engine:
             with self._directory(parts):
                 return {"title": f"列出目录 · {path}", "detail": "列出这一层可见的文件和子目录。"}, _Plan(tool, path)
         with self._directory(parts[:-1]) as (base, fd):
+            if tool == "mkdir":
+                try:
+                    os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    parent = os.fstat(fd) if fd is not None else base.stat()
+                else:
+                    raise ValueError("目标已存在，请选择新的目录名。")
+                return ({"title": f"新建目录 · {path}", "detail": "在现有父目录中新建一个空目录。"},
+                        _Plan(tool, path, revision=(parent.st_dev, parent.st_ino)))
             if tool == "read":
                 start = _integer(args.get("start", 1), 1, MAX_FILE + 1, "start")
                 limit = _integer(args.get("limit", 200), 1, 1000, "limit")
@@ -281,25 +342,33 @@ class Engine:
                     raise ValueError("只可读取 128 KiB 以内的普通文件。")
                 return ({"title": f"读取文件 · {path}", "detail": f"从第 {start} 行起读取至多 {limit} 行。"},
                         _Plan(tool, path, start, limit, revision=_stamp(st)))
-            content = args.get("content")
-            if not isinstance(content, str) or "\x00" in content or len(content.encode("utf-8")) > MAX_FILE:
-                raise ValueError("content 必须是 128 KiB 以内的 UTF-8 文本。")
             try:
                 before, revision = _read_file(base, fd, parts[-1])
             except FileNotFoundError:
+                if tool == "edit":
+                    raise ValueError("edit 需要已存在的文本文件。") from None
                 before, revision = "", None
             if revision is not None and (not revision[2] & 0o222
                     or not os.access(base / parts[-1], os.W_OK, dir_fd=fd)):
                 raise ValueError("文件为只读，请选择可写文件。")
-        title = ("新建文件" if revision is None else "修改文件") + f" · {path}"
-        return ({"title": title, "detail": _diff(path, before, content, revision is None)},
+        if tool == "edit":
+            content = _edit_content(before, args)
+            action = "替换片段"
+        else:
+            content = _bounded_text(args.get("content"), "content")
+            action = "新建文件" if revision is None else "修改文件"
+        return ({"title": f"{action} · {path}", "detail": _diff(path, before, content, revision is None)},
                 _Plan(tool, path, content=content, revision=revision,
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
 
     def execute(self, approval_state):
         plan = approval_state
+        if isinstance(plan, search.SearchPlan):
+            return search.execute(self, plan)
         if not isinstance(plan, _Plan):
             raise ValueError("无效的操作预览。")
+        if plan.tool == "context":
+            return self._context()
         if plan.tool == "run":
             with self._directory(()):
                 return _run_task(plan.task, plan.argv, self.root)
@@ -308,6 +377,12 @@ class Engine:
             with self._directory(parts) as (base, fd):
                 return self._list(plan.path, fd if fd is not None else base)
         with self._directory(parts[:-1]) as (base, fd):
+            if plan.tool == "mkdir":
+                parent = os.fstat(fd) if fd is not None else base.stat()
+                if plan.revision != (parent.st_dev, parent.st_ino):
+                    raise ValueError("父目录自预览后已变化，请重新预览。")
+                os.mkdir(base / parts[-1], 0o755, dir_fd=fd)
+                return {"path": plan.path, "created": True}
             if plan.tool == "read":
                 content, revision = _read_file(base, fd, parts[-1])
                 if revision != plan.revision:
@@ -317,14 +392,36 @@ class Engine:
                 self._write(plan, base, fd, parts[-1])
         return {"path": plan.path, "bytes_written": len(plan.content.encode("utf-8"))}
 
+    def _context(self):
+        try:
+            with self._directory(()) as (base, fd):
+                try:
+                    listing = self._list(".", fd if fd is not None else base,
+                                         max_scan=project_context.MAX_SCAN, max_entries=project_context.MAX_ENTRIES)
+                except OSError:
+                    listing = {"entries": [], "truncated": True}
+                    warning = "根目录的名称列表暂时无法读取。"
+                else:
+                    warning = None
+                result = project_context.collect_context(listing, lambda name: _read_file(base, fd, name)[0])
+                if warning:
+                    result["warnings"].append(warning)
+                return result
+        except (ValueError, OSError):
+            result = project_context.empty_context()
+            result["entries_truncated"] = True
+            result["warnings"].append("工作目录已变化或暂时不可用。")
+            return result
+
     @staticmethod
-    def _list(path, directory):
-        entries, truncated = [], False
+    def _list(path, directory, *, max_entries=MAX_ENTRIES, max_scan=MAX_SCAN, for_search=False):
+        entries, truncated, scanned, skipped = [], False, 0, 0
         with os.scandir(directory) as iterator:
             for index, entry in enumerate(iterator):
-                if index >= MAX_SCAN:
+                if index >= max_scan:
                     truncated = True
                     break
+                scanned += 1
                 if _private(entry.name) or _invalid_name(entry.name):
                     continue
                 try:
@@ -333,14 +430,27 @@ class Engine:
                           else os.stat(entry.path, follow_symlinks=False))
                 except FileNotFoundError:
                     continue
-                if _link(st) or not (stat.S_ISDIR(st.st_mode) or _regular(st)):
+                except OSError:
+                    if not for_search:
+                        raise
+                    skipped += 1
                     continue
-                if len(entries) == MAX_ENTRIES:
+                is_dir = stat.S_ISDIR(st.st_mode)
+                if _link(st) or not (is_dir or _regular(st)):
+                    continue
+                if len(entries) == max_entries:
                     truncated = True
                     break
-                entries.append({"name": entry.name, "type": "dir" if stat.S_ISDIR(st.st_mode) else "file"})
-        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].casefold()))
-        return {"path": path, "entries": entries, "truncated": truncated}
+                item = {"name": entry.name, "type": "dir" if is_dir else "file"}
+                if for_search and not is_dir:
+                    item["size"] = st.st_size
+                entries.append(item)
+        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].casefold(), item["name"]))
+        listing = {"path": path, "entries": entries, "truncated": truncated}
+        if for_search:
+            listing["scanned"] = scanned
+            listing["skipped"] = skipped
+        return listing
 
     @staticmethod
     def _write(plan, base, fd, name):

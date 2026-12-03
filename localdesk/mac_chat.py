@@ -43,7 +43,7 @@ def _check_composer(pane, labels, *, empty):
         ident = node.text("AXIdentifier").lower()
         if ident == "chat-input-mode-assign" and (node.get("AXSelected") or node.get("AXValue") == 1):
             raise ValueError("请在 Gemini 切换到普通聊天后重新连接。")
-        if (empty and ident == "send_button") or any(word in ident for word in
+        if (empty and ident == "send_button" and node.get("AXEnabled") is not False) or any(word in ident for word in
                 ("removeattachment", "remove_attachment", "attachment_chip", "attachment-chip")):
             raise ValueError("输入区已有附件、草稿或待上传内容。请检查并自行处理后重新连接。")
         if node.text("AXRole") in {"AXButton", "AXGroup", "AXStaticText", "AXImage"}:
@@ -164,6 +164,9 @@ class MacChat:
             if turns or any(_rows(pane)) or editor.get("AXValue") != "":
                 raise ValueError("请在 Gemini 主窗口新建空白聊天后连接，当前聊天或草稿会保留。")
             self.marker = "[Local Desk " + secrets.token_hex(10) + "]"
+            # AX text controls use LF; normalize multiline questions before we
+            # compare the draft and the posted AX heading against the exact payload.
+            prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
             self._post(self.marker + "\n" + prompt, [], initial=True)
         except Exception:
             self.stop()

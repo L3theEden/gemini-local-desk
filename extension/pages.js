@@ -10,6 +10,11 @@ export function deskPage(expectedOrigin, action, requestText) {
   const prompt = document.getElementById("desk-prompt")?.textContent;
   if (!prompt?.trim()) return { error: "工作台尚未就绪，请从终端打开本次启动的工作台。" };
   if (action === "pair") return { ok: true };
+  if (action === "setup") {
+    const field = document.getElementById("opening-question");
+    if (!(field instanceof HTMLTextAreaElement)) return {error: "请将工作台升级到与扩展匹配的版本后重新配对。"};
+    return {question: field.value, policyHint: document.getElementById("question-help")?.textContent || ""};
+  }
   if (action === "prompt") return { text: prompt };
   if (action === "result") {
     const result = document.getElementById("desk-result")?.textContent;

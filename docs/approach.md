@@ -30,6 +30,10 @@
 
 ## 实际验证
 
+v0.3.0 的工具选择参考了 Pi。Pi 默认启用读取、命令执行、精确编辑和写入，也提供按文件名查找、按文本搜索和列目录。Local Desk 把这些能力用于普通 Gemini 聊天，另加 `context` 让第一次项目提问就能取得少量真实文件资料。定位实现时先用 `find`、`grep`，找到相应行后用 `read` 核对，用 `edit` 提交可审阅的改动。运行测试时，`run` 只接受用户登记的任务名，每个任务的程序和参数由本机配置。[Pi 内置工具](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools) · [Pi 项目上下文实现](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/system-prompt.ts)
+
+在隔离的桌面 Chrome 配置中，用合成项目在 Gemini 官方网页验证了「介绍下这个项目是做什么的？」。选「每次批准」后把问题随连接发送，Gemini 先请求项目概览，在本地批准后引用 README，说明项目给温室苗盘制定夜间补光计划。另一轮选「只读批准」，连接后直接在 Gemini 聊天里输入同一句话，模型从 README 答出了苗盘坐标和点灯顺序之间的关系。
+
 v0.2.0 用真实 Gemini Mac App 临时聊天和合成项目验证了完整流程。在工作台设为「只读批准」后，模型先读取样例文件，自动获得结果，随后请求写入。核对磁盘确认审批前新文件尚未创建。批准一次后，文件内容与预期相符，模型也在原聊天中收到了第二次结果。
 
 Chrome 扩展已在独立浏览器配置中的 Gemini 官方网页完成真实往返。Gemini 请求读取合成样例文件，工作台自动执行，文件内容随后出现在同一聊天的新消息中。另用本地聊天样例覆盖连续多轮、写入待批准、草稿保护、页面重新渲染和停止。目标企业租户和 Edge 的实际策略仍需在部署设备上确认。[可复用浏览器测试](../tests/extension-smoke.cjs)
