@@ -2,9 +2,16 @@
 
 import sys
 import threading
+import time
 import uuid
 
 from .protocol import parse_bridge_request
+
+
+def workspace_followup(text):
+    return ('这是同一 Local Desk 项目中的后续问题。已有资料足够时直接回答。需要读取文件时，'
+            '请用实际相对路径单独回复 {"tool":"read","args":{"path":"文件名"}}，'
+            '工作台会按本次批准方式返回资料。\n\n' + text)
 
 
 def open_mac_chat():
@@ -15,6 +22,8 @@ def open_mac_chat():
 
 
 class DesktopBridge:
+    reply_hint_after = 120
+
     def __init__(self, server, factory=open_mac_chat, interval=0.65):
         self.server = server
         self.factory = factory
@@ -63,27 +72,64 @@ class DesktopBridge:
         def call(action, **body):
             return self.server.dispatch("/api/bridge/" + action, {"bridge": bridge, **body})
 
+        waiting_for_draft = False
+        waiting_since = None
+        delay_reported = False
         try:
             while not stopped.wait(self.interval):
                 state = call("status")
                 if state["state"] == "stopped":
                     return
-                if state["state"] == "done":
+                outbound = state.get("outbound")
+                if state["state"] != "idle" or outbound:
+                    waiting_since, delay_reported = None, False
+                if state["state"] == "pending":
+                    # Withdraw approval if the native user moves on or changes chats.
+                    chat.check_tool_turn()
+                if state["state"] == "done" or outbound:
+                    tool_reply = state["state"] == "done"
+                    payload = state["reply"] if tool_reply else workspace_followup(outbound["text"])
                     # Synchronize with stop: once it returns, no native send can begin.
                     with self.lock:
                         if stopped.is_set():
                             return
-                        chat.send(state["reply"])
-                    call("ack", id=state["id"])
+                        sent = chat.send(payload, wait_for_draft=True)
+                    if not sent:
+                        if not waiting_for_draft:
+                            call("activity", state="waiting_user", text="Gemini Mac App 的输入框已有草稿。请处理草稿，工作台会继续发送。")
+                        waiting_for_draft = True
+                        continue
+                    waiting_for_draft = False
+                    if tool_reply:
+                        call("ack", id=state["id"])
+                    else:
+                        call("delivered", id=outbound["id"])
                 elif state["state"] == "idle":
                     text = chat.poll()
-                    if not text or stopped.is_set():
+                    if stopped.is_set():
+                        return
+                    if not text:
+                        if state.get("chat_state") == "ready" and chat.awaiting_reply:
+                            call("activity", state="generating")
+                        if state.get("chat_state") in {"connecting", "generating", "waiting_user"}:
+                            if waiting_since is None:
+                                waiting_since = time.monotonic()
+                            elif not delay_reported and time.monotonic() - waiting_since >= self.reply_hint_after:
+                                call("activity", state="waiting_user",
+                                     text="Gemini Mac App 尚未返回完整回答。可查看原窗口的网络或登录提示，工作台仍在等待。")
+                                delay_reported = True
+                        else:
+                            waiting_since, delay_reported = None, False
                         continue
-                    # Natural-language answers, quoted prose and unrelated JSON stay in the chat.
+                    waiting_since, delay_reported = None, False
                     try:
                         parse_bridge_request(text)
                     except ValueError:
+                        call("answer", id=state.get("question_id") or uuid.uuid4().hex, text=text)
+                        if chat.awaiting_reply:
+                            call("activity", state="generating")
                         continue
+                    chat.check_tool_turn()
                     call("request", id=uuid.uuid4().hex, text=text)
         except Exception as error:
             if not stopped.is_set():

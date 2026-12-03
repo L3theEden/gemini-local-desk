@@ -12,7 +12,7 @@ from zipfile import ZipFile
 def main():
     archive = (Path(__file__).resolve().parents[1] / "dist/gemini-local-desk.pyz").resolve()
     with ZipFile(archive) as app:
-        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search"):
+        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat"):
             assert f"localdesk/{module}.py" in app.namelist(), module
     with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
         manifest = json.loads(ext.read("manifest.json"))
@@ -46,7 +46,7 @@ def main():
                 with urlopen(req, timeout=5) as response:
                     return json.load(response)
 
-            for resource in ("/", "/style.css", "/app.js"):
+            for resource in ("/", "/style.css", "/app.js", "/chat.js"):
                 with urlopen(origin + resource, timeout=5) as response:
                     assert response.read(), resource
             request = {"tool": "read", "args": {"path": "sample.txt"}}
@@ -94,6 +94,16 @@ def main():
             turn("mkdir", {"path": "docs"}, approval=True)
             turn("write", {"path": "docs/result.txt", "content": "verified"}, approval=True)
             assert (root / "docs/result.txt").read_bytes() == b"verified"
+            api("bridge/answer", {"bridge": bridge, "id": first["question_id"], "text": "灯塔换班检查已通过。"})
+            asked = {"bridge": bridge, "id": "follow-up", "text": "文件在哪里？"}
+            api("chat/send", asked)
+            delivery = api("bridge/status", {"bridge": bridge})["outbound"]
+            assert delivery == {"id": asked["id"], "text": asked["text"]}
+            api("bridge/delivered", {"bridge": bridge, "id": delivery["id"]})
+            api("bridge/answer", {"bridge": bridge, "id": delivery["id"], "text": "在 docs/result.txt。"})
+            history = api("chat/history", {})
+            assert history["can_send"]
+            assert [row["text"] for row in history["messages"][-2:]] == [asked["text"], "在 docs/result.txt。"]
             api("bridge/stop", {"bridge": bridge})
         finally:
             child.terminate()

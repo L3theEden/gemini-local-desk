@@ -1,0 +1,282 @@
+"""Local chat transcript and delivery state. All access is under the Desk lock."""
+
+import hashlib
+import json
+import secrets
+
+
+MAX_HISTORY = 512 * 1024
+MAX_MESSAGES = 120
+MAX_IDS = 2048
+MAX_ANSWER = 256 * 1024
+MAX_DISPLAY = 96 * 1024
+MAX_DRAFT = 12 * 1024
+MAX_TOOL_RESULT = 16 * 1024
+
+
+class RequestError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _id(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 256:
+        raise RequestError(400, "消息需要有效的 ID。")
+    return value
+
+
+def _text(value, limit, *, allow_empty=False):
+    if not isinstance(value, str) or "\x00" in value or (not allow_empty and not value.strip()):
+        raise RequestError(400, "请输入非空消息。")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise RequestError(400, "消息含有无效字符。") from exc
+    if len(encoded) > limit:
+        raise RequestError(413, "消息超过本次传输大小上限。")
+    return encoded
+
+
+def _clip(text, budget):
+    raw = text.encode("utf-8", errors="replace")
+    return raw[:budget].decode("utf-8", errors="ignore"), len(raw) > budget
+
+
+def _history_result(result, reply):
+    shown, truncated = _clip(reply, MAX_TOOL_RESULT)
+    if not truncated or result.get("tool") != "run" or not isinstance(result.get("output"), str):
+        return shown, truncated
+
+    # Bound the serialized preview, including UTF-8 and JSON escape expansion.
+    # The transport retains the original reply, including its entire collected output.
+    summary = {key: result[key] for key in ("tool", "task", "exit_code", "timed_out",
+                                            "output_truncated", "cleanup_warning")
+               if key in result}
+    output = result["output"]
+
+    def encode_prefix(length):
+        return json.dumps({"result": {**summary, "output": output[:length]}}, ensure_ascii=False)
+
+    low, high = 0, min(len(output), MAX_TOOL_RESULT)
+    while low < high:
+        length = (low + high + 1) // 2
+        if len(encode_prefix(length).encode("utf-8")) <= MAX_TOOL_RESULT:
+            low = length
+        else:
+            high = length - 1
+    return encode_prefix(low), True
+
+
+class Chat:
+    def __init__(self):
+        self.revision = 0
+        self.messages = []
+        self.sizes = {}
+        self.total = self.sequence = 0
+        self.truncated = False
+        self.question_id = None
+        self.handshake = False
+        self.opening_pending = False
+        self.outbound = None
+        self.activity = "idle"
+        self.activity_id = None
+        self.draft = ""
+        self.external_tool = False
+        self.sent = {}
+        self.answers = {}
+        self.error = None
+
+    def _size_row(self, row):
+        key = row["id"]
+        size = sum(len(v.encode("utf-8", errors="replace")) for v in row.values() if isinstance(v, str))
+        self.total += size - self.sizes.get(key, 0)
+        self.sizes[key] = size
+        while len(self.messages) > MAX_MESSAGES or self.total > MAX_HISTORY:
+            oldest = self.messages.pop(0)
+            self.total -= self.sizes.pop(oldest["id"])
+            self.truncated = True
+        self.revision += 1
+
+    def _append(self, role, text, **fields):
+        self.sequence += 1
+        row = {"id": f"m{self.sequence}", "role": role, "text": text, **fields}
+        self.messages.append(row)
+        self._size_row(row)
+        return row
+
+    def start(self, question):
+        self.question_id = "open-" + secrets.token_urlsafe(18)
+        self.handshake = not bool(question)
+        self.opening_pending = True
+        self.sent[self.question_id] = hashlib.sha256(question.encode("utf-8")).digest()
+        if question:
+            self._append("user", question, state="queued")
+        self.revision += 1
+
+    def phase(self, bridge):
+        if bridge.stopped:
+            return "error" if self.error else "stopped"
+        if self.activity == "waiting_user":
+            return "waiting_user"
+        if bridge.turn:
+            if bridge.turn.reply is not None:
+                return "returning"
+            return "approval" if bridge.turn.preview else "running"
+        if self.outbound:
+            return "sending"
+        if self.handshake:
+            return "connecting"
+        if self.opening_pending:
+            return "sending"
+        if self.question_id or self.external_tool or self.activity == "generating":
+            return "generating"
+        return "ready"
+
+    def send(self, bridge, key, text):
+        key = _id(key)
+        digest = hashlib.sha256(_text(text, 32 * 1024)).digest()
+        if key in self.sent:
+            if self.sent[key] != digest:
+                raise RequestError(409, "同一消息 ID 的内容已改变。")
+            return {"ok": True, "id": key}
+        if self.phase(bridge) != "ready" or key in self.answers or key in bridge.seen:
+            raise RequestError(409, "上一轮仍在处理，或消息 ID 已经使用。")
+        if len(self.sent) >= MAX_IDS or len(self.answers) >= MAX_IDS:
+            raise RequestError(429, "会话已达到消息上限，请重新连接。")
+        self.sent[key] = digest
+        self.question_id = key
+        self.outbound = {"id": key, "text": text}
+        self._append("user", text, state="queued")
+        return {"ok": True, "id": key}
+
+    def delivered(self, key):
+        key = _id(key)
+        if key not in self.sent:
+            raise RequestError(409, "发送回执与本次会话不匹配。")
+        if ((self.opening_pending and key == self.question_id)
+                or (self.outbound and self.outbound["id"] == key)):
+            self.opening_pending = False
+            self.outbound = None
+            self._clear_activity()
+            # A queued question is always the latest user message.
+            for row in reversed(self.messages):
+                if row["role"] == "user":
+                    row["state"] = "sent"
+                    self._size_row(row)
+                    break
+            self.revision += 1
+        return {"ok": True, "id": key}
+
+    def _clear_activity(self):
+        self.activity, self.activity_id, self.draft = "idle", None, ""
+
+    def set_activity(self, state, key, text, bridge):
+        if state not in ("idle", "generating", "waiting_user"):
+            raise RequestError(400, "未知的聊天活动状态。")
+        if key is not None:
+            _id(key)
+            if key in self.answers or key in bridge.seen:
+                return {"ok": True}
+            if self.question_id and key != self.question_id:
+                raise RequestError(409, "活动状态与当前问题不匹配。")
+        if text is not None:
+            _text(text, MAX_ANSWER, allow_empty=True)
+        if state == "generating" and (self.outbound or bridge.turn):
+            # Stale streaming events cannot replace delivery or an approval.
+            return {"ok": True}
+        next_key = None if state == "idle" else key
+        if state == "idle":
+            draft = ""
+        elif text is None and (state, next_key) == (self.activity, self.activity_id):
+            draft = self.draft
+        else:
+            draft = _clip(text or "", MAX_DRAFT)[0]
+        if (self.activity, self.activity_id, self.draft) != (state, next_key, draft):
+            self.activity, self.activity_id, self.draft = state, next_key, draft
+            self.revision += 1
+        return {"ok": True}
+
+    def answer(self, bridge, key, text):
+        key = _id(key)
+        digest = hashlib.sha256(_text(text, MAX_ANSWER)).digest()
+        if key in self.answers:
+            if self.answers[key] != digest:
+                raise RequestError(409, "同一回复 ID 的内容已改变。")
+            return {"ok": True, "id": key}
+        if key in bridge.seen:
+            raise RequestError(409, "这个消息 ID 已用于工具请求。")
+        if self.outbound or bridge.turn or (self.question_id and self.question_id != key):
+            raise RequestError(409, "这条回复与当前正在处理的消息不匹配。")
+        if not self.question_id and self.activity_id and self.activity_id != key:
+            raise RequestError(409, "这条回复与当前生成的消息不匹配。")
+        if len(self.answers) >= MAX_IDS:
+            raise RequestError(429, "会话已达到消息上限，请重新连接。")
+        if self.opening_pending:
+            self.delivered(key)
+        self.answers[key] = digest
+        if not self.handshake:
+            shown, clipped = _clip(text, MAX_DISPLAY)
+            self._append("assistant", shown, text_truncated=clipped)
+        self.question_id = None
+        self.handshake = self.external_tool = False
+        self._clear_activity()
+        self.revision += 1
+        return {"ok": True, "id": key}
+
+    def begin_tool(self, tool):
+        if self.opening_pending:
+            self.delivered(self.question_id)
+        self._clear_activity()
+        self.external_tool = True
+        self.handshake = False
+        name = tool[:64]
+        return self._append("tool", name, tool=name, title=name, state="running",
+                            detail="", result="")
+
+    def tool(self, row, state, *, title=None, detail=None, preview_id=None, delivery=None):
+        row["state"] = state
+        if title is not None:
+            row["text"] = row["title"] = title[:1024]
+        if detail is not None:
+            row["detail"], row["detail_truncated"] = _clip(detail, 8 * 1024)
+        if delivery is not None:
+            row["delivery"] = delivery
+        if preview_id:
+            row["preview_id"] = preview_id
+        else:
+            row.pop("preview_id", None)
+        self._size_row(row)
+
+    def finish_tool(self, row, state, title, result, reply):
+        row["result"], row["result_truncated"] = _history_result(result, reply)
+        self.tool(row, state, title=title, delivery="pending")
+
+    def ack_tool(self, row):
+        self._clear_activity()
+        self.tool(row, row["state"], delivery="delivered")
+
+    def stop(self, reason, turn):
+        if turn and turn.entry:
+            state = turn.entry["state"] if turn.reply is not None else "stopped"
+            delivery = "unconfirmed" if turn.reply is not None else "undelivered"
+            self.tool(turn.entry, state, delivery=delivery)
+        if self.outbound or self.opening_pending:
+            for row in reversed(self.messages):
+                if row["role"] == "user":
+                    row["state"] = "unconfirmed"
+                    self._size_row(row)
+                    break
+        self.outbound = self.question_id = None
+        self.handshake = self.external_tool = self.opening_pending = False
+        self._clear_activity()
+        self.error = reason or None
+        self._append("system", reason or "已停止连接。", state="error" if reason else "stopped")
+
+    def history(self, bridge):
+        state = self.phase(bridge)
+        return {"bridge": {"id": bridge.id, "kind": bridge.kind, "stopped": bridge.stopped},
+                "state": state, "can_send": state == "ready", "revision": self.revision,
+                "messages": [dict(row) for row in self.messages],
+                "draft": "" if self.handshake and self.activity != "waiting_user" else self.draft,
+                "truncated": self.truncated, "error": self.error}

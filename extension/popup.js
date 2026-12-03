@@ -99,6 +99,13 @@ async function act(action) {
     return;
   }
   if (!desk) throw new Error("请先配对工作台。");
+  if (action === "pair-chat") {
+    await pageCall(tab.id, geminiPage, [pageUrl.pathname, "pair"]);
+    await chrome.storage.session.set({pairedChat:{tabId:tab.id, path:pageUrl.pathname, desk}});
+    await pageCall(desk.tabId, deskPage, [desk.origin, "pair"]);
+    tell("已配对此聊天，可返回工作台连接。");
+    return;
+  }
   if (action === "request") {
     const { text } = await pageCall(tab.id, geminiPage, [pageUrl.pathname, "selection"]);
     await pageCall(desk.tabId, deskPage, [desk.origin, "preview", text]);

@@ -1,9 +1,17 @@
+import json
+import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from localdesk.mac_chat import MacChat, _check_composer, _signature, _turns
 from localdesk.protocol import instructions
+from localdesk.desktop import DesktopBridge
+from localdesk.engine import Engine
+from localdesk.server import DeskServer
 
 
 class Node:
@@ -155,6 +163,73 @@ class MacChatTests(unittest.TestCase):
                 chat.start("工作台工具说明")
         self.assertEqual(window.editor.get("AXValue"), "尚未发送的请求")
         self.assertFalse(window.rows.children)
+
+    def test_missing_reply_and_obsolete_tool_never_consume_a_later_question(self):
+        first = self.turns[0]
+        self.chat.posted_user = _signature([first])
+        self.turns[:] = [first, ("user", "后来提出的问题"), ("assistant", "后来的回答")]
+        with self.assertRaisesRegex(ValueError, "上一问"):
+            self.chat.poll()
+        self.turns.insert(1, ("assistant", '{"tool":"run","args":{"task":"test"}}'))
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+            self.assertIsNone(self.chat.poll())
+            with self.assertRaisesRegex(ValueError, "工具请求已失效"):
+                self.chat.poll()
+        self.assertIsNone(self.chat.last)
+
+    def test_posted_question_must_still_match_the_verified_native_user_row(self):
+        self.chat.last = _signature(self.turns)
+        sent = ("user", "本机送出的提问")
+        self.chat.posted_user = _signature([*self.turns, sent])
+        self.turns.extend([("user", "另一个提问"), ("assistant", "另一个回答")])
+        with self.assertRaisesRegex(ValueError, "核对"):
+            self.chat.poll()
+
+    def test_backlogged_local_answer_then_native_tool_and_answer_reach_correct_turns(self):
+        window, native = ChatWindow(), MacChat()
+        native.settle_seconds = 0.01
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "note.txt").write_text("example", encoding="utf-8")
+            with DeskServer(Engine(root, {}), root, {}) as desk:
+                desktop = DesktopBridge(desk, factory=lambda: native, interval=0.005)
+                def wait(predicate):
+                    deadline = time.monotonic() + 4
+                    while time.monotonic() < deadline:
+                        if predicate():
+                            return
+                        time.sleep(0.01)
+                    self.fail("desktop chat did not reach the expected turn")
+                try:
+                    with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX",
+                                                                         return_value=window.api):
+                        started = desk.dispatch("/api/bridge/start", {"kind": "mac", "question": "本机问题 A"})
+                    key = started["id"]
+                    desk.dispatch("/api/policy", {"mode": "read"})
+                    window.model("A 的回答")
+                    window.user("原窗口问题 B")
+                    window.model('{"tool":"read","args":{"path":"note.txt"}}')
+                    pane = window.editor.get("AXParent").get("AXParent")
+                    wait(lambda: len(_turns(pane)) == 5)
+                    posted = _turns(pane)[-1]
+                    self.assertEqual(posted[0], "user")
+                    self.assertEqual(json.loads(posted[1])["result"]["text"], "example")
+                    window.model("B 的回答")
+                    wait(lambda: desk.dispatch("/api/chat/history", {})["can_send"])
+                    history = desk.dispatch("/api/chat/history", {})["messages"]
+                    self.assertEqual([m["role"] for m in history], ["user", "assistant", "tool", "assistant"])
+                    self.assertEqual([m["text"] for m in history if m["role"] == "assistant"],
+                                     ["A 的回答", "B 的回答"])
+                    # A workbench follow-up after the native round still anchors to itself.
+                    desk.dispatch("/api/chat/send", {"bridge": key, "id": "q-c", "text": "本机追问 C"})
+                    wait(lambda: _turns(pane)[-1][0] == "user" and
+                         _turns(pane)[-1][1].endswith("\n\n本机追问 C"))
+                    window.model("C 的回答")
+                    wait(lambda: desk.dispatch("/api/chat/history", {})["can_send"])
+                    self.assertEqual(desk.dispatch("/api/chat/history", {})["messages"][-1]["text"], "C 的回答")
+                    desk.dispatch("/api/bridge/stop", {"bridge": key})
+                finally:
+                    desktop.close()
 
 
 if __name__ == "__main__":

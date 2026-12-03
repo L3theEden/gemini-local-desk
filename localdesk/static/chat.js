@@ -1,0 +1,189 @@
+"use strict";
+
+const ChatView = (() => {
+  const paths = {
+    panel:"M3 5h18v14H3z M9 5v14", close:"m6 6 12 12 M18 6 6 18",
+    folder:"M3 7c0-1.1.9-2 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+    chevron:"m6 9 6 6 6-6", chat:"M20 14a3 3 0 0 1-3 3H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z",
+    external:"M14 4h6v6 M20 4 10 14 M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5",
+    monitor:"M3 4h18v13H3z M12 17v4 M8 21h8",
+    globe:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M3 12h18 M12 3c5 5 5 13 0 18-5-5-5-13 0-18z",
+    book:"M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1z M12 6v14",
+    search:"M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z M15 15l6 6",
+    list:"M9 6h12 M9 12h12 M9 18h12 M3 6h1 M3 12h1 M3 18h1",
+    terminal:"M3 4h18v16H3z M6 9l3 3-3 3 M12 15h4",
+    clipboard:"M8 4H6a2 2 0 0 0-2 2v14h16V6a2 2 0 0 0-2-2h-2 M9 2h6v5H9z",
+    "arrow-up":"M12 20V4 M5 11l7-7 7 7", shield:"M12 3 4 6v6q0 5 8 9 8-4 8-9V6z M8 12l3 3 5-6",
+    check:"m5 12 4 4L19 6", clock:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M12 7v5l3 2",
+    file:"M5 3h8l6 6v12H5z M13 3v6h6 M8 13h8 M8 17h6",
+    edit:"m4 16 11-11 4 4L8 20H4z M13 7l4 4", warning:"M12 3 2 21h20z M12 9v5 M12 17v.5"
+  };
+  function icon(name) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    const path = document.createElementNS(ns, "path");
+    for (const [key,value] of Object.entries({viewBox:"0 0 24 24",width:"19",height:"19",fill:"none",stroke:"currentColor","stroke-width":"1.65","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"})) svg.setAttribute(key,value);
+    path.setAttribute("d",paths[name] || paths.file);
+    svg.append(path);
+    return svg;
+  }
+  function node(tag, cls, content) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (content != null) el.textContent = content;
+    return el;
+  }
+  function reviewText(value) {
+    return String(value ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
+      char => "⟨U+" + char.codePointAt(0).toString(16).padStart(4,"0").toUpperCase() + "⟩");
+  }
+  function detail(output, tool, value) {
+    const text = reviewText(value);
+    output.hidden = !text;
+    if (!(["edit","write"].includes(tool)) || text.length > 80000 || text.split("\n",1201).length > 1200) {
+      output.textContent = text;
+      return;
+    }
+    output.replaceChildren(...text.split("\n").map(line => node("span", line.startsWith("+") ? "addition" : line.startsWith("-") ? "deletion" : "diff-line",line)));
+  }
+  // Parse a deliberately small Markdown subset; every fragment goes through textContent.
+  function inline(parent, text) {
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]{1,200}\]\(https?:\/\/[^\s)<>]{1,2048}\))/g;
+    let last = 0;
+    for (const match of text.matchAll(re)) {
+      parent.append(text.slice(last,match.index));
+      const token = match[0];
+      if (token[0] === "`") parent.append(node("code","",token.slice(1,-1)));
+      else if (token.startsWith("**")) parent.append(node("strong","",token.slice(2,-2)));
+      else {
+        const split = token.indexOf("](");
+        const link = node("a","",token.slice(1,split));
+        link.href = token.slice(split+2,-1);
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        parent.append(link);
+      }
+      last = match.index + token.length;
+    }
+    parent.append(text.slice(last));
+  }
+  function prose(text) {
+    const parent = node("div","prose");
+    const lines = text.split(/\r?\n/);
+    if (lines.length > 2500 || text.length > 65000) {
+      const raw = node("p","plain-answer",text);
+      parent.append(raw);
+      return parent;
+    }
+    let paragraph = [], list, listType;
+    const flush = () => {
+      if (paragraph.length) { const p = node("p"); inline(p,paragraph.join("\n")); parent.append(p); }
+      paragraph = []; list = null;
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const fence = /^\s*(`{3,}|~{3,})([\w+.#-]*)\s*$/.exec(line);
+      if (fence) {
+        flush();
+        const block = node("div","code-block"), pre = node("pre"), body = [];
+        while (++i < lines.length && !lines[i].trim().match(new RegExp("^" + fence[1][0] + "{" + fence[1].length + ",}$"))) body.push(lines[i]);
+        block.append(node("header","",fence[2] || "代码"));
+        pre.append(node("code","",body.join("\n"))); block.append(pre); parent.append(block);
+        continue;
+      }
+      const item = /^\s*(?:([-*])|\d+[.)])\s+(.+)/.exec(line);
+      if (item) {
+        const type = item[1] ? "ul" : "ol";
+        if (!list || listType !== type) { flush(); list = node(type); listType = type; parent.append(list); }
+        const li = node("li"); inline(li,item[2]); list.append(li); continue;
+      }
+      if (list) flush();
+      const heading = /^(#{1,6})\s+(.+)/.exec(line);
+      if (heading || line.startsWith("> ")) {
+        flush();
+        const el = node(heading ? "h" + Math.min(heading[1].length+1,4) : "blockquote");
+        inline(el,heading ? heading[2] : line.slice(2)); parent.append(el);
+      } else if (line.trim()) paragraph.push(line);
+      else flush();
+    }
+    flush();
+    return parent;
+  }
+  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal"};
+  const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",error:"未成功",expired:"已过期",stopped:"已停止"};
+  function toolCard(row) {
+    const card = node("details","tool-card"), summary = node("summary"), glyph = node("span","tool-icon");
+    glyph.append(icon(toolIcons[row.tool] || "file"));
+    const badge = node("span","tool-status"), arrow = node("span","disclose"), body = node("div","tool-body");
+    badge.dataset.state = row.state;
+    let result;
+    try { result = JSON.parse(row.result).result; } catch { /* A shortened result remains available as plain text. */ }
+    const exit = row.tool === "run" && Number.isInteger(result?.exit_code);
+    const status = [result?.timed_out ? "执行超时" : "", exit ? "退出码 " + result.exit_code : ""]
+      .filter(Boolean).join(" · ") || states[row.state] || row.state;
+    badge.append(icon(row.state === "executed" ? "check" : row.state === "error" ? "warning" : "clock"), status);
+    arrow.append(icon("chevron"));
+    summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
+    card.append(summary,body);
+    if (row.detail) {
+      const output = node("pre","output");
+      detail(output,row.tool,row.detail);
+      body.append(node("h3","","操作预览"),output);
+      if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
+    }
+    if (row.result) {
+      const command = row.tool === "run" && typeof result?.output === "string";
+      const raw = result?.error ?? (command ? result.output : null) ?? (result ? JSON.stringify(result,null,2) : row.result);
+      body.append(node("h3","",command ? "命令输出" : "执行结果"),node("pre","output",reviewText(raw) || "（无输出）"));
+      if (row.result_truncated) body.append(node("p","","聊天记录仅显示部分输出。"));
+      if (result?.output_truncated || result?.truncated) body.append(node("p","","工具采集的输出已截断。"));
+    }
+    if (row.delivery) body.append(node("p","delivery-note",({delivered:"结果已发回原聊天",pending:"正在回传结果",undelivered:"结果未回传",unconfirmed:"结果是否送达尚未确认，请核对原聊天。"})[row.delivery]));
+    if (!body.childNodes.length) body.append(node("p","","正在等待操作详情。"));
+    return card;
+  }
+  const cache = new Map();
+  let scope;
+  function render(messages, bridge) {
+    const container = document.getElementById("messages");
+    if (scope !== bridge?.id) { cache.clear(); container.replaceChildren(); scope = bridge?.id; }
+    const currentIds = new Set();
+    for (const m of messages) {
+      currentIds.add(m.id);
+      const signature = JSON.stringify(m);
+      let cached = cache.get(m.id);
+      if (cached?.signature === signature) continue;
+      const el = node("article","message " + (m.role === "tool" ? "tool-entry" : m.role + "-message"));
+      el.dataset.messageId = m.id; el.dataset.role = m.role;
+      if (m.state) el.dataset.state = m.state;
+      if (m.preview_id) el.dataset.previewId = m.preview_id;
+      if (m.role === "user") {
+        el.append(node("div","user-bubble",m.text));
+        if (m.state && m.state !== "sent") {
+          const pending = m.state === "queued";
+          const status = node("p","message-state",pending ? "正在发送" : "送达未确认，请核对原聊天");
+          if (!pending) {
+            const restore = node("button","quiet","取回草稿");
+            restore.dataset.restore = m.id;
+            status.append(restore);
+          }
+          el.append(status);
+        }
+      } else if (m.role === "assistant") {
+        const label = node("div","author");
+        label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
+        el.append(label,prose(m.text));
+        if (m.text_truncated) el.append(node("p","history-note","此回复仅显示部分内容。"));
+      } else if (m.role === "tool") {
+        const card = toolCard(m);
+        card.open = !!cached?.el.querySelector("details")?.open;
+        el.append(card);
+      } else el.textContent = m.text;
+      if (cached) cached.el.replaceWith(el);
+      else container.append(el);
+      cache.set(m.id,{signature,el});
+    }
+    for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); }
+  }
+  document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
+  return {render, detail, reviewText};
+})();

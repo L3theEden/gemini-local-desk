@@ -1,0 +1,259 @@
+import json
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from localdesk import chat
+from localdesk.engine import Engine
+from localdesk.server import DeskServer, RequestError
+
+
+class ChatTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        tasks = {"tests": [sys.executable, "-c", "import sys; print('test failure'); sys.exit(7)"]}
+        self.desk = DeskServer(Engine(self.root, tasks), self.root, tasks)
+        self.addCleanup(self.desk.server_close)
+
+    def api(self, route, **body):
+        return self.desk.dispatch("/api/" + route, body)
+
+    def start(self, question=""):
+        opened = self.api("bridge/start", kind="web", question=question)
+        self.bridge = opened["id"]
+        return opened
+
+    def call(self, route, **body):
+        return self.api("bridge/" + route, bridge=self.bridge, **body)
+
+    def history(self):
+        return self.api("chat/history")
+
+    def send(self, key, text):
+        return self.api("chat/send", bridge=self.bridge, id=key, text=text)
+
+    def tool(self, key, name, **args):
+        return self.call("request", id=key, text=json.dumps({"tool": name, "args": args}))
+
+    def connect(self):
+        initial = self.start()
+        self.call("answer", id=initial["question_id"], text="已了解工具说明。")
+
+    def test_hidden_handshake_and_first_question_use_actual_question_only(self):
+        self.assertEqual(self.history()["state"], "disconnected")
+        opened = self.start()
+        self.assertTrue(opened["handshake"])
+        self.call("activity", state="generating", id=opened["question_id"], text="已了解")
+        self.assertEqual(self.history()["draft"], "")
+        self.assertFalse(self.history()["can_send"])
+        self.assertRaises(RequestError, self.send, "early", "question")
+        self.call("answer", id=opened["question_id"], text="已了解。")
+        self.assertEqual(self.history()["messages"], [])
+        self.assertTrue(self.call("status")["can_send"])
+        self.call("stop")
+        opened = self.start("怎么运行？")
+        self.assertFalse(opened["handshake"])
+        self.assertEqual(self.history()["state"], "sending")
+        self.assertEqual(self.history()["messages"][0]["state"], "queued")
+        self.assertNotIn("outbound", self.call("status"))
+        self.call("delivered", id=opened["question_id"])
+        self.assertEqual(self.history()["messages"][0]["state"], "sent")
+        self.assertEqual([m["text"] for m in self.history()["messages"]], ["怎么运行？"])
+        self.call("answer", id=opened["question_id"], text="运行 python -m demo。")
+        self.assertEqual([m["role"] for m in self.history()["messages"]], ["user", "assistant"])
+        self.assertNotIn("工具 JSON", str(self.history()))
+
+    def test_delivery_partial_final_and_stale_replays(self):
+        self.connect()
+        with ThreadPoolExecutor(4) as pool:
+            accepted = list(pool.map(lambda _: self.send("q1", "请总结"), range(4)))
+        self.assertTrue(all(x == {"ok": True, "id": "q1"} for x in accepted))
+        self.assertEqual(self.call("status")["outbound"], {"id": "q1", "text": "请总结"})
+        self.assertEqual(self.history()["messages"][0]["state"], "queued")
+        self.assertRaises(RequestError, self.send, "q2", "another")
+        self.assertRaises(RequestError, self.send, "q1", "changed")
+        self.assertRaises(RequestError, self.call, "delivered", id="wrong")
+        self.assertRaises(RequestError, self.call, "answer", id="q1", text="too soon")
+        self.assertRaises(RequestError, self.tool, "t1", "list")
+        self.call("activity", state="waiting_user", id="q1", text="请先处理草稿")
+        self.assertEqual(self.history()["state"], "waiting_user")
+        self.assertEqual(self.history()["draft"], "请先处理草稿")
+        self.call("delivered", id="q1")
+        self.call("delivered", id="q1")
+        self.assertNotIn("outbound", self.call("status"))
+        self.assertEqual(self.history()["state"], "generating")
+        self.assertEqual(self.history()["draft"], "")
+        self.call("activity", state="generating", id="q1", text="正在生成的句子")
+        self.assertEqual(self.history()["draft"], "正在生成的句子")
+        self.assertEqual(len(self.history()["messages"]), 1)
+        self.assertRaises(RequestError, self.call, "answer", id="unrelated", text="too late")
+        self.call("answer", id="q1", text="最终结论")
+        final = self.history()
+        self.assertTrue(final["can_send"])
+        self.assertEqual(final["draft"], "")
+        self.assertEqual([m["text"] for m in final["messages"]], ["请总结", "最终结论"])
+        self.send("q2", "第二个问题")
+        self.call("answer", id="q1", text="最终结论")
+        self.call("activity", state="generating", id="q1", text="old")
+        self.call("delivered", id="q1")
+        self.assertEqual(self.call("status")["outbound"]["id"], "q2")
+        self.assertRaises(RequestError, self.call, "answer", id="q1", text="changed")
+
+    def test_tool_timeline_approval_result_and_delivery(self):
+        opened = self.start("建立说明")
+        first = self.tool("t1", "write", path="README.md", content="hello\n")
+        self.assertEqual(self.history()["messages"][0]["state"], "sent")
+        row = self.history()["messages"][-1]
+        self.assertEqual((row["role"], row["state"], row["preview_id"]),
+                         ("tool", "pending", first["preview"]["id"]))
+        self.assertIn("+hello", row["detail"])
+        self.assertEqual(self.history()["state"], "approval")
+        self.assertRaises(RequestError, self.call, "answer", id=opened["question_id"], text="early")
+        result = self.api("execute", id=row["preview_id"])
+        after = self.history()["messages"][-1]
+        self.assertEqual(row["id"], after["id"])
+        self.assertNotIn("preview_id", after)
+        self.assertEqual(after["state"], "executed")
+        self.assertEqual(after["delivery"], "pending")
+        self.assertEqual(json.loads(after["result"]), result)
+        self.assertEqual(self.tool("t1", "write", path="README.md", content="hello\n")["state"], "done")
+        self.assertEqual(len(self.history()["messages"]), 2)
+        self.call("activity", state="waiting_user", text="Gemini 正在等待确认")
+        self.assertEqual(self.history()["state"], "waiting_user")
+        self.call("ack", id="t1")
+        self.assertEqual(self.history()["messages"][-1]["delivery"], "delivered")
+        self.assertEqual(self.history()["state"], "generating")
+        self.call("answer", id=opened["question_id"], text="已建立 README.md。")
+        self.assertEqual(self.history()["state"], "ready")
+
+    def test_tool_failure_and_denial_keep_full_result_for_gemini(self):
+        self.connect()
+        held = self.tool("decline", "list")
+        self.api("cancel", id=held["preview"]["id"])
+        self.assertEqual(self.history()["messages"][-1]["state"], "cancelled")
+        self.call("ack", id="decline")
+        self.desk.ttl = 0
+        self.tool("late", "list")
+        self.assertEqual(self.history()["messages"][-1]["state"], "expired")
+        self.call("ack", id="late")
+        self.api("policy", mode="all")
+        event = self.tool("bad-exit", "run", task="tests")
+        payload = json.loads(event["reply"])["result"]
+        self.assertEqual(payload["exit_code"], 7)
+        self.assertIn("test failure", payload["output"])
+        self.assertEqual(self.history()["messages"][-1]["state"], "error")
+        self.call("ack", id="bad-exit")
+        with patch.object(self.desk.engine, "execute", return_value={"timed_out": True, "exit_code": 0}):
+            self.tool("timeout", "run", task="tests")
+        self.assertEqual(self.history()["messages"][-1]["state"], "error")
+
+    def test_final_from_gemini_and_incremental_history(self):
+        self.connect()
+        self.call("activity", state="generating", id="native-1", text="尚未完成")
+        self.assertFalse(self.history()["can_send"])
+        self.call("answer", id="native-1", text="来自原聊天的最终回答")
+        first = self.history()
+        self.assertEqual([(m["role"], m["text"]) for m in first["messages"]],
+                         [("assistant", "来自原聊天的最终回答")])
+        self.call("answer", id="native-1", text="来自原聊天的最终回答")
+        unchanged = self.api("chat/history", bridge=self.bridge, after=first["revision"])
+        self.assertTrue(unchanged["unchanged"])
+        self.assertRaises(RequestError, self.tool, "native-1", "list")
+        self.assertRaises(RequestError, self.api, "chat/history", after=0)
+
+    def test_command_preview_keeps_exit_and_valid_text_with_a_byte_limit(self):
+        self.connect()
+        self.api("policy", mode="all")
+        # Newlines, backslashes, quotes and Unicode take different space on the wire.
+        line = '潮位🌊\t"\\\n'
+        output = line * 2000
+        program = f"import sys; sys.stdout.buffer.write(bytes.fromhex('{line.encode().hex()}') * 2000); sys.exit(23)"
+        self.desk.engine = Engine(self.root, {"long": [sys.executable, "-c", program]})
+        completed = self.tool("long-output", "run", task="long")
+        self.assertEqual(json.loads(completed["reply"])["result"]["output"], output)
+        row = self.history()["messages"][-1]
+        self.assertTrue(row["result_truncated"])
+        self.assertLessEqual(len(row["result"].encode()), chat.MAX_TOOL_RESULT)
+        preview = json.loads(row["result"])["result"]
+        self.assertEqual((preview["exit_code"], preview["timed_out"], preview["output_truncated"]),
+                         (23, False, False))
+        self.assertTrue(preview["output"].startswith(line))
+        self.assertTrue(output.startswith(preview["output"]))
+        self.assertLess(len(preview["output"]), len(output))
+        self.call("ack", id="long-output")
+        self.assertEqual(self.history()["messages"][-1]["result"], row["result"])
+
+        timeout = {"exit_code": -9, "timed_out": True, "output_truncated": True, "output": output}
+        with patch.object(self.desk.engine, "execute", return_value=timeout):
+            failed = self.tool("timeout-output", "run", task="long")
+        self.assertEqual(json.loads(failed["reply"])["result"], {"tool": "run", **timeout})
+        preview = json.loads(self.history()["messages"][-1]["result"])["result"]
+        self.assertEqual((preview["exit_code"], preview["timed_out"], preview["output_truncated"]),
+                         (-9, True, True))
+
+    def test_stop_retains_last_history_and_does_not_accept_old_replies(self):
+        self.connect()
+        self.send("unseen", "queued")
+        self.call("stop", reason="聊天标签页已关闭")
+        history = self.history()
+        self.assertEqual(history["state"], "error")
+        self.assertTrue(history["bridge"]["stopped"])
+        self.assertEqual(history["messages"][0]["state"], "unconfirmed")
+        self.assertEqual(history["messages"][-1]["text"], history["error"])
+        stale = self.bridge
+        new = self.start("新问题")
+        self.assertRaises(RequestError, self.api, "bridge/answer", bridge=stale, id="unseen", text="陈旧回复")
+        self.assertEqual(self.history()["bridge"]["id"], new["id"])
+        self.assertEqual([m["text"] for m in self.history()["messages"]], ["新问题"])
+        current = self.tool("t", "list")
+        self.call("stop")
+        row = self.history()["messages"][-2]
+        self.assertEqual(row["state"], "stopped")
+        self.assertEqual(row["delivery"], "undelivered")
+        self.assertNotIn("preview_id", row)
+        self.assertRaises(RequestError, self.api, "execute", id=current["preview"]["id"])
+
+    def test_first_question_delivery_requires_verified_mac_start_or_real_reply(self):
+        def interrupted(*_args):
+            raise RuntimeError("原聊天有草稿")
+        with patch.object(sys, "platform", "darwin"):
+            self.desk.on_bridge_start = interrupted
+            with self.assertRaises(RequestError):
+                self.api("bridge/start", kind="mac", question="请运行测试")
+            row = self.history()["messages"][0]
+            self.assertEqual(row["state"], "unconfirmed")
+            self.desk.on_bridge_start = lambda *_: None
+            opened = self.api("bridge/start", kind="mac", question="请运行测试")
+            self.assertEqual(self.history()["messages"][0]["state"], "sent")
+            self.api("bridge/stop", bridge=opened["id"])
+
+        opened = self.start("question")
+        self.call("answer", id=opened["question_id"], text="answer")
+        self.assertEqual(self.history()["messages"][0]["state"], "sent")
+
+    def test_history_and_details_are_bounded_without_evicted_replays(self):
+        self.connect()
+        with patch.object(chat, "MAX_MESSAGES", 3):
+            for i in range(5):
+                self.call("answer", id=str(i), text=f"result-{i}")
+            self.call("answer", id="0", text="result-0")
+            history = self.history()
+            self.assertTrue(history["truncated"])
+            self.assertEqual([r["text"] for r in history["messages"]], ["result-2", "result-3", "result-4"])
+        big = "茶" * 40000
+        self.call("answer", id="long", text=big)
+        row = self.history()["messages"][-1]
+        self.assertTrue(row["text_truncated"])
+        self.assertLessEqual(len(row["text"].encode()), chat.MAX_DISPLAY)
+        operation = self.tool("long-diff", "write", path="notes", content="x" * 12000)
+        self.assertTrue(self.history()["messages"][-1]["detail_truncated"])
+        self.assertGreater(len(operation["preview"]["detail"]), len(self.history()["messages"][-1]["detail"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -30,6 +30,10 @@
 
 ## 实际验证
 
+v0.4.0 在独立 Chrome 配置中连接了官方 Gemini 网页的游客聊天。两轮均从本地工作台输入「介绍下这个项目是做什么的？」和后续问题。使用 **每次批准** 时，确认了 Gemini 的 `context` 请求；使用 **只读批准** 时，项目概览随连接消息发出。两轮中，工作台都收到了与合成 README 相符的回答，解释了如何把温室苗盘的孔位坐标转换为夜间补光轮值表，追问也答出了「三角齿刻度」。[网页版操作](../extension/README.md)
+
+打包后的工作台还在桌面和手机尺寸的浏览器中连接了本地测试对端，覆盖刷新后批准修改、拒绝写入、显示命令失败的退出码和输出，以及标记中断原因。[可复用工作台测试](../tests/chat-ui-smoke.cjs)
+
 v0.3.0 的工具选择参考了 Pi。Pi 默认启用读取、命令执行、精确编辑和写入，也提供按文件名查找、按文本搜索和列目录。Local Desk 把这些能力用于普通 Gemini 聊天，另加 `context` 让第一次项目提问就能取得少量真实文件资料。定位实现时先用 `find`、`grep`，找到相应行后用 `read` 核对，用 `edit` 提交可审阅的改动。运行测试时，`run` 只接受用户登记的任务名，每个任务的程序和参数由本机配置。[Pi 内置工具](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools) · [Pi 项目上下文实现](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/system-prompt.ts)
 
 在隔离的桌面 Chrome 配置中，用合成项目在 Gemini 官方网页验证了「介绍下这个项目是做什么的？」。选「每次批准」后把问题随连接发送，Gemini 先请求项目概览，在本地批准后引用 README，说明项目给温室苗盘制定夜间补光计划。另一轮选「只读批准」，连接后直接在 Gemini 聊天里输入同一句话，模型从 README 答出了苗盘坐标和点灯顺序之间的关系。

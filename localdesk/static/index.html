@@ -2,137 +2,131 @@
 <html lang="zh-CN" data-localdesk="1">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <title>Gemini Local Desk · 本地工作台</title>
+  <title>Gemini Local Desk · 项目对话</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./style.css">
+  <script src="./chat.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="wrap topbar-row">
-      <div class="brand" lang="en"><span class="mark" aria-hidden="true">&gt;_</span>Gemini Local Desk</div>
-      <div id="connection" class="connection" role="status" data-state="waiting"><i></i><span id="connection-label">正在连接</span></div>
+  <a href="#opening-question" class="skip-link">跳到消息输入框</a>
+  <div id="drawer-backdrop" hidden></div>
+  <aside id="sidebar" aria-label="项目与连接">
+    <header class="brand-row">
+      <div class="brand"><span class="app-mark" aria-hidden="true"><i></i></span>Local Desk</div>
+      <button class="icon-button drawer-close" data-icon="close" id="close-menu" aria-label="关闭侧栏"></button>
+    </header>
+    <div class="side-scroll">
+      <h2 class="side-label">工作区</h2>
+      <details class="project-card" id="path-details">
+        <summary><span class="folder-tile" data-icon="folder"></span><span><small>当前项目</small><strong id="workspace" dir="auto">正在读取…</strong></span><span class="disclose" data-icon="chevron"></span></summary>
+        <pre id="workspace-path" dir="auto"></pre>
+      </details>
+      <button id="chat-nav" class="nav-row selected" data-icon="chat" aria-current="page">项目对话</button>
+      <a class="nav-row" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" data-icon="external">打开 Gemini 网页</a>
+      <div class="side-rule"></div>
+      <section class="side-section" aria-labelledby="source-label">
+        <h2 class="side-label" id="source-label">模型连接 <span id="bridge-state">尚未连接</span></h2>
+        <div id="source-options" class="source-tabs" role="group" aria-label="聊天来源">
+          <button type="button" id="source-mac" data-source="mac" aria-pressed="false" data-icon="monitor">Mac App</button>
+          <button type="button" id="source-web" data-source="web" aria-pressed="false" data-icon="globe">网页版</button>
+        </div>
+        <div id="bridge-setup">
+          <p id="source-help" class="side-hint"></p>
+          <button type="button" id="mac-start" class="secondary side-connect" hidden>连接 Mac App</button>
+          <button type="button" id="web-connect" class="secondary side-connect" hidden>连接 Gemini 网页</button>
+          <button class="quiet" id="pair-check" hidden>检查扩展配对</button>
+        </div>
+        <div id="bridge-live" hidden>
+          <button type="button" id="bridge-stop" class="secondary side-connect">断开连接</button>
+        </div>
+      </section>
+      <section class="side-section" aria-labelledby="policy-title">
+        <h2 class="side-label" id="policy-title">工具权限</h2>
+        <fieldset id="policy-options" disabled>
+          <legend class="sr-only">本次会话的批准方式</legend>
+          <label><input type="radio" name="policy" value="ask" checked><span>每次批准</span></label>
+          <label><input type="radio" name="policy" value="read"><span>只读批准</span></label>
+          <label><input type="radio" name="policy" value="write"><span>读写批准</span></label>
+          <label><input type="radio" name="policy" value="all"><span>全部允许</span></label>
+        </fieldset>
+        <p id="question-help" class="side-hint"></p>
+      </section>
+      <details class="setting" id="task-settings">
+        <summary data-icon="terminal">命名任务 <span class="disclose" data-icon="chevron"></span></summary>
+        <div id="task-list" class="task-list">未配置</div>
+      </details>
+      <details class="setting" id="manual-panel">
+        <summary data-icon="clipboard">手动传递 <span class="disclose" data-icon="chevron"></span></summary>
+        <div class="manual-area">
+          <p>复制说明给 Gemini，再把它返回的工具请求粘贴到这里。</p>
+          <div class="manual-actions"><button id="copy-prompt" class="secondary" disabled>复制工具说明</button><button id="prepare-intro" class="secondary" disabled>准备项目介绍</button></div>
+          <details id="prompt-details" hidden><summary>查看工具说明</summary><pre id="desk-prompt" dir="auto"></pre></details>
+          <label for="desk-request">Gemini 工具请求</label>
+          <textarea id="desk-request" rows="4" disabled spellcheck="false" placeholder='{"tool":"list","args":{}}'></textarea>
+          <button id="desk-preview" class="secondary" disabled>预览请求</button>
+        </div>
+      </details>
+      <label class="notify" id="notify-option" hidden><input type="checkbox" id="notify-pending"> 桌面审批提醒</label>
     </div>
-  </header>
-  <main class="wrap">
-    <div class="hero">
-      <div>
-        <h1>本地工作台</h1>
-        <p>连接一段 Gemini 聊天，选择它可以直接执行的操作。</p>
-      </div>
-      <a class="gemini-link" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">打开 Gemini 网页 <span aria-hidden="true">↗</span></a>
+    <footer class="side-footer"><span class="local-status" id="connection" data-state="waiting"><i></i><span id="connection-label">连接本机中</span></span><span id="version"></span></footer>
+  </aside>
+  <main id="main">
+    <header class="conversation-bar">
+      <div class="bar-left"><button id="toggle-menu" class="icon-button" data-icon="panel" aria-label="展开或收起侧栏" aria-controls="sidebar" aria-expanded="true"></button><span class="bar-title">项目对话</span></div>
+      <button id="model-chip" class="model-chip" aria-label="查看聊天连接设置"><i class="mini-spark"></i><span id="model-label">Gemini</span><span data-icon="chevron"></span></button>
+    </header>
+    <div id="scroller" tabindex="-1">
+      <div class="page-width notice-wrap"><div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="retry" class="quiet" hidden>重新连接本机</button><button id="fix-connection" class="quiet" hidden>查看连接</button></div></div>
+      <section id="welcome" class="page-width">
+        <div class="welcome-symbol" aria-hidden="true"><span class="large-spark"></span><span class="small-spark"></span></div>
+        <h1>想在项目里做些什么？</h1>
+        <p>与 Gemini 一起阅读文件、修改代码、运行项目任务。</p>
+        <div class="suggestions" aria-label="试试这些问题">
+          <button id="question-example" data-prompt="介绍下这个项目是做什么的？" aria-label="介绍下这个项目是做什么的？"><span class="suggest-icon violet" data-icon="book"></span>介绍这个项目</button>
+          <button data-prompt="帮我找到这个项目的入口文件，并解释它的启动流程。"><span class="suggest-icon blue" data-icon="search"></span>查找入口文件</button>
+          <button data-prompt="看看这个项目有哪些待办事项，注明文件和行号。"><span class="suggest-icon green" data-icon="list"></span>梳理待办事项</button>
+        </div>
+      </section>
+      <section class="page-width conversation" aria-label="本次聊天">
+        <p id="history-truncated" class="history-note" hidden>较早的消息已超出本机记录范围。</p>
+        <div id="messages"></div>
+        <div id="fallback-zone">
+          <section class="approval" id="review" aria-labelledby="review-heading" hidden>
+            <div class="approval-title"><span class="approval-icon" data-icon="shield"></span><h2 id="review-heading" tabindex="-1">确认操作</h2><code id="tool-label"></code></div>
+            <strong id="review-title"></strong><pre id="review-detail" class="output" dir="auto"></pre>
+            <div class="approval-actions"><button id="cancel" class="secondary">拒绝</button><button id="execute" class="primary">确认执行</button></div>
+          </section>
+          <section class="manual-result" id="result-panel" aria-labelledby="result-heading" hidden>
+            <div class="section-head"><h2 id="result-heading" tabindex="-1">手动执行结果</h2><button id="copy-result" class="secondary">复制结果</button></div>
+            <div id="plain-intro" hidden><button id="copy-intro" class="primary">复制普通提问</button><details><summary>查看项目资料和问题</summary><pre id="intro-text" dir="auto"></pre></details></div>
+            <pre id="desk-result" class="output" dir="auto"></pre>
+          </section>
+        </div>
+        <div id="activity" hidden><div class="activity-head"><i></i><span id="activity-label" role="status"></span><button id="activity-stop" class="quiet">断开连接</button></div><p id="activity-text" dir="auto" hidden></p></div>
+      </section>
     </div>
-
-    <div id="notice" class="notice" role="alert" hidden>
-      <span id="notice-text"></span>
-      <button id="retry" type="button" class="link-button" hidden>重新连接</button>
-    </div>
-
-    <div class="layout">
-      <aside aria-label="工作区与聊天设置">
-        <section class="panel workspace">
-          <h2><span class="folder-icon" aria-hidden="true"></span>当前工作区</h2>
-          <p id="workspace" class="path" dir="auto">正在读取目录…</p>
-          <details id="path-details" hidden>
-            <summary>查看完整路径</summary>
-            <pre id="workspace-path" dir="auto"></pre>
-          </details>
-          <dl class="capabilities">
-            <dt>文件工具</dt><dd>查看概况、列目录、找文件、搜正文、读取、创建目录、编辑和写入</dd>
-            <dt>可运行的任务</dt><dd id="task-list">—</dd>
-          </dl>
-        </section>
-        <section class="panel policy" aria-labelledby="policy-title">
-          <h2 id="policy-title">本次会话的批准方式</h2>
-          <fieldset id="policy-options" disabled>
-            <legend class="sr-only">选择自动批准的范围</legend>
-            <label><input type="radio" name="policy" value="ask" checked><span>每次批准<small>每条工具请求都等你确认</small></span></label>
-            <label><input type="radio" name="policy" value="read"><span>只读批准<small>自动获取概况、列目录、搜索和读取</small></span></label>
-            <label><input type="radio" name="policy" value="write"><span>读写批准<small>可创建目录、编辑和写入，命令需确认</small></span></label>
-            <label><input type="radio" name="policy" value="all"><span>全部允许<small>自动执行文件操作和已配置的任务</small></span></label>
-          </fieldset>
-        </section>
-      </aside>
-
-      <div class="work">
-        <section class="panel bridge" aria-labelledby="bridge-title">
-          <div class="section-line">
-            <h2 id="bridge-title">自动连接聊天</h2>
-            <span id="bridge-state" role="status">尚未连接</span>
+    <div class="composer-dock">
+      <div class="page-width">
+        <div id="bridge-error" class="notice" role="alert" hidden></div>
+        <form id="composer" autocomplete="off">
+          <label class="sr-only" for="opening-question">发送给 Gemini 的消息</label>
+          <textarea id="opening-question" rows="1" placeholder="询问这个项目，或描述想完成的任务…" disabled></textarea>
+          <div class="composer-tools">
+            <button type="button" id="workspace-chip" class="workspace-chip" data-icon="folder"><span id="composer-project">当前项目</span></button>
+            <span id="compose-status" role="status"></span>
+            <button type="submit" id="send-message" class="send-button" aria-label="发送消息" title="发送消息" disabled data-icon="arrow-up"></button>
           </div>
-          <div id="bridge-setup">
-            <label for="opening-question" class="question-label">第一个问题 <span>（可选）</span></label>
-            <textarea id="opening-question" rows="2" placeholder="想了解或处理项目里的什么？" aria-describedby="question-help" disabled></textarea>
-            <button type="button" id="question-example" class="example-question" disabled>介绍下这个项目是做什么的？</button>
-            <p id="question-help" class="description"></p>
-            <div id="mac-setup" hidden>
-              <p class="description">在 Gemini Mac App 打开空白聊天后连接。后续问题直接发在同一个聊天里。</p>
-              <button type="button" id="mac-start" class="button primary">连接 Gemini Mac App</button>
-            </div>
-            <p class="description" id="web-setup">使用网页版时，在这个工作台标签页点扩展配对，再到 Gemini 聊天页点扩展。弹窗会带入上面的问题，点击连接即可发送。</p>
-          </div>
-          <div id="bridge-live" hidden>
-            <p class="description" id="bridge-help"></p>
-            <label class="notify" id="notify-option" hidden><input type="checkbox" id="notify-pending"> 有待审请求时显示桌面提醒</label>
-            <button type="button" id="bridge-stop" class="button secondary">停止自动连接</button>
-          </div>
-          <p class="last-action" id="bridge-last" hidden></p>
-          <p class="notice" role="alert" id="bridge-error" hidden></p>
-        </section>
-
-        <details class="panel manual" id="manual-panel">
-          <summary>手动传递请求</summary>
-          <p class="description">如果只想让 Gemini 介绍项目，可以准备一段带资料的普通提问，复制到聊天。要继续传递工具请求，可复制工具说明。</p>
-          <button id="prepare-intro" class="button secondary" disabled>准备项目介绍</button>
-          <button id="copy-prompt" class="button secondary" disabled>复制工具说明</button>
-          <details id="prompt-details" hidden>
-            <summary>查看工具说明</summary>
-            <pre id="desk-prompt" dir="auto"></pre>
-          </details>
-        <section class="editor" id="editor" aria-labelledby="editor-title">
-          <h2 id="editor-title"><label for="desk-request">Gemini 请求</label></h2>
-          <p id="input-help" class="description">粘贴 Gemini 的整段回复，或单独粘贴请求 JSON。</p>
-          <textarea id="desk-request" aria-describedby="input-help" rows="9" disabled spellcheck="false" autocomplete="off" autocapitalize="off" placeholder='{&#10;  "tool": "list",&#10;  "args": { "path": "." }&#10;}'></textarea>
-          <div class="action-row">
-            <small id="shortcut" class="shortcut" aria-hidden="true"></small>
-            <button id="desk-preview" class="button primary" disabled>预览请求 <span aria-hidden="true">→</span></button>
-          </div>
-        </section>
-
-        </details>
-
-        <section class="panel review" id="review" aria-labelledby="review-heading" hidden>
-          <div class="section-line"><h2 id="review-heading" tabindex="-1">确认操作</h2><span id="tool-label" class="tool-tag"></span></div>
-          <p id="review-title" class="review-title"></p>
-          <pre id="review-detail" class="output" dir="auto"></pre>
-          <div class="action-row">
-            <button id="cancel" class="button secondary">取消</button>
-            <button id="execute" class="button primary">确认执行</button>
-          </div>
-        </section>
-
-        <section class="panel result" id="result-panel" aria-labelledby="result-heading" hidden>
-          <div class="section-line"><h2 id="result-heading" tabindex="-1">执行结果</h2><button id="copy-result" class="button secondary">复制结果</button></div>
-          <div id="plain-intro" hidden>
-            <button id="copy-intro" class="button primary">复制普通提问</button>
-            <details><summary>查看将复制的项目资料和问题</summary><pre id="intro-text" dir="auto"></pre></details>
-          </div>
-          <p class="description">手动传递时，可复制结果发回原聊天。</p>
-          <pre id="desk-result" class="output" dir="auto"></pre>
-        </section>
+        </form>
+        <div class="composer-foot"><span id="composer-source">Gemini 普通聊天</span><span>Enter 发送<span class="shortcut"> · Shift + Enter 换行</span></span></div>
       </div>
     </div>
-    <footer><span id="version" lang="en"></span></footer>
-    <div id="feedback" role="status" class="feedback" hidden></div>
-    <dialog id="copy-dialog" aria-labelledby="dialog-title">
-      <h2 id="dialog-title">手动复制</h2>
-      <label for="copy-text">浏览器未能写入剪贴板，请复制下方已选中的文本。</label>
-      <textarea id="copy-text" rows="8" readonly spellcheck="false"></textarea>
-      <form method="dialog"><button class="button secondary">完成</button></form>
-    </dialog>
   </main>
+  <span id="bridge-last" class="sr-only"></span>
+  <div id="feedback" role="status" class="toast" hidden></div>
+  <dialog id="copy-dialog" aria-labelledby="dialog-title"><h2 id="dialog-title">手动复制</h2><label for="copy-text">请复制下方已选中的文本。</label><textarea id="copy-text" rows="7" readonly></textarea><form method="dialog"><button class="primary">完成</button></form></dialog>
 </body>
 </html>

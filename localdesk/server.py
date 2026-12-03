@@ -38,6 +38,7 @@ class DeskServer(ThreadingHTTPServer):
         self.assets = {}
         for route, name, mime in (("/", "index.html", "text/html"),
                                   ("/app.js", "app.js", "text/javascript"),
+                                  ("/chat.js", "chat.js", "text/javascript"),
                                   ("/style.css", "style.css", "text/css")):
             self.assets[route] = (static.joinpath(name).read_bytes(), mime + "; charset=utf-8")
         super().__init__(("127.0.0.1", port), DeskHandler)
@@ -46,21 +47,39 @@ class DeskServer(ThreadingHTTPServer):
 
     def dispatch(self, route, body):
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
+                  "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/execute": {"id"}, "/api/cancel": {"id"},
                   "/api/bridge/start": {"kind"}, "/api/bridge/status": {"bridge"},
                   "/api/bridge/request": {"bridge", "id", "text"},
+                  "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
+                  "/api/bridge/delivered": {"bridge", "id"},
                   "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}}
         if route not in shapes:
             raise RequestError(404, "未知接口。")
-        optional = {"question"} if route == "/api/bridge/start" else set()
+        optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"},
+                    "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
         if route == "/api/bridge/start":
             return self._start_bridge(body["kind"], body.get("question", ""))
         if route == "/api/bridge/stop":
-            return self._stop_bridge(body["bridge"])
+            reason = body.get("reason")
+            if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
+                raise RequestError(400, "连接中断原因应为 2000 字以内的文本。")
+            return self._stop_bridge(body["bridge"], reason)
         with self.work_lock:
             self._expire_tickets()
+            if route == "/api/chat/history":
+                if body and (set(body) != {"bridge", "after"} or type(body["after"]) is not int):
+                    raise RequestError(400, "历史版本需要 bridge 和整数 after。")
+                if not self.bridge:
+                    return {"bridge": None, "state": "error" if self.bridge_error else "disconnected",
+                            "can_send": False, "revision": 0, "messages": [], "draft": "",
+                            "truncated": False, "error": self.bridge_error}
+                if (body and body["bridge"] == self.bridge.id
+                        and body["after"] == self.bridge.chat.revision):
+                    return {"unchanged": True, "revision": body["after"]}
+                return self.bridge.chat.history(self.bridge)
             if route in ("/api/session", "/api/overview"):
                 live = self.bridge if self.bridge and not self.bridge.stopped else None
                 meta = {"id": live.id, "kind": live.kind} if live else None
@@ -71,6 +90,7 @@ class DeskServer(ThreadingHTTPServer):
                 if live:
                     meta["status"] = live.status(self.mode)
                     meta["status"].pop("reply", None)
+                    meta["status"].pop("outbound", None)
                 return overview
             if route == "/api/policy":
                 mode = body["mode"]
@@ -88,6 +108,14 @@ class DeskServer(ThreadingHTTPServer):
                     return bridge.status(self.mode)
                 if route == "/api/bridge/ack":
                     return bridge.ack(body["id"])
+                if route == "/api/chat/send":
+                    return bridge.chat.send(bridge, body["id"], body["text"])
+                if route == "/api/bridge/delivered":
+                    return bridge.chat.delivered(body["id"])
+                if route == "/api/bridge/answer":
+                    return bridge.chat.answer(bridge, body["id"], body["text"])
+                if route == "/api/bridge/activity":
+                    return bridge.chat.set_activity(body["state"], body.get("id"), body.get("text"), bridge)
                 response = self._accept(bridge, body["id"], body["text"])
         if isinstance(response, Operation):
             return self._perform(response, reply_to_transport=route == "/api/bridge/request")
@@ -116,6 +144,8 @@ class DeskServer(ThreadingHTTPServer):
                     self.bridge_error = "当前工作台不支持连接 macOS 桌面 App。"
                     raise RequestError(400, self.bridge_error)
                 bridge = self.bridge = Bridge(kind)
+                bridge.chat.start(question.strip())
+                opening = {"question_id": bridge.chat.question_id, "handshake": bridge.chat.handshake}
                 self.bridge_error = None
                 include_context = "context" in POLICIES[self.mode]
             try:
@@ -126,11 +156,16 @@ class DeskServer(ThreadingHTTPServer):
                 prompt = instructions(self.session_info["tasks"], context=context, question=question.strip())
                 if self.on_bridge_start:
                     self.on_bridge_start(kind, bridge.id, prompt)
+                    if kind == "mac":
+                        # The Mac adapter returns after verifying the sent user bubble.
+                        with self.work_lock:
+                            if not bridge.stopped:
+                                bridge.chat.delivered(opening["question_id"])
             except Exception as exc:
                 reason = str(exc) or "无法启动聊天连接。"
                 self.fail_bridge(bridge.id, reason)
                 raise RequestError(400, reason) from exc
-            return {"id": bridge.id, "kind": kind, "prompt": prompt}
+            return {"id": bridge.id, "kind": kind, "prompt": prompt, **opening}
 
     def _stop_bridge(self, key, reason=None):
         with self.lifecycle_lock:
@@ -138,6 +173,9 @@ class DeskServer(ThreadingHTTPServer):
                 bridge = self._match(key, allow_stopped=True)
                 if bridge.stopped:
                     return {"ok": True, **bridge.status(self.mode)}
+                if reason:
+                    reason = str(reason)[:2000]
+                bridge.chat.stop(reason, bridge.turn)
                 bridge.stopped = True
                 bridge.turn = None
                 bridge.seen.clear()
@@ -153,6 +191,8 @@ class DeskServer(ThreadingHTTPServer):
                     reason = self.bridge_error or str(exc) or "无法关闭聊天传输。"
                     with self.work_lock:
                         self.bridge_error = reason[:2000]
+                        bridge.chat.error = self.bridge_error
+                        bridge.chat.revision += 1
                     raise RequestError(400, reason) from exc
             return response
 
@@ -179,6 +219,7 @@ class DeskServer(ThreadingHTTPServer):
         request = parse_bridge_request(text)
         tool = request["tool"]
         turn = bridge.turn = Turn(message_id, fingerprint, tool, tool)
+        turn.entry = bridge.chat.begin_tool(tool)
         bridge.seen.add(message_id)
         try:
             response = self._prepare(request, bridge)
@@ -189,6 +230,7 @@ class DeskServer(ThreadingHTTPServer):
         if isinstance(response, Operation):
             return response
         turn.preview = response
+        bridge.chat.tool(turn.entry, "pending", preview_id=response["id"])
         return turn.snapshot()
 
     def _prepare(self, request, bridge=None):
@@ -197,6 +239,7 @@ class DeskServer(ThreadingHTTPServer):
         op = Operation(state, tool, bridge)
         if bridge:
             bridge.turn.title = public["title"]
+            bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
         if tool in POLICIES[self.mode]:
             return op
         if len(self.pending) >= self.max_pending:
@@ -212,6 +255,8 @@ class DeskServer(ThreadingHTTPServer):
         if op.bridge:
             op.bridge.turn.preview = None
         if not cancel:
+            if op.bridge:
+                op.bridge.chat.tool(op.bridge.turn.entry, "running")
             return op
         if op.bridge:
             op.bridge.finish({"tool": op.tool, "cancelled": True, "message": "用户取消了本次操作。"},
@@ -227,7 +272,8 @@ class DeskServer(ThreadingHTTPServer):
                     self._match(op.bridge.id)
             try:
                 result = {"tool": op.tool, **self.engine.execute(op.state)}
-                outcome = "executed"
+                failed_run = op.tool == "run" and (result.get("timed_out") or result.get("exit_code", 0) != 0)
+                outcome = "error" if failed_run else "executed"
             except Exception as exc:
                 if not op.bridge:
                     if isinstance(exc, (ValueError, OSError)):

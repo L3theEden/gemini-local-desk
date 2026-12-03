@@ -40,7 +40,7 @@ window.answer = (text, complete = true, prose = "") => {
   const note = document.createElement("div"); note.className = "markdown-main-panel"; note.innerText = "thoughts";
   thoughts.append(note); turn.append(thoughts);
   const body = document.createElement("message-content"); body.className = "markdown-main-panel";
-  const block = document.createElement("pre");
+  const block = document.createElement(text.startsWith("{") ? "pre" : "p");
   block.textContent = text;
   if (prose) body.append(document.createTextNode(prose));
   body.append(block); turn.append(body);
@@ -63,7 +63,18 @@ send.addEventListener("click", () => {
   // Gemini remounts prior bubbles when a new turn arrives.
   for (const old of [...historyEl.children].slice(0, -1)) old.replaceWith(old.cloneNode(true));
   editor.replaceChildren(); send.disabled = true;
-  if (text.includes("本次网页连接标识") && location.pathname === "/app") history.pushState({}, "", "/app/test-chat");
+  if (text.includes("本次网页连接标识")) {
+    if (location.pathname === "/app") history.pushState({}, "", "/app/test-chat");
+    window.answer(text.includes("${openingQuestion}") ? "${readmeFact} 日晷校准项目。" : "已连接工作台。");
+  }
+  if (text === "继续解释校准表") window.answer("表格用于校准日晷的读数。");
+  if (text === "将校准结果存起来") window.answer(JSON.stringify({tool:"write",args:{path:"checked.txt",content:"checked"}}));
+  if (text === "模拟生成中") window.answer("正在计算温差", false);
+  if (text === "模拟服务错误") {
+    const model = document.createElement("model-response");
+    const error = document.createElement("response-error"); error.textContent = "服务暂不可用，请稍后重试";
+    model.append(error); historyEl.append(model);
+  }
   try {
     const packet = JSON.parse(text);
     if (packet.result?.tool === "read") {
@@ -237,15 +248,19 @@ async function smoke() {
     await chat.getByRole("button", {name:"以后再说"}).click();
     await desk.getByRole("button", {name: openingQuestion}).click();
     assert.equal(await desk.locator("#opening-question").inputValue(), openingQuestion);
-    await desk.locator('input[name="policy"][value="read"]').check();
+    await desk.locator('input[name="policy"][value="read"]').click();
     await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
-    const accepted = await action(chat, "start", "问题已随连接发送");
-    await accepted();
+    await (await action(chat, "pair-chat", "已配对此聊天"))();
+    await desk.locator("#source-web").click();
+    await desk.locator("#send-message").click();
     await chat.waitForFunction(() => window.sent.length === 1 && location.pathname === "/app/test-chat");
     assert.deepEqual(starts, [{kind:"web", question:openingQuestion}], "The paired workspace contributes the opening question");
     const firstMessage = await chat.evaluate(() => window.sent[0]);
     assert(firstMessage.includes(openingQuestion), "The ordinary question travels with the first message");
     assert(firstMessage.includes(readmeFact), "Read authorization supplies actual README context in the first message");
+    const answers = desk.locator('#messages > [data-role="assistant"]');
+    await answers.filter({hasText:readmeFact}).waitFor();
+    assert(!await answers.filter({hasText:"thoughts"}).count(), "Hidden thought text is excluded");
     await delay(1300);
     assert.equal(await chat.evaluate(() => window.sent.length), 1, "Ignore all assistant turns before connect");
     await editor.fill(reply);                       // A user-authored JSON must never execute.
@@ -291,7 +306,7 @@ async function smoke() {
     await delay(1900);
     assert.equal(await chat.evaluate(() => window.sent.length), 6, "Stop prevents new dispatch");
 
-    await desk.locator('input[name="policy"][value="ask"]').check();
+    await desk.locator('input[name="policy"][value="ask"]').click();
     await desk.locator("#question-help").filter({hasText:"每次批准"}).waitFor();
     const reconnected = await action(chat, "start", "自动往返已开启", "");
     await reconnected();
@@ -306,8 +321,8 @@ async function smoke() {
     await confirm.waitFor({state: "hidden"});
     assert.equal(fs.existsSync(path.join(workspace, "wrong-chat.txt")), false);
     assert.equal(await chat.evaluate(() => window.sent.length), 8, "No result sent across a chat switch");
-    await desk.locator("#bridge-state").filter({hasText:"尚未连接"}).waitFor();
-    await desk.locator('input[name="policy"][value="read"]').check();
+    await desk.locator("#bridge-setup").waitFor();
+    await desk.locator('input[name="policy"][value="read"]').click();
     await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
     const searchChat = await action(chat, "start", "自动往返已开启", "");
     await searchChat();
@@ -331,8 +346,8 @@ async function smoke() {
     await chat.getByRole("button", {name:"以后再说"}).click();
     await chat.waitForFunction(() => window.sent.some(text => {try {return JSON.parse(text).result?.tool === "edit";} catch {return false;}}));
     assert.equal(fs.readFileSync(path.join(workspace, "sample.txt"), "utf8"), "updated sample\n");
-    await desk.locator("#bridge-last").filter({hasText:"sample.txt"}).waitFor();
-    await desk.locator('input[name="policy"][value="ask"]').check();
+    await desk.locator('#messages > [data-role="tool"]').filter({hasText:"sample.txt"}).first().waitFor();
+    await desk.locator('input[name="policy"][value="ask"]').click();
     await editor.fill("最后读一遍"); await chat.locator(".send-button").click();
     await chat.evaluate(text => window.answer(text), reply);
     await confirm.waitFor();
@@ -367,10 +382,54 @@ async function smoke() {
         document.querySelector("dialog[open] button").click();
       }});
     });
-    await desk.locator("#bridge-state").filter({hasText:"尚未连接"}).waitFor();
+    await desk.locator("#bridge-setup").waitFor();
     const reason = await serviceWorker.evaluate(async () => (await chrome.storage.session.get("lastStop")).lastStop);
     assert(reason.includes("超时"), "A late wake cannot resume an expired modal wait");
-    console.log("Extension flow passed, including first question, search and edit, approvals, drafts, worker restart, modal resume/stop/expiry, and navigation guards.");
+    // Pairing survives a Desk reload. Connect from Desk and keep all subsequent
+    // interaction in its transcript, including draft holds and approval cards.
+    await desk.reload();
+    await desk.locator("#source-web").click();
+    await desk.locator("#web-connect").click();
+    await desk.locator("#bridge-state").filter({hasText:"已连接"}).waitFor();
+    const sendQuestion = async text => {
+      await desk.locator("#opening-question").fill(text);
+      await desk.locator("#send-message").click();
+    };
+    const firstCount = await chat.evaluate(() => window.sent.length);
+    await editor.fill("稍后修改的网页草稿");
+    await sendQuestion("继续解释校准表");
+    await desk.locator("#activity").filter({hasText:"草稿"}).waitFor();
+    assert.equal(await editor.innerText(), "稍后修改的网页草稿");
+    assert.equal(await chat.evaluate(() => window.sent.length), firstCount);
+    await editor.fill("");
+    await answers.filter({hasText:"表格用于校准日晷的读数。"}).waitFor();
+    await sendQuestion("继续解释校准表");
+    await desk.waitForFunction(() => [...document.querySelectorAll('#messages > [data-role="assistant"]')]
+      .filter(el => el.textContent.includes("表格用于校准日晷的读数。")).length === 2);
+    assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "继续解释校准表").length), 2,
+      "Two separately submitted identical messages have different delivery IDs");
+    await sendQuestion("模拟生成中");
+    await desk.locator("#activity").filter({hasText:"正在计算温差"}).waitFor();
+    await chat.evaluate(() => {
+      const model = document.querySelector("model-response:last-child");
+      model.querySelector("message-content p").textContent = "本轮温差为四度。";
+      model.append(document.createElement("message-actions"));
+    });
+    await answers.filter({hasText:"本轮温差为四度。"}).waitFor();
+    await sendQuestion("将校准结果存起来");
+    await confirm.waitFor();
+    assert(!fs.existsSync(path.join(workspace, "checked.txt")));
+    await confirm.click();
+    await answers.filter({hasText:"任务已完成"}).waitFor();
+    assert.equal(fs.readFileSync(path.join(workspace,"checked.txt"),"utf8"), "checked");
+    const natural = (await answers.allTextContents()).join("");
+    assert(!natural.includes("old task") && !natural.includes('"tool":') && !natural.includes("thoughts"),
+      "Only new natural answers enter the local conversation");
+    await sendQuestion("模拟服务错误");
+    await desk.locator('#messages > [data-role="system"]').filter({hasText:"服务暂不可用"}).waitFor();
+    assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "模拟服务错误").length), 1,
+      "Vendor errors are reported without retransmitting the question");
+    console.log("Extension flow passed: local conversation, status, approvals, drafts, worker restart, modal resume/expiry, site errors and navigation guards.");
   } finally {
     child.kill();
     if (context) await context.close();

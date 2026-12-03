@@ -8,8 +8,29 @@ export function deskPage(expectedOrigin, action, requestText) {
   }
 
   const prompt = document.getElementById("desk-prompt")?.textContent;
-  if (!prompt?.trim()) return { error: "工作台尚未就绪，请从终端打开本次启动的工作台。" };
-  if (action === "pair") return { ok: true };
+  if (action !== "restore" && !prompt?.trim()) return { error: "工作台尚未就绪，请从终端打开本次启动的工作台。" };
+  if (action === "pair" || action === "restore") {
+    if (!globalThis.localDeskPairedControls) {
+      globalThis.localDeskPairedControls = true;
+      document.addEventListener("localdesk-web-control", async event => {
+        let nonce;
+        let response;
+        try {
+          const request = JSON.parse(event.detail);
+          nonce = request.nonce;
+          if (typeof nonce !== "string" || !nonce || nonce.length > 128 ||
+              !["availability", "start"].includes(request.action)) return;
+          response = await chrome.runtime.sendMessage({
+            command:"desk-control", action:request.action, question:request.question || ""
+          });
+        } catch (error) { response = {error: error.message}; }
+        document.dispatchEvent(new CustomEvent("localdesk-web-control-result",
+          {detail: JSON.stringify({nonce, ...response})}));
+      });
+    }
+    document.dispatchEvent(new Event("localdesk-web-control-ready"));
+    return { ok: true };
+  }
   if (action === "setup") {
     const field = document.getElementById("opening-question");
     if (!(field instanceof HTMLTextAreaElement)) return {error: "请将工作台升级到与扩展匹配的版本后重新配对。"};
@@ -40,6 +61,7 @@ export function geminiPage(expectedPath, action, text) {
       !/^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/.test(location.pathname)) {
     return { error: "请在 Gemini 聊天页面重新打开扩展。" };
   }
+  if (action === "pair") return {ok:true};
   if (action === "selection") {
     const selection = window.getSelection()?.toString().trim();
     if (!selection) return { error: "请先选中 Gemini 回复中的 JSON 请求。" };

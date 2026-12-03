@@ -6,11 +6,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Optional
 
-
-class RequestError(ValueError):
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
+from .chat import Chat, RequestError
 
 
 READ_TOOLS = frozenset({"context", "list", "find", "grep", "read"})
@@ -31,6 +27,7 @@ class Turn:
     title: str
     preview: Optional[dict] = None
     reply: Optional[str] = None
+    entry: Optional[dict] = None
 
     def snapshot(self):
         if self.reply is not None:
@@ -48,6 +45,7 @@ class Bridge:
     turn: Optional[Turn] = None
     seen: set = field(default_factory=set)
     last: Optional[dict] = None
+    chat: Chat = field(default_factory=Chat)
     max_turns = 1024
 
     def start_turn(self, message_id, text):
@@ -62,8 +60,12 @@ class Bridge:
             return self.turn.snapshot(), fingerprint
         if message_id in self.seen:
             raise RequestError(409, "这个请求已完成回传。")
+        if message_id in self.chat.answers or message_id in self.chat.sent:
+            raise RequestError(409, "这个消息 ID 已用于聊天。")
         if self.turn:
             raise RequestError(409, "上一个工具请求尚未完成回传。")
+        if self.chat.outbound:
+            raise RequestError(409, "本机问题尚未发出。")
         if len(self.seen) >= self.max_turns:
             # Never evict identifiers from a live bridge: replays must stay inert.
             raise RequestError(429, "本次桥接已达到消息上限，请停止后重新连接。")
@@ -74,6 +76,7 @@ class Bridge:
         turn.preview = None
         turn.reply = json.dumps({"result": result}, ensure_ascii=False)
         self.last = {"tool": turn.tool[:64], "title": turn.title[:240], "outcome": outcome}
+        self.chat.finish_tool(turn.entry, outcome, turn.title, result, turn.reply)
 
     def status(self, mode):
         status = {"bridge": self.id, "kind": self.kind, "mode": mode,
@@ -82,6 +85,10 @@ class Bridge:
             status.update(self.turn.snapshot())
         if self.last:
             status["last"] = dict(self.last)
+        status.update(question_id=self.chat.question_id, handshake=self.chat.handshake,
+                      can_send=self.chat.phase(self) == "ready", chat_state=self.chat.phase(self))
+        if self.chat.outbound:
+            status["outbound"] = dict(self.chat.outbound)
         return status
 
     def ack(self, message_id):
@@ -90,6 +97,7 @@ class Bridge:
         if self.turn and self.turn.id == message_id:
             if self.turn.reply is None:
                 raise RequestError(409, "工具请求还没有可回传的结果。")
+            self.chat.ack_tool(self.turn.entry)
             self.turn = None
         return {"ok": True}
 

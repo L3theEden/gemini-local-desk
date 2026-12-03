@@ -43,6 +43,7 @@
     };
     s.modalWaiting = true;
     try {
+      await activity(s, "waiting_user", "请在 Gemini 网页处理弹窗，关闭后将继续。");
       while (modalVisible()) {
         if (session !== s) throw Error("连接已停止。");
         checkRoute(s);
@@ -57,6 +58,7 @@
       // A suspended background tab can wake after its deadline with the dialog
       // already closed. A late wake must not release stale content.
       expired();
+      s.progressAt = Date.now();
       if (s.echo) {
         s.echo.until += Date.now() - entered;
         s.echo.dialogClosedAt = Date.now();
@@ -163,19 +165,65 @@
     if (lines.length) return lines.map(line => line.innerText).join("\n");
     return body.innerText;
   }
-  const echoMatches = (el, echo) => userText(el).replace(/\s+/g, " ").trim() === echo.text.replace(/\s+/g, " ").trim();
+  function echoMatches(el, echo) {
+    const expected = normal(echo.text);
+    if (normal(userText(el)) === expected) return true;
+    // innerText may collapse repeated spaces. Use the rendered query-line
+    // elements' actual characters without normalizing user-authored content.
+    const lines = [...el.querySelectorAll(".query-text-line")];
+    return !!lines.length && normal(lines.map(line => line.textContent).join("\n")) === expected;
+  }
 
-  // Require the final answer controls as well as a settled, parseable payload.
-  // A code example embedded in explanatory prose is not a tool request.
-  function requestText(model) {
-    if (model.querySelector('[aria-busy="true"]') ||
-        !model.querySelector('message-actions, response-footer, .response-footer, [data-test-id="response-footer"], button[aria-label="Good response" i], button[aria-label="回答得好"]')) return null;
-    const thoughts = 'model-thoughts, model-thoughts-v2, thoughts-module, [data-test-id="thoughts-container"], [aria-hidden="true"]';
-    const finalNodes = selector => findVisible(selector, model).filter(node => !node.closest(thoughts));
+  const excluded = 'model-thoughts, model-thoughts-v2, thoughts-module, [data-test-id="thoughts-container"], [aria-hidden="true"], .cdk-visually-hidden, button';
+  function finalBodies(model) {
+    const finalNodes = selector => findVisible(selector, model).filter(node => !node.closest(excluded));
     const panels = finalNodes(".markdown-main-panel");
-    if (panels.length > 1) return null;
-    const body = panels[0] || finalNodes("message-content, .model-response-text, [data-message-content]")[0];
-    if (!body) return null;
+    if (panels.length) return panels;
+    return finalNodes("message-content, .model-response-text, [data-message-content]").slice(0, 1);
+  }
+  function complete(model) {
+    return !model.querySelector('[aria-busy="true"]') && !!model.querySelector('message-actions, response-footer, .response-footer, [data-test-id="response-footer"], button[aria-label="Good response" i], button[aria-label="回答得好"]');
+  }
+  // Read only visible answer bodies from the bound turn. Build text without
+  // thought widgets, accessibility announcers or the code-copy toolbar.
+  function answerText(bodies) {
+    const parts = [];
+    function append(node) {
+      if (node.nodeType === Node.TEXT_NODE) { parts.push(node.nodeValue); return; }
+      if (node.nodeType !== Node.ELEMENT_NODE || node.matches(excluded)) return;
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden") return;
+      if (node.matches("code-block") && node.querySelector("pre")) { append(node.querySelector("pre")); return; }
+      if (node.tagName === "BR") { parts.push("\n"); return; }
+      if (node.tagName === "PRE") {
+        parts.push("\n```\n", node.innerText, "\n```\n");
+        return;
+      }
+      if (node.tagName === "LI") {
+        const start = parts.length;
+        for (const child of node.childNodes) append(child);
+        const item = parts.splice(start).join("").trim();
+        const marker = node.parentElement.tagName === "OL" ?
+          (node.parentElement.start + [...node.parentElement.children].indexOf(node)) + "." : "-";
+        parts.push("\n", marker, " ", item, "\n");
+        return;
+      }
+      const block = node.matches("p,div,tr,blockquote,h1,h2,h3,h4,h5,h6");
+      if (block) parts.push("\n");
+      for (const child of node.childNodes) append(child);
+      if (block) parts.push("\n");
+    }
+    for (const body of bodies) append(body);
+    return parts.join("").trim();
+  }
+  function protocolLike(text) {
+    return /^(?:`{3}(?:json)?\s*)?[{[]/.test(text.trim()) && /"(?:tool|args|result)"\s*:/.test(text);
+  }
+  function requestText(model) {
+    if (!complete(model)) return null;
+    const bodies = finalBodies(model);
+    if (bodies.length !== 1) return null;
+    const body = bodies[0];
     const blocks = [...body.querySelectorAll("pre")];
     let text;
     if (blocks.length === 1) {
@@ -221,7 +269,8 @@
       if (!handshake) return false;
       s.path = location.pathname;
       s.bootstrap = false;
-      if (s.echo?.first) { s.anchor = handshake; s.echo = null; }
+      void rpc(s, "bound", {path:s.path}).catch(() => {});
+      s.anchor = handshake;
       return true;
     }
     throw Error("聊天已切换，已停止自动往返。");
@@ -237,13 +286,14 @@
   }
   function receiptTurn(s) {
     if (s.echo.first) return handshakeTurn(s);
-    if (!s.pending) return null;
+    const prior = s.outgoing || s.pending;
+    if (!prior) return null;
     if (!s.anchor?.isConnected) s.anchor = handshakeTurn(s);
     if (!s.anchor) return null;
     const users = [...document.querySelectorAll(userSelector)];
     // The user may already be typing/sending their next question. Confirm the
     // exact next user turn after the request, even if it is no longer the latest.
-    const expected = users[users.indexOf(s.anchor) + s.pending.position + 1];
+    const expected = users[users.indexOf(s.anchor) + prior.position + 1];
     return expected && echoMatches(expected, s.echo) ? expected : null;
   }
   function pendingTurn(s, turn) {
@@ -254,22 +304,51 @@
       !!(currentUser.compareDocumentPosition(currentModel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       requestText(currentModel) === turn.text;
   }
+  async function activity(s, state, text = "", id = s.answering?.id || s.outgoing?.id) {
+    text = [...text].slice(0, 6000).join("");
+    if (s.lastActivity?.state === state && s.lastActivity.id === id &&
+        (s.lastActivity.text === text || (state === "generating" && Date.now() - s.lastActivity.at < 1000))) return;
+    await rpc(s, "activity", {state, id, text});
+    s.lastActivity = {state, id, text, at:Date.now()};
+  }
+  async function acceptAnswer(s, id, text, position) {
+    if (new TextEncoder().encode(text).length > 256 * 1024) throw Error("Gemini 的回复太长，请在原聊天查看完整内容。");
+    await rpc(s, "answer", {id, text});
+    s.processed = position;
+    s.answering = null;
+    s.candidate = null;
+    s.lastActivity = null;
+    s.progressAt = Date.now();
+  }
+  function olderModel(s, position) {
+    if (!s.anchor?.isConnected) s.anchor = handshakeTurn(s);
+    const users = [...document.querySelectorAll(userSelector)];
+    const user = users[users.indexOf(s.anchor) + position];
+    const next = users[users.indexOf(user) + 1];
+    if (!s.anchor || !user || !next) return null;
+    return [...document.querySelectorAll(modelSelector)].find(model =>
+      !s.oldModels.has(model) && (user.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      (model.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING));
+  }
   async function tick(s) {
+    if (!navigator.onLine) throw Error("Gemini 网页已离线，请检查网络后重新连接。");
     if (!checkRoute(s)) return;
     await waitForModal(s);
     if (session !== s || !checkRoute(s)) return;
     if (Date.now() >= s.nextPoll || s.pending) {
-      s.nextPoll = Date.now() + 3500;
-      const state = await rpc(s, "status");
+      s.nextPoll = Date.now() + 950;
+      s.status = await rpc(s, "status");
       if (session !== s || !checkRoute(s)) return;
-      if (state.state === "stopped") throw Error("本机已停止连接。");
+      if (s.status.state === "stopped") throw Error("本机已停止连接。");
       if (modalVisible()) return;
       if (s.pending && !s.echo) {
         const turn = s.pending;
         if (!pendingTurn(s, turn)) throw Error("等待结果时聊天轮次已改变。");
-        if (state.state === "pending") return;
-        if (state.state !== "done" || state.id !== turn.id || typeof state.reply !== "string") throw Error("工作台返回了不同轮次。");
-        await send(s, state.reply, () => pendingTurn(s, turn));
+        if (s.status.state === "pending") return;
+        if (s.status.state !== "done" || s.status.id !== turn.id || typeof s.status.reply !== "string") throw Error("工作台返回了不同轮次。");
+        if (!await send(s, s.status.reply, () => pendingTurn(s, turn))) {
+          await activity(s, "waiting_user", "Gemini 输入框已有草稿、附件或未完成的回复。");
+        }
         return;
       }
     }
@@ -291,28 +370,85 @@
       }
       s.echo = null;
       if (!s.anchor) s.anchor = echoed;
-      if (s.pending) {
-        await rpc(s, "ack", {id: s.pending.id});
+      if (s.outgoing) {
+        await rpc(s, "delivered", {id:s.outgoing.id});
+        s.answering = {id:s.outgoing.id, position:s.outgoing.position + 1};
+        s.delivered.add(s.outgoing.id);
+        s.outgoing = null;
+      } else if (echo.first && s.answering) {
+        await rpc(s, "delivered", {id:s.answering.id});
+      } else if (s.pending) {
+        await rpc(s, "ack", {id:s.pending.id});
+        if (s.answering) s.answering.position = s.pending.position + 1;
         s.pending = null;
       }
+      s.progressAt = Date.now();
     }
     const position = turnPosition(s, user);
-    if (position < 0 || position <= s.processed) return;
-    const model = last(modelSelector);
-    if (!model || s.oldModels.has(model) || busy() ||
-        !(user.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
-    const text = requestText(model);
-    if (!text) { s.candidate = null; return; }
-    const now = performance.now();
-    if (s.candidate?.model !== model || s.candidate.text !== text) {
-      s.candidate = {model, text, since: now};
+    if (position < 0) {
+      if (Date.now() - s.progressAt > 150000) throw Error("找不到与本机连接的聊天轮次，请核对原聊天后重新连接。");
       return;
     }
-    if (now - s.candidate.since < 750) return;
-    const id = crypto.randomUUID();
-    s.processed = position;
-    s.pending = {id, position, userText: userText(user), text};
-    await rpc(s, "request", {id, text});
+    if (s.answering && position > s.answering.position) {
+      const prior = olderModel(s, s.answering.position);
+      const priorText = prior && complete(prior) && !requestText(prior) && answerText(finalBodies(prior));
+      if (!priorText || protocolLike(priorText)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
+      await acceptAnswer(s, s.answering.id, priorText, s.answering.position);
+    }
+    const model = last(modelSelector);
+    const current = model && !s.oldModels.has(model) && (user.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (position > s.processed) {
+      const problem = (current && findVisible('response-error, [data-test-id="response-error"], .response-error', model)[0]) ||
+        findVisible('[role="alert"], [data-test-id="error-banner"]').find(el => !s.oldErrors.has(el) &&
+          /something went wrong|couldn.t (generate|respond)|network error|出了点问题|服务暂不可用|网络错误|无法生成/i.test(el.innerText));
+      if (problem) throw Error("Gemini 网页返回错误。" + problem.innerText.trim().slice(0, 240));
+      const bodies = current ? finalBodies(model) : [];
+      const generating = busy() || !current || !complete(model);
+      if (generating) {
+        // Only publish a transient preview of unambiguously plain prose.
+        const partial = bodies.length && !bodies.some(body => body.querySelector("pre,code-block,code")) ? answerText(bodies) : "";
+        const plain = /^[^{}`[\]]/.test(partial) && !/"(?:tool|args|result)"\s*:/.test(partial) ? partial : "";
+        if (s.lastPartial !== plain) { s.progressAt = Date.now(); s.lastPartial = plain; }
+        if (s.answering && Date.now() - s.progressAt > 150000) throw Error("长时间未收到 Gemini 答复，请检查原聊天的网络、错误提示或登录状态。");
+        await activity(s, "generating", plain);
+        return;
+      }
+      const toolText = requestText(model);
+      const text = toolText || answerText(bodies);
+      if (!text || (!toolText && protocolLike(text))) {
+        if (s.answering && Date.now() - s.progressAt > 150000) throw Error("无法识别 Gemini 当前回复，请在原聊天查看。");
+        await activity(s, "waiting_user", "工作台未识别这条回复，请在 Gemini 网页查看。");
+        return;
+      }
+      const now = performance.now();
+      if (s.candidate?.position !== position || s.candidate.text !== text) {
+        s.candidate = {position, text, since:now}; s.progressAt = Date.now();
+        return;
+      }
+      if (now - s.candidate.since < 750) return;
+      if (toolText) {
+        const id = crypto.randomUUID();
+        s.processed = position;
+        s.pending = {id, position, userText:userText(user), text};
+        await rpc(s, "request", {id,text});
+      } else {
+        await acceptAnswer(s, s.answering?.id || (s.id + ":reply:" + position), text, position);
+      }
+      return;
+    }
+    const outbound = s.status?.outbound;
+    if (!outbound || s.delivered.has(outbound.id) || s.pending || s.answering || s.echo) return;
+    const original = userText(user);
+    const sameTurn = () => {
+      const latest = last(userSelector);
+      return !!latest && turnPosition(s, latest) === position && userText(latest) === original && !busy();
+    };
+    if (await send(s, outbound.text, sameTurn)) {
+      s.outgoing = {id:outbound.id, position};
+      s.progressAt = Date.now();
+    } else {
+      await activity(s, "waiting_user", "请先处理 Gemini 输入框里的草稿或附件。", outbound.id);
+    }
   }
 
   async function loop(s) {
@@ -335,9 +471,11 @@
     if (busy()) throw Error("请等当前回复完成再连接。");
     if (msg.command === "check") return {ok: true};
     if (msg.command !== "start" || session) throw Error("已连接或未知命令。");
-    const s = {id: msg.bridge, path: msg.path, bootstrap: true, nextPoll: 0,
+    const s = {id: msg.bridge, path: msg.path, bootstrap: true, nextPoll: 0, delivered:new Set(),
+      answering:msg.questionId ? {id:msg.questionId, position:0} : null, progressAt:Date.now(),
       marker: "本次网页连接标识 " + crypto.randomUUID(), bootstrapUntil: Date.now() + 30000,
       oldUsers: new WeakSet(document.querySelectorAll(userSelector)),
+      oldErrors: new WeakSet(findVisible('[role="alert"], [data-test-id="error-banner"]')),
       oldModels: new WeakSet(document.querySelectorAll(modelSelector)), processed: -1};
     session = s;
     try {

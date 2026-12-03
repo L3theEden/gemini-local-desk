@@ -5,6 +5,7 @@ import sys
 import time
 
 from .mac_ax import MacAX
+from .protocol import parse_bridge_request
 
 
 def _descendants(node, containers):
@@ -86,16 +87,22 @@ def _turns(pane):
     return turns
 
 
-def _signature(turns):
+def _signature(turns, end=None):
     """Identify even two identical replies to two consecutive identical questions."""
-    return (len(turns), hashlib.sha256(repr(turns[-2:]).encode("utf-8")).digest())
+    count = len(turns) if end is None else end
+    pair = turns[max(0, count - 2):count]
+    return (count, hashlib.sha256(repr(pair).encode("utf-8")).digest())
 
 
 class MacChat:
+    settle_seconds = 0.8
+
     def __init__(self):
         self.ax = self.window = None
         self.marker = None
         self.last = self.candidate = None
+        self.posted_user = None
+        self.awaiting_reply = False
         self.since = 0.0
 
     def _view(self):
@@ -148,6 +155,7 @@ class MacChat:
             if posted:
                 if posted[0] != ("user", text):
                     raise ValueError("Gemini 中显示的已发送消息与预期不同，自动连接已停止。")
+                self.posted_user = _signature(turns, len(baseline) + 1)
                 return
             if time.monotonic() >= deadline:
                 raise ValueError("未能确认 Gemini 收到消息。请核对聊天记录，再从新聊天重新连接。")
@@ -175,27 +183,62 @@ class MacChat:
     def poll(self):
         _, _, turns = self._view()
         self._bound(turns)
-        if turns[-1][0] != "assistant" or not turns[-1][1]:
+        consumed = self.last[0] if self.last else 0
+        if self.last and (len(turns) < consumed or self.last != _signature(turns, consumed)):
+            raise ValueError("原聊天中已接收的轮次发生变化，请核对后重新连接。")
+        self.awaiting_reply = len(turns) > consumed
+        if not self.awaiting_reply:
             self.candidate = None
             return None
-        signature = _signature(turns)
-        if self.last == signature:
+        # The next assistant row belongs to the *next* user, not necessarily
+        # the latest user in the window. A local question/result has a verified
+        # posted-row anchor; native questions are consumed in transcript order.
+        if turns[consumed][0] != "user" or (self.posted_user is not None
+                and self.posted_user != _signature(turns, consumed + 1)):
+            raise ValueError("无法核对当前问题对应的原聊天轮次，请重新连接。")
+        index = consumed + 1
+        if len(turns) <= index or turns[index][0] != "assistant" or not turns[index][1]:
+            if any(role == "assistant" for role, _ in turns[index + 1:]):
+                raise ValueError("原聊天已进入其他问题，无法确认上一问的回答。请核对后重新连接。")
+            self.candidate = None
             return None
+        text = turns[index][1]
+        signature = _signature(turns, index + 1)
         # Gemini has exposed Copy response; wait for its final AX tree to settle as well.
         if self.candidate != signature:
             self.candidate, self.since = signature, time.monotonic()
-        elif time.monotonic() - self.since >= 0.8:
+        elif time.monotonic() - self.since >= self.settle_seconds:
+            self.awaiting_reply = len(turns) > index + 1
+            if self.awaiting_reply:
+                try:
+                    parse_bridge_request(text)
+                except ValueError:
+                    pass  # Completed prose can still be attributed to its original question.
+                else:
+                    raise ValueError("原聊天已进入下一轮，先前的工具请求已失效。请核对后重新连接。")
             self.last = signature
-            return turns[-1][1]
+            self.posted_user = None
+            return text
         return None
 
-    def send(self, text):
+    def check_tool_turn(self):
         _, _, turns = self._view()
+        self._bound(turns)
+        if self.last != _signature(turns):
+            raise ValueError("原聊天轮次已改变，工具请求已失效。请核对后重新连接。")
+
+    def send(self, text, *, wait_for_draft=False):
+        editor, _, turns = self._view()
         self._bound(turns)
         if not self.last or self.last != _signature(turns):
             raise ValueError("Gemini 已进入其他轮次。请核对聊天和工作区，再从新聊天重新连接。")
-        self._post(text, turns, initial=False)
+        if wait_for_draft and editor.get("AXValue") != "":
+            return False
+        self._post(text.replace("\r\n", "\n").replace("\r", "\n"), turns, initial=False)
         self.candidate = None
+        return True
 
     def stop(self):
         self.ax = self.window = self.marker = self.last = self.candidate = None
+        self.posted_user = None
+        self.awaiting_reply = False
