@@ -42,7 +42,7 @@ class ExactEditTests(unittest.TestCase):
         original = b"aaa\r\nspot\r\nspot\r\n"
         self.file.write_bytes(original)
         for old, new in [("aa", "b"), ("spot", "here"), ("", "here"), ("aaa", "aaa"),
-                         ("aaa\n", "xxx"), ("missing", ""), (None, "xxx"), ("aaa", None),
+                         ("aaa \n", "xxx"), ("missing", ""), (None, "xxx"), ("aaa", None),
                          ("aaa", "\x00"), ("aaa", "\ud800")]:
             with self.subTest(old=repr(old), new=repr(new)), self.assertRaises(ValueError):
                 self.preview(old, new)
@@ -71,11 +71,16 @@ class ExactEditTests(unittest.TestCase):
         self.assertEqual(self.file.read_text(encoding="utf-8"), "alpha beta moved")
 
     def test_large_line_count_diff_stays_local_and_keeps_line_numbers(self):
-        self.file.write_text("".join(f"row {i}\n" for i in range(3000)), encoding="utf-8")
-        public, _ = self.preview("row 1651\n", "changed\n")
-        self.assertIn("@@ -1649,7 +1649,7 @@", public["detail"])
-        self.assertIn("-row 1651\n+changed\n", public["detail"])
-        self.assertLess(len(public["detail"]), 220)
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                before = "".join(f"row {i}{newline}" for i in range(3000))
+                self.file.write_bytes(before.encode())
+                public, plan = self.preview("row 1651\n", "changed\n")
+                self.assertIn("@@ -1649,7 +1649,7 @@", public["detail"])
+                self.assertIn(f"-row 1651{newline}+changed{newline}", public["detail"])
+                self.assertLess(len(public["detail"]), 220)
+                self.engine.execute(plan)
+                self.assertEqual(self.file.read_bytes(), before.replace("row 1651", "changed").encode())
 
     def test_reuses_workspace_and_regular_file_guards(self):
         (self.root / ".env").write_text("old", encoding="utf-8")

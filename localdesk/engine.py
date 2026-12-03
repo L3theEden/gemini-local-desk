@@ -133,6 +133,13 @@ def _edit_content(before, args):
     new = _bounded_text(args.get("new_text"), "new_text")
     if not old:
         raise ValueError("old_text 必须包含待替换的原文。")
+    # Chat editors commonly represent newlines as LF. In a uniformly CRLF
+    # file, interpret those as logical newlines and preserve the file's format.
+    if "\r\n" in before:
+        rest = before.replace("\r\n", "")
+        if "\n" not in rest and "\r" not in rest:
+            old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
     if old == new:
         raise ValueError("新旧片段相同，没有改动。")
     first = before.find(old)
