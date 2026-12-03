@@ -46,7 +46,9 @@ async function initialize() {
   desk = state.desk;
   document.getElementById("stop").hidden = !state.active;
   if (state.active) {
-    context.textContent = state.active.tabId === tab.id
+    const live = await chrome.tabs.sendMessage(state.active.tabId, {command:"ping", bridge:state.active.bridge}).catch(() => null);
+    if (live?.modalWaiting) context.textContent = "Gemini 有弹窗待处理。关闭弹窗后会继续当前轮次，最多等待两分钟。";
+    else context.textContent = state.active.tabId === tab.id
       ? "本聊天已连接。工具按工作台设置执行，结果会自动发回这里。"
       : "已有聊天正在自动往返。";
     document.getElementById("desk").hidden = true;

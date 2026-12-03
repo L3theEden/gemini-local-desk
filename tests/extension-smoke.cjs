@@ -10,6 +10,8 @@ const { chromium } = require("playwright");
 
 const repo = path.resolve(__dirname, "..");
 const chatUrl = "https://gemini.google.com/app";
+const openingQuestion = "介绍下这个项目是做什么的？";
+const readmeFact = "GLD-731";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
 // Synthetic page at the intercepted Gemini origin. Only explicit user-query and
 // completed model-response nodes are observed, just as in the real adapter.
@@ -24,6 +26,13 @@ const editor = document.querySelector(".ql-editor");
 const send = document.querySelector(".send-button");
 const historyEl = document.querySelector("#history");
 window.sent = [];
+window.coveredClicks = 0;
+window.showInvitation = () => {
+  const dialog = document.createElement("dialog");
+  dialog.innerHTML = '<p>登录即可解锁更多功能</p><button type="button">以后再说</button>';
+  dialog.querySelector("button").onclick = () => { dialog.close(); dialog.remove(); };
+  document.body.append(dialog); dialog.showModal();
+};
 window.answer = (text, complete = true, prose = "") => {
   const turn = document.createElement("model-response");
   const thoughts = document.createElement("model-thoughts");
@@ -42,6 +51,8 @@ editor.addEventListener("input", () => { send.disabled = !editor.textContent; })
 send.addEventListener("click", () => {
   if (send.disabled) return;
   const text = editor.innerText;
+  if (document.querySelector("dialog[open]")) { window.coveredClicks++; return; }
+  if (window.interceptSend) { window.interceptSend = false; window.showInvitation(); return; }
   window.sent.push(text);
   const turn = document.createElement("user-query");
   const body = document.createElement("div"); body.className = "query-text";
@@ -57,7 +68,9 @@ send.addEventListener("click", () => {
     const packet = JSON.parse(text);
     if (packet.result?.tool === "read") {
       window.answer(JSON.stringify({tool:"write", args:{path:"summary.txt",content:"approved"}}));
-    } else if (packet.result?.tool === "write") {
+    } else if (packet.result?.tool === "grep") {
+      window.answer(JSON.stringify({tool:"edit", args:{path:"sample.txt",old_text:"sample result",new_text:"updated sample"}}));
+    } else if (["write","edit"].includes(packet.result?.tool)) {
       window.answer("任务已完成");
     }
   } catch {}
@@ -94,7 +107,7 @@ async function openAction(cdp, id, page) {
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId });
 
   // The page action has already granted activeTab. Run one synthetic popup button click.
-  return async (action, expectedFeedback) => {
+  return async (action, expectedFeedback, newQuestion) => {
     const expression = `(async () => {
       let button;
       for (let i = 0; i < 100; i++) {
@@ -104,6 +117,12 @@ async function openAction(cdp, id, page) {
         await new Promise(resolve => setTimeout(resolve, 30));
       }
       if (!button?.offsetWidth) return "hidden: " + document.getElementById("context").textContent;
+      const changeQuestion = ${newQuestion === undefined ? "null" : JSON.stringify(newQuestion)};
+      if (changeQuestion !== null) {
+        const field = document.getElementById("question");
+        field.value = changeQuestion;
+        field.dispatchEvent(new Event("input", {bubbles:true}));
+      }
       button.click();
       const expected = ${JSON.stringify(expectedFeedback || "")};
       for (let i = 0; i < 100; i++) {
@@ -138,6 +157,7 @@ async function smoke() {
   const workspace = path.join(base, "example");
   fs.mkdirSync(workspace);
   fs.writeFileSync(path.join(workspace, "sample.txt"), "sample result\n");
+  fs.writeFileSync(path.join(workspace, "README.md"), "# 合成项目\n将日晷读数转换成 " + readmeFact + " 校准表。\n");
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
   const child = spawn(python, ["-m", "localdesk", "--no-browser", workspace], { cwd: repo });
   let context;
@@ -149,10 +169,32 @@ async function smoke() {
     });
     const cdp = await context.browser().newBrowserCDPSession();
     const { id } = await cdp.send("Extensions.loadUnpacked", { path: path.join(repo, "extension") });
-    const action = async (page, name, feedback) => (await openAction(cdp, id, page))(name, feedback);
+    const action = async (page, name, feedback, question) => (await openAction(cdp, id, page))(name, feedback, question);
     const desk = context.pages()[0];
+    const starts = [];
+    desk.on("request", request => {
+      if (request.url().endsWith("/api/bridge/start")) starts.push(request.postDataJSON());
+    });
     await desk.goto(url);
     await desk.waitForFunction(() => document.querySelector("#desk-prompt")?.textContent);
+    await desk.locator("#manual-panel > summary").click();
+    const introButton = desk.locator("#prepare-intro");
+    await desk.locator("#desk-request").fill("已有草稿");
+    assert.equal(await introButton.isDisabled(), true);
+    await desk.locator("#desk-request").fill("");
+    await introButton.click();
+    await desk.locator("#review").waitFor();
+    assert.equal(await desk.locator("#intro-text").textContent(), "");
+    await desk.locator("#execute").click();
+    await desk.locator("#copy-intro").waitFor();
+    const intro = await desk.locator("#intro-text").textContent();
+    assert(intro.includes(readmeFact) && intro.includes("README.md"));
+    assert(intro.endsWith("介绍下这个项目是做什么的？"));
+    assert(!intro.includes('"tool":') && !intro.includes(workspace));
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: new URL(url).origin});
+    await desk.locator("#copy-intro").click();
+    assert.equal(await desk.evaluate(() => navigator.clipboard.readText()), intro);
+    await desk.locator("#manual-panel > summary").click();
     const closePair = await action(desk, "pair", "请在 Gemini 聊天页面打开扩展");
     await closePair();
 
@@ -188,10 +230,22 @@ async function smoke() {
     const refuseDraft = await action(chat, "start", "输入框已有草稿");
     await refuseDraft();
     await editor.fill("");
+    await chat.evaluate(() => window.showInvitation());
+    const blockedStart = await action(chat, "start", "请先在 Gemini 页面处理弹窗");
+    await blockedStart();
+    assert.equal(await editor.textContent(), "");
+    await chat.getByRole("button", {name:"以后再说"}).click();
+    await desk.getByRole("button", {name: openingQuestion}).click();
+    assert.equal(await desk.locator("#opening-question").inputValue(), openingQuestion);
     await desk.locator('input[name="policy"][value="read"]').check();
-    const accepted = await action(chat, "start", "自动往返已开启");
+    await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
+    const accepted = await action(chat, "start", "问题已随连接发送");
     await accepted();
     await chat.waitForFunction(() => window.sent.length === 1 && location.pathname === "/app/test-chat");
+    assert.deepEqual(starts, [{kind:"web", question:openingQuestion}], "The paired workspace contributes the opening question");
+    const firstMessage = await chat.evaluate(() => window.sent[0]);
+    assert(firstMessage.includes(openingQuestion), "The ordinary question travels with the first message");
+    assert(firstMessage.includes(readmeFact), "Read authorization supplies actual README context in the first message");
     await delay(1300);
     assert.equal(await chat.evaluate(() => window.sent.length), 1, "Ignore all assistant turns before connect");
     await editor.fill(reply);                       // A user-authored JSON must never execute.
@@ -204,7 +258,14 @@ async function smoke() {
     await chat.evaluate(text => window.answer(text, false), reply);
     await delay(1900);
     assert.equal(await chat.evaluate(() => window.sent.length), 3, "Wait for response completion");
-    await chat.evaluate(() => document.querySelector("model-response:last-child").append(document.createElement("message-actions")));
+    await chat.evaluate(() => {
+      window.interceptSend = true; // The website diverts a send click into a sign-in invitation.
+      document.querySelector("model-response:last-child").append(document.createElement("message-actions"));
+    });
+    await chat.getByRole("dialog").waitFor();
+    await delay(1900);
+    assert.equal(await chat.evaluate(() => window.sent.length), 3, "Intercepted click is not a delivered result");
+    await chat.getByRole("button", {name:"以后再说"}).click();
     await chat.waitForFunction(() => window.sent.some(text => text.includes('"text":"sample result') ||
       (text.includes('"result"') && text.includes("sample result"))));
     await confirm.waitFor();
@@ -230,8 +291,13 @@ async function smoke() {
     await delay(1900);
     assert.equal(await chat.evaluate(() => window.sent.length), 6, "Stop prevents new dispatch");
 
-    const reconnected = await action(chat, "start", "自动往返已开启");
+    await desk.locator('input[name="policy"][value="ask"]').check();
+    await desk.locator("#question-help").filter({hasText:"每次批准"}).waitFor();
+    const reconnected = await action(chat, "start", "自动往返已开启", "");
     await reconnected();
+    assert.deepEqual(starts[1], {kind:"web"}, "Clearing the question in the popup permits a normal chat-first follow-up");
+    const secondStart = await chat.evaluate(() => window.sent.at(-1));
+    assert(!secondStart.includes(readmeFact), "Ask mode does not send README content before approval");
     await delay(1200);
     await editor.fill("修改"); await chat.locator(".send-button").click();
     await chat.evaluate(() => window.answer(JSON.stringify({tool:"write", args:{path:"wrong-chat.txt", content:"x"}})));
@@ -240,7 +306,71 @@ async function smoke() {
     await confirm.waitFor({state: "hidden"});
     assert.equal(fs.existsSync(path.join(workspace, "wrong-chat.txt")), false);
     assert.equal(await chat.evaluate(() => window.sent.length), 8, "No result sent across a chat switch");
-    console.log("Extension manual and automatic flows passed, including multi-turn approval, draft, streaming, stop and navigation guards.");
+    await desk.locator("#bridge-state").filter({hasText:"尚未连接"}).waitFor();
+    await desk.locator('input[name="policy"][value="read"]').check();
+    await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
+    const searchChat = await action(chat, "start", "自动往返已开启", "");
+    await searchChat();
+    await editor.fill("在文本里找到 sample result，把它改成 updated sample。");
+    await chat.locator(".send-button").click();
+    await chat.evaluate(() => window.answer(JSON.stringify({tool:"grep", args:{query:"sample result"}})));
+    await confirm.waitFor();
+    assert.equal(await desk.locator("#tool-label").textContent(), "edit", "Read mode runs grep and awaits approval for edit");
+    await desk.locator("#review-detail .addition").filter({hasText:"updated sample"}).waitFor();
+    await desk.locator("#review-detail .deletion").filter({hasText:"sample result"}).waitFor();
+    assert.equal(fs.readFileSync(path.join(workspace, "sample.txt"), "utf8"), "sample result\n");
+    const found = await chat.evaluate(() => window.sent.map(text => {try {return JSON.parse(text).result;} catch {return null;}})
+      .find(result => result?.tool === "grep"));
+    assert(!found.error && JSON.stringify(found).includes("sample.txt"), "grep returned the real match");
+    await chat.evaluate(() => window.showInvitation()); // This time the dialog appears before approval.
+    const beforeModal = await chat.evaluate(() => window.sent.length);
+    await confirm.click();
+    await delay(1800);
+    assert.equal(await editor.textContent(), "", "Do not insert results behind an open modal");
+    assert.equal(await chat.evaluate(() => window.sent.length), beforeModal);
+    await chat.getByRole("button", {name:"以后再说"}).click();
+    await chat.waitForFunction(() => window.sent.some(text => {try {return JSON.parse(text).result?.tool === "edit";} catch {return false;}}));
+    assert.equal(fs.readFileSync(path.join(workspace, "sample.txt"), "utf8"), "updated sample\n");
+    await desk.locator("#bridge-last").filter({hasText:"sample.txt"}).waitFor();
+    await desk.locator('input[name="policy"][value="ask"]').check();
+    await editor.fill("最后读一遍"); await chat.locator(".send-button").click();
+    await chat.evaluate(text => window.answer(text), reply);
+    await confirm.waitFor();
+    await chat.evaluate(() => window.showInvitation());
+    await confirm.click();
+    await delay(1500);
+    const held = await chat.evaluate(() => window.sent.length);
+    const stopHold = await action(chat, "stop", "已停止自动往返");
+    await stopHold();
+    await chat.getByRole("button", {name:"以后再说"}).click();
+    await delay(1200);
+    assert.equal(await chat.evaluate(() => window.sent.length), held, "Stopping a modal wait must not send later");
+    assert.equal(await editor.textContent(), "");
+    assert.equal(await chat.evaluate(() => window.coveredClicks), 0, "Never click Send behind a modal");
+    const timeoutChat = await action(chat, "start", "自动往返已开启", "");
+    await timeoutChat();
+    await chat.evaluate(() => window.showInvitation());
+    const serviceWorker = context.serviceWorkers().find(worker => worker.url().endsWith("/worker.js"));
+    await serviceWorker.evaluate(async () => {
+      const {active} = await chrome.storage.session.get("active");
+      for (let i = 0; i < 40; i++) {
+        const ping = await chrome.tabs.sendMessage(active.tabId, {command:"ping", bridge:active.bridge});
+        if (ping.modalWaiting) break;
+        if (i === 39) throw Error("Expected a modal wait");
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      // Simulate waking the isolated content script after two minutes. Avoid a
+      // real multi-minute delay and leave the server and user's system clock alone.
+      await chrome.scripting.executeScript({target: {tabId:active.tabId}, func: () => {
+        const actual = Date.now.bind(Date);
+        Date.now = () => actual() + 121000;
+        document.querySelector("dialog[open] button").click();
+      }});
+    });
+    await desk.locator("#bridge-state").filter({hasText:"尚未连接"}).waitFor();
+    const reason = await serviceWorker.evaluate(async () => (await chrome.storage.session.get("lastStop")).lastStop);
+    assert(reason.includes("超时"), "A late wake cannot resume an expired modal wait");
+    console.log("Extension flow passed, including first question, search and edit, approvals, drafts, worker restart, modal resume/stop/expiry, and navigation guards.");
   } finally {
     child.kill();
     if (context) await context.close();

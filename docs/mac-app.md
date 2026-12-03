@@ -15,6 +15,8 @@
 
 ## 已验证的版本
 
+2026 年 12 月 4 日，在 Gemini Mac App 1.150.3.1601 的空白临时聊天中，用 Local Desk 0.3.0 候选包和「只读批准」连接只含 README.md 的合成项目。连接时留空第一个问题。收到连接确认后，在 App 里直接输入「介绍下这个项目是做什么的？」，Gemini 回答「冷柜巡检项目用于整理冷柜温度记录，并在发现温度异常时生成巡检报告」，还指出根目录只有 README.md。回答与文件内容相符。
+
 2026 年 12 月 3 日，在官方 Gemini Mac App 1.150.3.1601 的临时聊天中启动了真实工作台，审批模式为“只读批准”。输入一次自然语言需求后，模型请求读取样例文件，收到结果后又请求写入新文件。确认一次写入预览后，工作台自动发送写入结果，模型在原聊天给出最终答案。已核对磁盘内容和两条自动发送的结果消息。测试使用合成数据。
 
 该版本提供的三个 App Intents 用于打开或定位聊天。上述验证使用了 macOS 的辅助功能接口。目标公司租户仍需具备普通聊天和这项本机权限。[Gemini Mac App 官方帮助](https://support.google.com/gemini/answer/17011627?hl=en) · [Apple 辅助功能接口](https://developer.apple.com/documentation/applicationservices/axuielement_h)

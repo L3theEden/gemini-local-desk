@@ -25,6 +25,44 @@
     return findVisible('file-preview, uploaded-file, .file-preview, [data-test-id*="file-preview"], [data-test-id*="attachment-chip"], [data-test-id="uploaded-file"], [contenteditable="false"]', area).length > 0 ||
       !!area.querySelector('input[type="file"]')?.files?.length || !!editor.querySelector("img, button");
   }
+  // Material dialogs and native modal dialogs can leave the original composer
+  // fully laid out but inaccessible behind their backdrop.
+  function modalVisible() {
+    const selector = 'dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], mat-dialog-container, .cdk-overlay-backdrop-showing';
+    return findVisible(selector).some(node => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
+    });
+  }
+  async function waitForModal(s) {
+    if (!modalVisible()) return;
+    const entered = Date.now();
+    const deadline = entered + 120000;
+    const expired = () => {
+      if (Date.now() >= deadline) throw Error("Gemini 弹窗等待已超时。处理后可重新连接。");
+    };
+    s.modalWaiting = true;
+    try {
+      while (modalVisible()) {
+        if (session !== s) throw Error("连接已停止。");
+        checkRoute(s);
+        expired();
+        if (Date.now() >= s.nextPoll) {
+          s.nextPoll = Date.now() + 2500;
+          const state = await rpc(s, "status");
+          if (state.state === "stopped") throw Error("工作台已停止连接。");
+        }
+        await pause(350);
+      }
+      // A suspended background tab can wake after its deadline with the dialog
+      // already closed. A late wake must not release stale content.
+      expired();
+      if (s.echo) {
+        s.echo.until += Date.now() - entered;
+        s.echo.dialogClosedAt = Date.now();
+      }
+    } finally { s.modalWaiting = false; }
+  }
   function busy() {
     return findVisible('button.stop, gem-icon-button.send-button.stop, gem-icon-button.send-button [data-mat-icon-name="stop_circle"], [aria-label="Stop response" i], [aria-label="Stop generating" i], [aria-label="停止回答"], [aria-label="停止生成"], [aria-label="停止回复"], [data-test-id="stop-button"]').length > 0;
   }
@@ -46,34 +84,61 @@
   }
   function ownsDraft(editor, text) {
     if (normal(editor.innerText) === normal(text)) return true;
-    // Quill creates one paragraph per line. CSS margins sometimes make innerText
-    // insert an extra blank line between every pair of paragraphs.
-    const rows = [...editor.childNodes];
-    return rows.length > 0 && rows.every(row => row.nodeName === "P" || row.nodeName === "DIV") &&
-      normal(rows.map(row => normal(row.innerText)).join("\n")) === normal(text);
+    // Compare the actual characters in Quill paragraphs. innerText can collapse
+    // spaces in JSON strings and insert blank lines at paragraph margins.
+    function characters(node) {
+      if (node.nodeType === Node.TEXT_NODE || !node.querySelector?.("br") || !node.textContent) {
+        return node.textContent;
+      }
+      const copy = node.cloneNode(true);
+      copy.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+      return copy.textContent;
+    }
+    const lines = [];
+    let inline = null;
+    for (const node of editor.childNodes) {
+      if (node.nodeName === "P" || node.nodeName === "DIV") {
+        if (inline !== null) lines.push(inline);
+        lines.push(characters(node));
+        inline = null;
+      } else {
+        inline = (inline || "") + (node.nodeName === "BR" ? "\n" : characters(node));
+      }
+    }
+    if (inline !== null) lines.push(inline);
+    return normal(lines.join("\n")) === normal(text);
   }
   async function send(s, text, verifyTurn) {
+    await waitForModal(s);
     ensureLive(s);
+    if (!verifyTurn()) throw Error("聊天轮次已改变，已停止发送。");
     if (!clearComposer() || busy()) return false;
     const editor = composer();
     editor.focus();
+    // Focus handlers may open a modal synchronously. Never type into its background.
+    await waitForModal(s);
+    ensureLive(s);
+    if (composer() !== editor || !clearComposer() || !verifyTurn()) return false;
     const selection = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(editor);
     range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
+    if (modalVisible()) return false;
     if (!document.execCommand("insertText", false, text)) throw Error("无法填入聊天输入框。");
     for (let i = 0; i < 20; i++) {
+      await waitForModal(s);
       ensureLive(s);
       if (composer() !== editor || !verifyTurn()) throw Error("编辑器或聊天轮次已改变，已停止自动发送。");
       if (hasAttachment(editor)) throw Error("发现附件，已停止自动发送。");
       if (!ownsDraft(editor, text)) throw Error("输入框内容有变动，已停止自动发送。");
       const button = sendButton();
-      if (button) {
+      if (button && !modalVisible()) {
+        // Gemini may instead show a dismissible invitation on the send action.
+        // Keep the ticket until its exact user-turn echo is actually visible.
+        s.echo = {text, editor, verifyTurn, until: Date.now() + 30000};
         button.click();
-        // Seeing the matching user turn is required before accepting another reply.
-        s.echo = {text, until: Date.now() + 30000};
         return true;
       }
       await pause(100);
@@ -170,6 +235,17 @@
     const turns = [...document.querySelectorAll(userSelector)];
     return turns.indexOf(user) - turns.indexOf(s.anchor);
   }
+  function receiptTurn(s) {
+    if (s.echo.first) return handshakeTurn(s);
+    if (!s.pending) return null;
+    if (!s.anchor?.isConnected) s.anchor = handshakeTurn(s);
+    if (!s.anchor) return null;
+    const users = [...document.querySelectorAll(userSelector)];
+    // The user may already be typing/sending their next question. Confirm the
+    // exact next user turn after the request, even if it is no longer the latest.
+    const expected = users[users.indexOf(s.anchor) + s.pending.position + 1];
+    return expected && echoMatches(expected, s.echo) ? expected : null;
+  }
   function pendingTurn(s, turn) {
     const currentUser = last(userSelector);
     const currentModel = last(modelSelector);
@@ -179,34 +255,46 @@
       requestText(currentModel) === turn.text;
   }
   async function tick(s) {
-    const user = last(userSelector);
     if (!checkRoute(s)) return;
-    ensureLive(s);
+    await waitForModal(s);
+    if (session !== s || !checkRoute(s)) return;
     if (Date.now() >= s.nextPoll || s.pending) {
       s.nextPoll = Date.now() + 3500;
       const state = await rpc(s, "status");
       if (session !== s || !checkRoute(s)) return;
       if (state.state === "stopped") throw Error("本机已停止连接。");
-      if (s.pending) {
+      if (modalVisible()) return;
+      if (s.pending && !s.echo) {
         const turn = s.pending;
         if (!pendingTurn(s, turn)) throw Error("等待结果时聊天轮次已改变。");
         if (state.state === "pending") return;
         if (state.state !== "done" || state.id !== turn.id || typeof state.reply !== "string") throw Error("工作台返回了不同轮次。");
-        const sent = await send(s, state.reply, () => pendingTurn(s, turn));
-        if (!sent) return;  // Leave a user-authored draft untouched and try after it is cleared.
-        await rpc(s, "ack", {id: turn.id});
-        s.pending = null;
+        await send(s, state.reply, () => pendingTurn(s, turn));
         return;
       }
     }
+    const user = last(userSelector);
     if (s.echo) {
-      const echoed = s.echo.first ? handshakeTurn(s) : user && !s.oldUsers.has(user) && echoMatches(user, s.echo) && user;
+      const echo = s.echo;
+      const echoed = receiptTurn(s);
       if (!echoed) {
-        if (Date.now() >= s.echo.until) throw Error("无法确认消息已发送到原聊天，已停止。");
+        if (Date.now() >= echo.until) throw Error("无法确认消息已发送到原聊天，请核对草稿。");
+        // Only retry an intercepted click after the user has closed the modal,
+        // the same original draft is still present, and the turn is unchanged.
+        if (echo.dialogClosedAt && !echo.retried && Date.now() - echo.dialogClosedAt > 1500 &&
+            !modalVisible() && !busy() && echo.verifyTurn() && composer() === echo.editor &&
+            ownsDraft(echo.editor, echo.text) && !hasAttachment(echo.editor)) {
+          const button = sendButton();
+          if (button) { echo.retried = true; button.click(); }
+        }
         return;
       }
       s.echo = null;
       if (!s.anchor) s.anchor = echoed;
+      if (s.pending) {
+        await rpc(s, "ack", {id: s.pending.id});
+        s.pending = null;
+      }
     }
     const position = turnPosition(s, user);
     if (position < 0 || position <= s.processed) return;
@@ -236,12 +324,13 @@
     } catch (error) { end(s, error.message || "自动往返已停止。"); }
   }
   async function command(msg) {
-    if (msg.command === "ping") return {ok: session?.id === msg.bridge};
+    if (msg.command === "ping") return {ok: session?.id === msg.bridge, modalWaiting: !!session?.modalWaiting};
     if (msg.command === "stop") {
       if (session?.id === msg.bridge) session = null;
       return {ok: true};
     }
     if (location.origin !== "https://gemini.google.com" || location.pathname !== msg.path) throw Error("聊天地址已改变。");
+    if (modalVisible()) throw Error("请先在 Gemini 页面处理弹窗，再连接聊天。");
     if (!clearComposer()) throw Error("输入框已有草稿或附件，请先处理后连接。");
     if (busy()) throw Error("请等当前回复完成再连接。");
     if (msg.command === "check") return {ok: true};
@@ -253,7 +342,9 @@
     session = s;
     try {
       const prompt = msg.prompt + "\n" + s.marker + "。";
-      if (!await send(s, prompt, () => true)) throw Error("输入框或回复状态已改变。");
+      const beforeUser = last(userSelector);
+      const beforeModel = last(modelSelector);
+      if (!await send(s, prompt, () => last(userSelector) === beforeUser && last(modelSelector) === beforeModel)) throw Error("输入框或回复状态已改变。");
       s.echo.first = true;
       void loop(s);
       return {ok: true};
