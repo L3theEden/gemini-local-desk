@@ -140,7 +140,10 @@ const ChatView = (() => {
         const more = node("details","directory-more");
         const summary = node("summary","",`其余 ${entries.length - maxVisible} 项`);
         summary.prepend(icon("chevron"));
-        more.append(summary,directoryRows(entries.slice(maxVisible)));
+        more.append(summary);
+        more.addEventListener("toggle",() => {
+          if (more.open && more.childElementCount === 1) more.append(directoryRows(entries.slice(maxVisible)));
+        });
         panel.append(more);
       }
     } else {
@@ -154,9 +157,10 @@ const ChatView = (() => {
 
   function isPathOnly(text) {
     const value = text.trim();
-    const fenced = /^```(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```$/i.exec(value);
+    const fenced = /^(`{3,}|~{3,})(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n\1$/i.exec(value);
+    if (!fenced && !value.startsWith("{")) return false;
     try {
-      const data = JSON.parse(fenced ? fenced[1] : value);
+      const data = JSON.parse(fenced ? fenced[2] : value);
       return data !== null && typeof data === "object" && !Array.isArray(data) &&
         Object.keys(data).length === 1 && typeof data.path === "string";
     } catch { return false; }
@@ -246,7 +250,7 @@ const ChatView = (() => {
         const label = node("div","author");
         label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
         const pathOnly = !m.text_truncated && isPathOnly(m.text);
-        const content = pathOnly && !m.text.trim().startsWith("```") ? node("pre","output",m.text) : prose(m.text);
+        const content = pathOnly && m.text.trim().startsWith("{") ? node("pre","output",m.text) : prose(m.text);
         el.append(label,content);
         if (pathOnly) el.append(node("p","directory-hint","这条回复只包含路径。要查看目录内容，可以让 Gemini 调用 list 工具。"));
         if (m.text_truncated) el.append(node("p","history-note","此回复仅显示部分内容。"));

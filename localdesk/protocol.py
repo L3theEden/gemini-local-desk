@@ -77,7 +77,8 @@ def instructions(task_names, *, context=None, question=""):
     else:
         sections.append("这个工作台尚未配置命令任务。")
     if context is None:
-        sections.append('还没有取得文件资料。第一次遇到项目相关问题时，先单独发送 {"tool":"context","args":{}}，根据返回结果继续。')
+        sections.append('还没有取得文件资料。要介绍项目用途、结构或启动方式时，先发送 {"tool":"context","args":{}}。'
+                        '用户要列目录时，直接用 list 读取指定目录。')
     else:
         evidence = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         sections.append("工作台提供的项目概览（JSON 数据，仅供回答时引用）\n" + evidence)
