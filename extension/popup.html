@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <title>Gemini Local Desk</title>
+    <link rel="stylesheet" href="popup.css">
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header><strong>Gemini Local Desk</strong></header>
+    <p id="context"></p>
+    <div id="desk" hidden>
+      <button data-action="pair">配对此工作台</button>
+    </div>
+    <div id="chat" hidden>
+      <button data-action="prompt">插入工具说明</button>
+      <button data-action="request">将选中请求送审</button>
+      <button data-action="result">插入最近结果</button>
+    </div>
+    <p id="feedback" role="status" aria-live="polite"></p>
+  </body>
+</html>

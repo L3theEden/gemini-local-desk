@@ -1,0 +1,501 @@
+"""Small workspace tools. The HTTP/desktop layer owns user approval and its lifetime."""
+
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+MAX_FILE = 128 * 1024
+MAX_READ = 32 * 1024
+MAX_OUTPUT = 32 * 1024
+TASK_TIMEOUT = 30
+MAX_ENTRIES = 200
+MAX_SCAN = 4000
+# Dotfiles and these common key/credential names are excluded at every depth.
+PRIVATE_NAMES = (
+    "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*",
+    "id_ed25519*", "id_ecdsa*", "id_dsa*", "credentials*", "secrets", "secrets.*",
+    "service-account*.json", "service_account*.json",
+)
+DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\.|$)", re.I)
+POSIX = os.name == "posix"
+
+
+def _private(name):
+    return name.startswith(".") or any(fnmatch.fnmatchcase(name.casefold(), p) for p in PRIVATE_NAMES)
+
+
+def _invalid_name(name):
+    return (not name or name.endswith((" ", ".")) or DEVICE_NAME.match(name)
+            or any(ord(c) < 32 or c in '\\<>:"|?*\x7f' for c in name)
+            or any(0xD800 <= ord(c) <= 0xDFFF for c in name))
+
+
+def _relative(value, allow_root=False):
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise ValueError("请提供工作目录内的相对路径。")
+    path = PurePosixPath(value)
+    if path.is_absolute() or (not allow_root and not path.parts) or len(path.parts) > 64:
+        raise ValueError("请提供工作目录内的相对路径。")
+    if any(_private(p) or _invalid_name(p) for p in path.parts):
+        raise ValueError("路径包含受保护的名称或无效字符。")
+    return path.as_posix()
+
+
+def _link(st):
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _regular(st):
+    return stat.S_ISREG(st.st_mode) and not _link(st) and st.st_nlink == 1
+
+
+def _stamp(st):
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _text(data):
+    try:
+        value = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("文件不是 UTF-8 文本。") from exc
+    if "\x00" in value:
+        raise ValueError("文件含有二进制数据。")
+    return value
+
+
+def _read_file(base, fd, name):
+    path = base / name
+    first = os.stat(path, dir_fd=fd, follow_symlinks=False)
+    if not _regular(first):
+        raise ValueError("仅支持普通文件，链接和特殊文件受保护。")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
+    with os.fdopen(os.open(path, flags, dir_fd=fd), "rb") as stream:
+        current = os.fstat(stream.fileno())
+        # On Windows path-based stat can synthesize executable mode bits from
+        # the extension. Compare file identity here, full path metadata below.
+        if (not _regular(current) or not os.path.samestat(first, current)
+                or first.st_size != current.st_size or first.st_mtime_ns != current.st_mtime_ns):
+            raise ValueError("文件已变化，请重新预览。")
+        if current.st_size > MAX_FILE:
+            raise ValueError("仅支持 128 KiB 以内的 UTF-8 文本。")
+        data = stream.read(MAX_FILE + 1)
+        if len(data) > MAX_FILE or _stamp(os.fstat(stream.fileno())) != _stamp(current):
+            raise ValueError("文件已变化，请重新预览。")
+    last = os.stat(path, dir_fd=fd, follow_symlinks=False)
+    if _stamp(first) != _stamp(last) or not _regular(last):
+        raise ValueError("文件已变化，请重新预览。")
+    return _text(data), _stamp(first)
+
+
+def _integer(value, low, high, field):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{field} 必须是 {low} 至 {high} 的整数。")
+    return value
+
+
+def _diff(path, before, after, new_file):
+    if before == after:
+        return "新建空文件。" if new_file else "内容相同。"
+    old = io.StringIO(before).readlines()
+    new = io.StringIO(after).readlines()
+    source = "/dev/null" if new_file else "a/" + path
+    destination = "b/" + path
+    # SequenceMatcher has quadratic worst cases. Show a complete replacement
+    # hunk for large comparisons, so approval still includes every changed line.
+    if len(old) * len(new) > 4_000_000:
+        lines = [f"--- {source}\n", f"+++ {destination}\n",
+                 f"@@ -1,{len(old)} +1,{len(new)} @@\n"]
+        lines.extend("-" + line for line in old)
+        lines.extend("+" + line for line in new)
+    else:
+        lines = difflib.unified_diff(old, new, fromfile=source, tofile=destination)
+    body = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in lines)
+    return body
+
+
+def _page(content, plan):
+    lines = io.StringIO(content).readlines()
+    offset = plan.start - 1
+    used = 0
+    selected = []
+    byte_limit = False
+    clipped_line = False
+    for line in lines[offset:offset + plan.limit]:
+        encoded = line.encode("utf-8")
+        if used + len(encoded) > MAX_READ:
+            byte_limit = True
+            if not selected:
+                selected.append(encoded[:MAX_READ].decode("utf-8", errors="ignore"))
+                clipped_line = True
+            break
+        selected.append(line)
+        used += len(encoded)
+    next_offset = offset + len(selected)
+    more = next_offset < len(lines)
+    return {"path": plan.path, "start": plan.start, "total_lines": len(lines),
+            "text": "".join(selected), "byte_limit_reached": byte_limit,
+            "line_truncated": clipped_line, "more_lines": more,
+            "next_start": next_offset + 1 if more else None}
+
+
+@dataclass(frozen=True)
+class _Plan:
+    tool: str
+    path: str = "."
+    start: int = 1
+    limit: int = 200
+    content: str = ""
+    revision: tuple | None = None
+    task: str = ""
+    argv: tuple = ()
+    original_digest: bytes = b""
+
+
+def _task_argv(argv, root):
+    """Pin the reviewed program, independent of CreateProcess/exec search rules."""
+    program = Path(argv[0])
+    explicit = program.is_absolute() or "/" in argv[0] or (not POSIX and "\\" in argv[0])
+    if not POSIX and (program.drive or program.root) and not program.is_absolute():
+        raise ValueError("命名任务请使用完整路径、相对项目的路径或程序名称。")
+    if explicit:
+        candidates = [root / program]
+    else:
+        # An empty/relative PATH entry means the current working directory.
+        # A bare command must refer to software installed outside the project.
+        candidates = []
+        for value in os.get_exec_path():
+            directory = Path(value)
+            if not directory.is_absolute() or directory.resolve().is_relative_to(root):
+                continue
+            candidates.append(directory / program)
+    for candidate in candidates:
+        possible = [candidate]
+        if not POSIX and not candidate.suffix:
+            possible = [candidate.with_suffix(ext) for ext in (".exe", ".com", ".cmd", ".bat")]
+        for path in possible:
+            if (path.is_file() and os.access(path, os.X_OK)
+                    and (explicit or not path.resolve().is_relative_to(root))):
+                return (str(path), *argv[1:])
+    raise ValueError("找不到命名任务的可执行程序。项目内程序请在任务配置中使用 ./ 相对路径。")
+
+
+class Engine:
+    def __init__(self, root: Path, tasks: dict[str, list[str]]):
+        self.root = Path(root).resolve(strict=True)
+        root_stat = self.root.stat()
+        if not stat.S_ISDIR(root_stat.st_mode):
+            raise ValueError("工作区必须是目录。")
+        self._root_identity = (root_stat.st_dev, root_stat.st_ino)
+        self.tasks = {}
+        for name, argv in tasks.items():
+            if (not isinstance(name, str) or not name.strip() or len(name) > 128
+                    or not isinstance(argv, list) or not argv
+                    or any(not isinstance(v, str) or "\x00" in v for v in argv)
+                    or not argv[0]):
+                raise ValueError("命名任务需要名称和非空的命令参数数组。")
+            self.tasks[name] = tuple(argv)
+        self._write_lock = threading.Lock()
+
+    @contextmanager
+    def _directory(self, parts):
+        """Anchor POSIX lookups at an open directory, rejecting every linked ancestor."""
+        if POSIX:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            fd = os.open(self.root, flags)
+            try:
+                st = os.fstat(fd)
+                if (st.st_dev, st.st_ino) != self._root_identity:
+                    raise ValueError("工作目录已变化，请重启 LocalDesk。")
+                for part in parts:
+                    next_fd = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = next_fd
+                yield Path("."), fd
+            finally:
+                os.close(fd)
+        else:
+            base = self.root
+            st = base.lstat()
+            if _link(st) or (st.st_dev, st.st_ino) != self._root_identity:
+                raise ValueError("工作目录已变化，请重启 LocalDesk。")
+            for part in parts:
+                base = base / part
+                st = base.lstat()
+                if _link(st) or not stat.S_ISDIR(st.st_mode):
+                    raise ValueError("父目录必须是普通目录。")
+            yield base, None
+
+    def preview(self, request: dict):
+        if not isinstance(request, dict) or set(request) != {"tool", "args"}:
+            raise ValueError("请求必须只包含 tool 和 args。")
+        tool, args = request["tool"], request["args"]
+        fields = {"list": {"path"}, "read": {"path", "start", "limit"},
+                  "write": {"path", "content"}, "run": {"task"}}
+        if not isinstance(tool, str) or tool not in fields:
+            raise ValueError("未知工具。")
+        if not isinstance(args, dict) or set(args) - fields[tool]:
+            raise ValueError("参数格式错误或包含未知字段。")
+        if tool == "run":
+            name = args.get("task")
+            if not isinstance(name, str) or name not in self.tasks:
+                raise ValueError("只能运行本机已配置的命名任务。")
+            # JSON keeps argument boundaries, including empty strings, visible.
+            argv = _task_argv(self.tasks[name], self.root)
+            detail = json.dumps(argv, ensure_ascii=False, indent=2)
+            return {"title": f"运行任务 · {name}", "detail": detail}, _Plan(tool, task=name, argv=argv)
+        path = _relative(args.get("path", "." if tool == "list" else None), tool == "list")
+        parts = PurePosixPath(path).parts
+        if tool == "list":
+            with self._directory(parts):
+                return {"title": f"列出目录 · {path}", "detail": "列出这一层可见的文件和子目录。"}, _Plan(tool, path)
+        with self._directory(parts[:-1]) as (base, fd):
+            if tool == "read":
+                start = _integer(args.get("start", 1), 1, MAX_FILE + 1, "start")
+                limit = _integer(args.get("limit", 200), 1, 1000, "limit")
+                st = os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
+                if not _regular(st) or st.st_size > MAX_FILE:
+                    raise ValueError("只可读取 128 KiB 以内的普通文件。")
+                return ({"title": f"读取文件 · {path}", "detail": f"从第 {start} 行起读取至多 {limit} 行。"},
+                        _Plan(tool, path, start, limit, revision=_stamp(st)))
+            content = args.get("content")
+            if not isinstance(content, str) or "\x00" in content or len(content.encode("utf-8")) > MAX_FILE:
+                raise ValueError("content 必须是 128 KiB 以内的 UTF-8 文本。")
+            try:
+                before, revision = _read_file(base, fd, parts[-1])
+            except FileNotFoundError:
+                before, revision = "", None
+            if revision is not None and (not revision[2] & 0o222
+                    or not os.access(base / parts[-1], os.W_OK, dir_fd=fd)):
+                raise ValueError("文件为只读，请选择可写文件。")
+        title = ("新建文件" if revision is None else "修改文件") + f" · {path}"
+        return ({"title": title, "detail": _diff(path, before, content, revision is None)},
+                _Plan(tool, path, content=content, revision=revision,
+                      original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
+
+    def execute(self, approval_state):
+        plan = approval_state
+        if not isinstance(plan, _Plan):
+            raise ValueError("无效的操作预览。")
+        if plan.tool == "run":
+            with self._directory(()):
+                return _run_task(plan.task, plan.argv, self.root)
+        parts = PurePosixPath(plan.path).parts
+        if plan.tool == "list":
+            with self._directory(parts) as (base, fd):
+                return self._list(plan.path, fd if fd is not None else base)
+        with self._directory(parts[:-1]) as (base, fd):
+            if plan.tool == "read":
+                content, revision = _read_file(base, fd, parts[-1])
+                if revision != plan.revision:
+                    raise ValueError("文件自预览后已变化，请重新预览。")
+                return _page(content, plan)
+            with self._write_lock:
+                self._write(plan, base, fd, parts[-1])
+        return {"path": plan.path, "bytes_written": len(plan.content.encode("utf-8"))}
+
+    @staticmethod
+    def _list(path, directory):
+        entries, truncated = [], False
+        with os.scandir(directory) as iterator:
+            for index, entry in enumerate(iterator):
+                if index >= MAX_SCAN:
+                    truncated = True
+                    break
+                if _private(entry.name) or _invalid_name(entry.name):
+                    continue
+                try:
+                    # Windows DirEntry stat caches omit the hard-link count.
+                    st = (entry.stat(follow_symlinks=False) if POSIX
+                          else os.stat(entry.path, follow_symlinks=False))
+                except FileNotFoundError:
+                    continue
+                if _link(st) or not (stat.S_ISDIR(st.st_mode) or _regular(st)):
+                    continue
+                if len(entries) == MAX_ENTRIES:
+                    truncated = True
+                    break
+                entries.append({"name": entry.name, "type": "dir" if stat.S_ISDIR(st.st_mode) else "file"})
+        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].casefold()))
+        return {"path": path, "entries": entries, "truncated": truncated}
+
+    @staticmethod
+    def _write(plan, base, fd, name):
+        target = base / name
+        tmp = base / (".localdesk-" + secrets.token_hex(16) + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        tmp_fd = os.open(tmp, flags, mode=0o600, dir_fd=fd)
+        at = {"src_dir_fd": fd, "dst_dir_fd": fd} if fd is not None else {}
+        try:
+            with os.fdopen(tmp_fd, "wb") as stream:
+                stream.write(plan.content.encode("utf-8"))
+                stream.flush()
+                if plan.revision is not None and POSIX:
+                    os.fchmod(stream.fileno(), stat.S_IMODE(plan.revision[2]) & 0o777)
+                os.fsync(stream.fileno())
+            if plan.revision is None:
+                # An exclusive link publishes a complete file without clobbering a new arrival.
+                try:
+                    os.link(tmp, target, **at)
+                except FileExistsError as exc:
+                    raise ValueError("目标文件已存在，请重新预览。") from exc
+            else:
+                current, revision = _read_file(base, fd, name)
+                if (revision != plan.revision or not os.access(target, os.W_OK, dir_fd=fd)
+                        or hashlib.sha256(current.encode("utf-8")).digest() != plan.original_digest):
+                    raise ValueError("文件自预览后已变化，请重新预览。")
+                os.replace(tmp, target, **at)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+
+def _kill_task(proc):
+    if POSIX:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        if proc.poll() is None:
+            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+            try:
+                subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=3, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            proc.kill()
+
+
+def _windows_job(proc):
+    """Best-effort job ownership on Windows; a host job may forbid nesting."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    # Reopen the process through the public PID rather than private Popen handles.
+    process = kernel.OpenProcess(0x0100 | 0x0001, False, proc.pid)  # SET_QUOTA | TERMINATE
+    try:
+        if process and kernel.AssignProcessToJobObject(job, process):
+            return kernel, job
+    finally:
+        if process:
+            kernel.CloseHandle(process)
+    kernel.CloseHandle(job)
+    return None
+
+
+def _pipe_reader(pipe):
+    """Return bytes for data, b"" for EOF, None when the pipe would block."""
+    fd = pipe.fileno()
+    if POSIX:
+        os.set_blocking(fd, False)
+
+        def read(size):
+            try:
+                return os.read(fd, size)
+            except BlockingIOError:
+                return None
+    else:
+        # os.set_blocking only supports Windows pipes in Python 3.12+.
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+        peek.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                         wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD]
+        peek.restype = wintypes.BOOL
+        handle = msvcrt.get_osfhandle(fd)
+
+        def read(size):
+            count = wintypes.DWORD()
+            if not peek(handle, None, 0, None, ctypes.byref(count), None):
+                err = ctypes.get_last_error()
+                if err in (109, 232):  # ERROR_BROKEN_PIPE, ERROR_NO_DATA
+                    return b""
+                raise ctypes.WinError(err)
+            return os.read(fd, min(size, count.value)) if count.value else None
+
+    return read
+
+
+def _run_task(name, argv, root):
+    proc = subprocess.Popen(argv, cwd=root, shell=False, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+                            start_new_session=POSIX)
+    output = bytearray()
+    truncated = timed_out = False
+    deadline = time.monotonic() + TASK_TIMEOUT
+    job = None
+    try:
+        if not POSIX:
+            job = _windows_job(proc)
+        with proc.stdout as stream:
+            read = _pipe_reader(stream)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                chunk = read(min(8192, MAX_OUTPUT + 1 - len(output)))
+                if chunk:
+                    output.extend(chunk)
+                    if len(output) > MAX_OUTPUT:
+                        truncated = True
+                        break
+                elif chunk == b"":
+                    try:
+                        proc.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                    break
+                elif proc.poll() is not None:
+                    # Main process exited but a descendant still owns the pipe.
+                    # Close our end here; a detached process cannot strand a reader.
+                    truncated = True
+                    break
+                else:
+                    time.sleep(min(0.02, remaining))
+    finally:
+        if job is not None:
+            kernel, handle = job
+            try:
+                kernel.TerminateJobObject(handle, 1)
+            finally:
+                kernel.CloseHandle(handle)
+        if (POSIX and (truncated or timed_out)) or proc.poll() is None:
+            _kill_task(proc)
+        proc.wait()
+    return {"task": name, "exit_code": proc.returncode, "timed_out": timed_out,
+            "output_truncated": truncated,
+            "output": bytes(output[:MAX_OUTPUT]).decode("utf-8", errors="replace")}

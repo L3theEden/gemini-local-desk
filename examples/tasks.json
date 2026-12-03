@@ -1,0 +1,4 @@
+{
+  "git-status": ["git", "--no-optional-locks", "status", "--short", "--branch"],
+  "git-diff-stat": ["git", "--no-pager", "diff", "--stat", "--no-ext-diff"]
+}

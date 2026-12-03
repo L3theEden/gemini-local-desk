@@ -1,0 +1,198 @@
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from localdesk import engine
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "project"
+        self.root.mkdir()
+        self.tools = engine.Engine(self.root, {})
+
+    def preview(self, tool, **args):
+        return self.tools.preview({"tool": tool, "args": args})
+
+    def execute(self, tool, **args):
+        return self.tools.execute(self.preview(tool, **args)[1])
+
+    def test_create_inspect_read_edit(self):
+        (self.root / "docs").mkdir()
+        path = "docs/文档.md"
+        preview, create = self.preview("write", path=path, content="你好\nline 2\n")
+        self.assertIn("+你好", preview["detail"])
+        self.assertFalse((self.root / path).exists())
+        self.tools.execute(create)
+        self.assertEqual(self.execute("list")["entries"], [{"name": "docs", "type": "dir"}])
+        self.assertEqual(self.execute("read", path=path, start=2, limit=1)["text"], "line 2\n")
+        if os.name == "posix":
+            (self.root / path).chmod(0o754)
+        preview, edit = self.preview("write", path=path, content="updated")
+        self.assertIn("-你好", preview["detail"])
+        self.assertIn("+updated", preview["detail"])
+        self.tools.execute(edit)
+        self.assertEqual((self.root / path).read_text(), "updated")
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE((self.root / path).stat().st_mode), 0o754)
+        self.assertEqual(list((self.root / "docs").glob(".localdesk-*")), [])
+
+    def test_does_not_clobber_user_changes(self):
+        new = self.preview("write", path="test.txt", content="new")[1]
+        target = self.root / "test.txt"
+        target.write_text("user edit")
+        with self.assertRaises(ValueError):
+            self.tools.execute(new)
+        old = self.preview("write", path="test.txt", content="overwrite")[1]
+        read = self.preview("read", path="test.txt")[1]
+        target.write_text("another user edit")
+        for op in [old, read]:
+            with self.assertRaises(ValueError):
+                self.tools.execute(op)
+        self.assertEqual(target.read_text(), "another user edit")
+
+    def test_overlapping_writes_consume_same_base_once(self):
+        (self.root / "draft.txt").write_text("old")
+        plans = [self.preview("write", path="draft.txt", content=str(i))[1] for i in range(2)]
+        barrier = threading.Barrier(2)
+        finished = []
+
+        def run(plan):
+            barrier.wait()
+            try:
+                self.tools.execute(plan)
+            except ValueError:
+                return
+            finished.append(plan.content)
+
+        workers = [threading.Thread(target=run, args=(p,)) for p in plans]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+        self.assertEqual(finished, [(self.root / "draft.txt").read_text()])
+
+    def test_paths_and_private_entries(self):
+        for path in ("../neighbor", "/abs", "ok/../neighbor", r"C:\other", "a:b",
+                     "CON.txt", ".git/config", "dir/.env", "ca.PEM", "x\x00y"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.preview("write", path=path, content="data")
+        for name in (".env", "credentials.json", "token.key", "ok.md"):
+            (self.root / name).touch()
+        self.assertEqual(self.execute("list")["entries"], [{"name": "ok.md", "type": "file"}])
+
+    def test_page_byte_budget_resumes_at_complete_line(self):
+        text = "abcde\n" * 4
+        (self.root / "page").write_text(text)
+        with patch.object(engine, "MAX_READ", 10):
+            first = self.execute("read", path="page")
+            self.assertEqual(first["text"], "abcde\n")
+            self.assertEqual(first["next_start"], 2)
+            self.assertFalse(first["line_truncated"])
+        with patch.object(engine, "MAX_READ", 3):
+            self.assertTrue(self.execute("read", path="page")["line_truncated"])
+
+    @unittest.skipUnless(os.name == "posix", "symlink/mkfifo permissions")
+    def test_symlink_and_special_files(self):
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        original = outside / "original.txt"
+        original.write_text("private")
+        (self.root / "linked").symlink_to(outside, target_is_directory=True)
+        (self.root / "filelink").symlink_to(original)
+        os.link(original, self.root / "hardlink")
+        os.mkfifo(self.root / "pipe")
+        for path in ["linked/original.txt", "filelink", "hardlink", "pipe"]:
+            for op, extra in [("read", {}), ("write", {"content": "data"})]:
+                with self.subTest(path=path), self.assertRaises((OSError, ValueError)):
+                    self.preview(op, path=path, **extra)
+        self.assertEqual(self.execute("list")["entries"], [])
+
+    def test_invalid_size_binary_and_arguments(self):
+        for data in [b"hello\0", b"\xff", b"x" * (engine.MAX_FILE + 1)]:
+            (self.root / "invalid").write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.execute("read", path="invalid")
+            with self.assertRaises(ValueError):
+                self.preview("write", path="invalid", content="cannot overwrite")
+        for request in [{"tool": {}, "args": {}}, {"tool": "list", "args": [], "extra": 1},
+                        {"tool": "run", "args": {"argv": ["ls"]}},
+                        {"tool": "read", "args": {"path": "ok", "limit": True}}]:
+            with self.assertRaises(ValueError):
+                self.tools.preview(request)
+
+    def test_only_configured_argv_runs_in_workspace(self):
+        script = "import pathlib,sys;print(pathlib.Path.cwd().name,sys.argv[1]); sys.exit(7)"
+        self.tools = engine.Engine(self.root, {"check": [sys.executable, "-c", script, "a ; b"]})
+        for args in [{"task": "missing"}, {"task": "check", "args": ["untrusted"]}]:
+            with self.assertRaises(ValueError):
+                self.preview("run", **args)
+        preview, approved = self.preview("run", task="check")
+        self.assertIn('"a ; b"', preview["detail"])
+        result = self.tools.execute(approved)
+        self.assertEqual(result["output"].strip(), "project a ; b")
+        self.assertEqual(result["exit_code"], 7)
+        self.assertFalse(result["timed_out"])
+
+    def test_named_command_lookup_skips_workspace_and_relative_path(self):
+        program = "check-tool.exe" if os.name == "nt" else "check-tool"
+        (self.root / program).touch(mode=0o755)
+        installed = self.root.parent / "installed"
+        installed.mkdir()
+        (installed / program).touch(mode=0o755)
+        self.tools = engine.Engine(self.root, {"check": ["check-tool"]})
+        with patch.dict(os.environ, {"PATH": os.pathsep.join([".", str(self.root), str(installed)])}):
+            preview, _ = self.preview("run", task="check")
+            self.assertEqual(Path(json.loads(preview["detail"])[0]), installed / program)
+        with patch.dict(os.environ, {"PATH": os.pathsep.join([".", str(self.root)])}):
+            with self.assertRaises(ValueError):
+                self.preview("run", task="check")
+        self.tools = engine.Engine(self.root, {"check": ["./" + program]})
+        preview, _ = self.preview("run", task="check")
+        self.assertTrue(Path(json.loads(preview["detail"])[0]).samefile(self.root / program))
+
+    def test_read_only_files_stay_read_only(self):
+        path = self.root / "read-only.txt"
+        path.write_text("original")
+        path.chmod(0o444)
+        try:
+            with self.assertRaises(ValueError):
+                self.preview("write", path=path.name, content="new")
+            self.assertEqual(path.read_text(), "original")
+        finally:
+            path.chmod(0o644)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process group cleanup")
+    def test_child_holding_pipe_does_not_outlive_task(self):
+        marker = self.root / "marker"
+        child = "import pathlib,time; time.sleep(0.5); pathlib.Path('marker').touch()"
+        parent = "import subprocess,sys; subprocess.Popen([sys.executable,'-c',sys.argv[1]])"
+        self.tools = engine.Engine(self.root, {"check": [sys.executable, "-c", parent, child]})
+        result = self.execute("run", task="check")
+        self.assertTrue(result["output_truncated"])
+        time.sleep(0.6)
+        self.assertFalse(marker.exists())
+
+    def test_task_timeout_and_output_bound(self):
+        self.tools = engine.Engine(self.root, {
+            "busy": [sys.executable, "-c", "import time; time.sleep(20)"],
+            "large": [sys.executable, "-c", "print('x' * 90000)"],
+        })
+        with patch.object(engine, "TASK_TIMEOUT", 0.2):
+            self.assertTrue(self.execute("run", task="busy")["timed_out"])
+        result = self.execute("run", task="large")
+        self.assertTrue(result["output_truncated"])
+        self.assertEqual(len(result["output"]), engine.MAX_OUTPUT)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,81 @@
+import { deskPage, geminiPage } from "./pages.js";
+
+const context = document.getElementById("context");
+const feedback = document.getElementById("feedback");
+const buttons = [...document.querySelectorAll("button")];
+let tab;
+let pageUrl;
+let desk;
+
+function tell(message, error = false) {
+  feedback.textContent = message;
+  feedback.toggleAttribute("data-error", error);
+}
+
+async function pageCall(tabId, func, args) {
+  let frames;
+  try {
+    frames = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+  } catch {
+    throw new Error("页面已关闭、切换或未授权。请在已打开的工作台重新配对，然后在 Gemini 聊天页打开扩展。");
+  }
+  const message = frames[0]?.result;
+  if (!message || message.error) throw new Error(message?.error || "页面未响应，请重新打开扩展。");
+  return message;
+}
+
+async function initialize() {
+  [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  pageUrl = new URL(tab?.url || "about:blank");
+  ({ desk } = await chrome.storage.session.get("desk"));
+  if (pageUrl.protocol === "http:" && pageUrl.hostname === "127.0.0.1" &&
+      pageUrl.pathname === "/" && !pageUrl.search) {
+    document.getElementById("desk").hidden = false;
+    context.textContent = desk?.tabId === tab.id && desk.origin === pageUrl.origin
+      ? "此工作台已配对。可在 Gemini 聊天页打开扩展。" : "将当前标签页用于接收工具请求。";
+  } else if (pageUrl.origin === "https://gemini.google.com" &&
+      /^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/.test(pageUrl.pathname)) {
+    context.textContent = desk ? "已配对 " + desk.origin : "请先在本机工作台打开扩展并配对。";
+    document.getElementById("chat").hidden = !desk;
+  } else {
+    context.textContent = "请在本机工作台或 Gemini 官方聊天页面打开扩展。";
+  }
+}
+
+async function act(action) {
+  if (action === "pair") {
+    await pageCall(tab.id, deskPage, [pageUrl.origin, "pair"]);
+    desk = { tabId: tab.id, origin: pageUrl.origin };
+    await chrome.storage.session.set({ desk });
+    context.textContent = "已配对 " + desk.origin;
+    tell("请在 Gemini 聊天页面打开扩展。");
+    return;
+  }
+  if (!desk) throw new Error("请先配对工作台。");
+  if (action === "request") {
+    const { text } = await pageCall(tab.id, geminiPage, [pageUrl.pathname, "selection"]);
+    await pageCall(desk.tabId, deskPage, [desk.origin, "preview", text]);
+    const target = await chrome.tabs.get(desk.tabId);
+    await Promise.all([
+      chrome.tabs.update(target.id, { active: true }),
+      chrome.windows.update(target.windowId, { focused: true })
+    ]);
+    return;
+  }
+  const { text } = await pageCall(desk.tabId, deskPage, [desk.origin, action]);
+  await pageCall(tab.id, geminiPage, [pageUrl.pathname, "insert", text]);
+  tell("已插入聊天草稿，请检查后发送。");
+}
+
+buttons.forEach(button => button.addEventListener("click", async () => {
+  buttons.forEach(item => { item.disabled = true; });
+  tell("");
+  try {
+    await act(button.dataset.action);
+  } catch (error) {
+    tell(error.message, true);
+  } finally {
+    buttons.forEach(item => { item.disabled = false; });
+  }
+}));
+initialize().catch(() => tell("浏览器未能读取当前页面，请使用 Chrome 或 Edge 的常规窗口。", true));

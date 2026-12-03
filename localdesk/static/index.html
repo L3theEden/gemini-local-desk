@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN" data-localdesk="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Gemini Local Desk · 本地工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-row">
+      <div class="brand" lang="en"><span class="mark" aria-hidden="true">&gt;_</span>Gemini Local Desk</div>
+      <div id="connection" class="connection" role="status" data-state="waiting"><i></i><span id="connection-label">正在连接</span></div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <div>
+        <h1>本地工作台</h1>
+        <p>在这里审核 Gemini 的请求，把执行结果带回聊天。</p>
+      </div>
+      <a class="gemini-link" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">打开 Gemini 网页 <span aria-hidden="true">↗</span></a>
+    </div>
+
+    <div id="notice" class="notice" role="alert" hidden>
+      <span id="notice-text"></span>
+      <button id="retry" type="button" class="link-button" hidden>重新连接</button>
+    </div>
+
+    <div class="layout">
+      <aside aria-label="工作区与聊天设置">
+        <section class="panel workspace">
+          <h2><span class="folder-icon" aria-hidden="true"></span>当前工作区</h2>
+          <p id="workspace" class="path" dir="auto">正在读取目录…</p>
+          <details id="path-details" hidden>
+            <summary>查看完整路径</summary>
+            <pre id="workspace-path" dir="auto"></pre>
+          </details>
+          <dl class="capabilities">
+            <dt>文件工具</dt><dd>列出目录、读取、写入</dd>
+            <dt>可运行的任务</dt><dd id="task-list">—</dd>
+          </dl>
+        </section>
+        <section class="panel setup">
+          <h2>连接聊天</h2>
+          <p>在新聊天中发送工具说明，再告诉 Gemini 你要完成的任务。</p>
+          <button id="copy-prompt" class="button secondary" disabled>复制工具说明</button>
+          <details id="prompt-details" hidden>
+            <summary>查看工具说明</summary>
+            <pre id="desk-prompt" dir="auto"></pre>
+          </details>
+        </section>
+      </aside>
+
+      <div class="work">
+        <section class="panel editor" id="editor" aria-labelledby="editor-title">
+          <h2 id="editor-title"><label for="desk-request">Gemini 请求</label></h2>
+          <p id="input-help" class="description">粘贴 Gemini 的整段回复，或单独粘贴请求 JSON。</p>
+          <textarea id="desk-request" aria-describedby="input-help" rows="9" disabled spellcheck="false" autocomplete="off" autocapitalize="off" placeholder='{&#10;  "tool": "list",&#10;  "args": { "path": "." }&#10;}'></textarea>
+          <div class="action-row">
+            <small id="shortcut" class="shortcut" aria-hidden="true"></small>
+            <button id="desk-preview" class="button primary" disabled>预览请求 <span aria-hidden="true">→</span></button>
+          </div>
+        </section>
+
+        <section class="panel review" id="review" aria-labelledby="review-heading" hidden>
+          <div class="section-line"><h2 id="review-heading" tabindex="-1">确认操作</h2><span id="tool-label" class="tool-tag"></span></div>
+          <p id="review-title" class="review-title"></p>
+          <pre id="review-detail" class="output" dir="auto"></pre>
+          <div class="action-row">
+            <button id="cancel" class="button secondary">取消</button>
+            <button id="execute" class="button primary">确认执行</button>
+          </div>
+        </section>
+
+        <section class="panel result" id="result-panel" aria-labelledby="result-heading" hidden>
+          <div class="section-line"><h2 id="result-heading" tabindex="-1">执行结果</h2><button id="copy-result" class="button secondary">复制结果</button></div>
+          <p class="description">将结果发回同一段 Gemini 聊天，继续处理任务。</p>
+          <pre id="desk-result" class="output" dir="auto"></pre>
+        </section>
+      </div>
+    </div>
+    <footer><span id="version" lang="en"></span></footer>
+    <div id="feedback" role="status" class="feedback" hidden></div>
+    <dialog id="copy-dialog" aria-labelledby="dialog-title">
+      <h2 id="dialog-title">手动复制</h2>
+      <label for="copy-text">浏览器未能写入剪贴板，请复制下方已选中的文本。</label>
+      <textarea id="copy-text" rows="8" readonly spellcheck="false"></textarea>
+      <form method="dialog"><button class="button secondary">完成</button></form>
+    </dialog>
+  </main>
+</body>
+</html>
