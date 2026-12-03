@@ -26,7 +26,11 @@ const historyEl = document.querySelector("#history");
 window.sent = [];
 window.answer = (text, complete = true, prose = "") => {
   const turn = document.createElement("model-response");
-  const body = document.createElement("message-content");
+  const thoughts = document.createElement("model-thoughts");
+  thoughts.hidden = true;
+  const note = document.createElement("div"); note.className = "markdown-main-panel"; note.innerText = "thoughts";
+  thoughts.append(note); turn.append(thoughts);
+  const body = document.createElement("message-content"); body.className = "markdown-main-panel";
   const block = document.createElement("pre");
   block.textContent = text;
   if (prose) body.append(document.createTextNode(prose));
@@ -45,6 +49,8 @@ send.addEventListener("click", () => {
   hint.innerText = "你说 " + text.slice(0, 50); body.append(hint);
   const line = document.createElement("p"); line.className = "query-text-line"; line.innerText = text;
   body.append(line); turn.append(body); historyEl.append(turn);
+  // Gemini remounts prior bubbles when a new turn arrives.
+  for (const old of [...historyEl.children].slice(0, -1)) old.replaceWith(old.cloneNode(true));
   editor.replaceChildren(); send.disabled = true;
   if (text.includes("本次网页连接标识") && location.pathname === "/app") history.pushState({}, "", "/app/test-chat");
   try {

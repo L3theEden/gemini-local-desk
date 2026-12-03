@@ -105,8 +105,11 @@
   function requestText(model) {
     if (model.querySelector('[aria-busy="true"]') ||
         !model.querySelector('message-actions, response-footer, .response-footer, [data-test-id="response-footer"], button[aria-label="Good response" i], button[aria-label="回答得好"]')) return null;
-    const body = model.querySelector(".markdown-main-panel") ||
-      model.querySelector("message-content, .model-response-text, [data-message-content]");
+    const thoughts = 'model-thoughts, model-thoughts-v2, thoughts-module, [data-test-id="thoughts-container"], [aria-hidden="true"]';
+    const finalNodes = selector => findVisible(selector, model).filter(node => !node.closest(thoughts));
+    const panels = finalNodes(".markdown-main-panel");
+    if (panels.length > 1) return null;
+    const body = panels[0] || finalNodes("message-content, .model-response-text, [data-message-content]")[0];
     if (!body) return null;
     const blocks = [...body.querySelectorAll("pre")];
     let text;
@@ -159,6 +162,22 @@
     throw Error("聊天已切换，已停止自动往返。");
   }
 
+  function turnPosition(s, user) {
+    // Angular can remount the same bubble. Count turns after the witnessed
+    // handshake instead of treating a fresh DOM object as a fresh request.
+    if (!s.anchor?.isConnected) s.anchor = handshakeTurn(s);
+    if (!user || !s.anchor) return -1;
+    const turns = [...document.querySelectorAll(userSelector)];
+    return turns.indexOf(user) - turns.indexOf(s.anchor);
+  }
+  function pendingTurn(s, turn) {
+    const currentUser = last(userSelector);
+    const currentModel = last(modelSelector);
+    return currentUser && currentModel && turnPosition(s, currentUser) === turn.position &&
+      userText(currentUser) === turn.userText &&
+      !!(currentUser.compareDocumentPosition(currentModel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      requestText(currentModel) === turn.text;
+  }
   async function tick(s) {
     const user = last(userSelector);
     if (!checkRoute(s)) return;
@@ -170,11 +189,10 @@
       if (state.state === "stopped") throw Error("本机已停止连接。");
       if (s.pending) {
         const turn = s.pending;
-        if (!turn.user.isConnected || last(userSelector) !== turn.user ||
-            last(modelSelector) !== turn.model) throw Error("等待结果时聊天轮次已改变。");
+        if (!pendingTurn(s, turn)) throw Error("等待结果时聊天轮次已改变。");
         if (state.state === "pending") return;
         if (state.state !== "done" || state.id !== turn.id || typeof state.reply !== "string") throw Error("工作台返回了不同轮次。");
-        const sent = await send(s, state.reply, () => last(userSelector) === turn.user && last(modelSelector) === turn.model);
+        const sent = await send(s, state.reply, () => pendingTurn(s, turn));
         if (!sent) return;  // Leave a user-authored draft untouched and try after it is cleared.
         await rpc(s, "ack", {id: turn.id});
         s.pending = null;
@@ -188,13 +206,12 @@
         return;
       }
       s.echo = null;
-      s.anchor = echoed;
+      if (!s.anchor) s.anchor = echoed;
     }
-    if (s.anchor && !s.anchor.isConnected) throw Error("原聊天轮次已离开页面。");
-    if (!user || !s.anchor || (user !== s.anchor &&
-        !(s.anchor.compareDocumentPosition(user) & Node.DOCUMENT_POSITION_FOLLOWING))) return;
+    const position = turnPosition(s, user);
+    if (position < 0 || position <= s.processed) return;
     const model = last(modelSelector);
-    if (!model || s.oldModels.has(model) || s.handled.has(user) || busy() ||
+    if (!model || s.oldModels.has(model) || busy() ||
         !(user.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
     const text = requestText(model);
     if (!text) { s.candidate = null; return; }
@@ -205,8 +222,8 @@
     }
     if (now - s.candidate.since < 750) return;
     const id = crypto.randomUUID();
-    s.handled.add(user);
-    s.pending = {id, user, model};
+    s.processed = position;
+    s.pending = {id, position, userText: userText(user), text};
     await rpc(s, "request", {id, text});
   }
 
@@ -232,7 +249,7 @@
     const s = {id: msg.bridge, path: msg.path, bootstrap: true, nextPoll: 0,
       marker: "本次网页连接标识 " + crypto.randomUUID(), bootstrapUntil: Date.now() + 30000,
       oldUsers: new WeakSet(document.querySelectorAll(userSelector)),
-      oldModels: new WeakSet(document.querySelectorAll(modelSelector)), handled: new WeakSet()};
+      oldModels: new WeakSet(document.querySelectorAll(modelSelector)), processed: -1};
     session = s;
     try {
       const prompt = msg.prompt + "\n" + s.marker + "。";
