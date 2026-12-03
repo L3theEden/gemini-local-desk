@@ -4,15 +4,15 @@
 
 主程序是一个 Python 单文件包，使用 Python 3.9+ 和系统标准库。Mac App 通过 macOS 辅助功能连接，网页版通过可选扩展连接。两种方式都使用普通聊天和已有账号。
 
-[下载 v0.4.0](https://github.com/L3theEden/gemini-local-desk/releases/tag/v0.4.0) · [网页对话和异常处理](docs/agent-chat.md) · [Mac App 使用说明](docs/mac-app.md) · [网页扩展](extension/README.md) · [接入方式调研](docs/approach.md)
+[下载 v0.4.1](https://github.com/L3theEden/gemini-local-desk/releases/tag/v0.4.1) · [网页对话和异常处理](docs/agent-chat.md) · [Mac App 使用说明](docs/mac-app.md) · [网页扩展](extension/README.md) · [接入方式调研](docs/approach.md)
 
 ## 在一个项目里试用
 
 **在 Mac 上双击启动**
 
-下载并解压 [Mac 工作台](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.0/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command`，在弹出的窗口选择你想让 Gemini 介绍的项目文件夹。在工作台的工作区设置中可核对目录。需要本机已安装 Python 3.9 或更高版本。
+下载并解压 [Mac 工作台](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.1/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command`，在弹出的窗口选择你想让 Gemini 介绍的项目文件夹。在工作台的工作区设置中可核对目录。需要本机已安装 Python 3.9 或更高版本。
 
-也可以下载 [gemini-local-desk.pyz](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.0/gemini-local-desk.pyz)，在下载目录打开终端。把下面的示例路径换成要处理的项目目录。
+也可以下载 [gemini-local-desk.pyz](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.1/gemini-local-desk.pyz)，在下载目录打开终端。把下面的示例路径换成要处理的项目目录。
 
 **macOS 或 Linux**
 
@@ -41,7 +41,7 @@ py -3 .\gemini-local-desk.pyz "C:\work\project"
 
 ### 使用 Gemini 网页
 
-下载并解压 [v0.4.0 网页扩展](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.0/gemini-local-desk-extension.zip)，在桌面 Chrome 或 Edge 加载解压后的扩展目录。首次使用时，分别在本机工作台和目标 Gemini 聊天页打开扩展，按提示配对这两个标签页。回到工作台选择 **网页版**，输入要问的问题并发送。后续的提问、回答、审批和工具结果都可以在工作台处理。保留绑定的 Gemini 标签页。[扩展安装与操作说明](extension/README.md)
+下载并解压 [网页扩展](https://github.com/L3theEden/gemini-local-desk/releases/download/v0.4.1/gemini-local-desk-extension.zip)，在桌面 Chrome 或 Edge 加载解压后的扩展目录。首次使用时，分别在本机工作台和目标 Gemini 聊天页打开扩展，按提示配对这两个标签页。回到工作台选择 **网页版**，输入要问的问题并发送。后续的提问、回答、审批和工具结果都可以在工作台处理。保留绑定的 Gemini 标签页。[扩展安装与操作说明](extension/README.md)
 
 ### 四种批准方式
 
@@ -79,7 +79,7 @@ python3 gemini-local-desk.pyz "/path/to/project" --tasks "/path/to/tasks.json"
 | 工具 | 范围 |
 | --- | --- |
 | `context` | 读取根目录至多 32 项和一份 README 摘录（前 32 行，最多 3 KiB）。无可用 README 时，从 package.json、pyproject.toml、Cargo.toml 或 setup.cfg 中提取一份项目名称和描述。 |
-| `list` | 列出一层目录，最多返回 200 项；结果中标明是否截断。 |
+| `list` | 列出指定目录这一层的文件和子目录，最多返回 200 项。批准后，工作台直接展示条目；展开清单可查看更多。只有隐藏项或受保护项时，会提示没有可见条目。 |
 | `find` | 用 `*.py`、`src/**/*.ts` 等 glob 按路径查找项目中的文件和目录。 |
 | `grep` | 搜索固定文本，返回文件、行号、列号及匹配行摘录。可限制目录或文件类型、忽略大小写并翻页。 |
 | `read` | 读取 128 KiB 以内的 UTF-8 普通文件，支持按行分页。单次最多返回 32 KiB，结果包含下一页起始行或截断标记。 |

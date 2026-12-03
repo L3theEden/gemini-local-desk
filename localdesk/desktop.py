@@ -9,9 +9,9 @@ from .protocol import parse_bridge_request
 
 
 def workspace_followup(text):
-    return ('这是同一 Local Desk 项目中的后续问题。已有资料足够时直接回答。需要读取文件时，'
-            '请用实际相对路径单独回复 {"tool":"read","args":{"path":"文件名"}}，'
-            '工作台会按本次批准方式返回资料。\n\n' + text)
+    return ('这是同一 Local Desk 项目中的后续问题。查看目录用 {"tool":"list","args":{"path":"."}}，'
+            '读取文件用 {"tool":"read","args":{"path":"文件名"}}。需要工具时，填入实际相对路径，'
+            '单独发送完整请求并根据返回的内容作答。\n\n' + text)
 
 
 def open_mac_chat():

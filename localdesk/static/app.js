@@ -153,6 +153,7 @@ function notifyApproval() {
 }
 function clearManualResult() {
   $("result-panel").hidden = true; $("desk-result").textContent = ""; $("intro-text").textContent = "";
+  $("manual-directory-result").replaceChildren(); $("manual-directory-result").hidden = true;
 }
 function setTicket(next,origin) {
   if (ticket?.id === next?.id) return;
@@ -393,6 +394,12 @@ function projectQuestion(info) {
 }
 function showResult(response) {
   $("desk-result").textContent = JSON.stringify(response,null,2);
+  const directory = response.result?.tool === "list" && Array.isArray(response.result.entries);
+  const listing = $("manual-directory-result");
+  listing.replaceChildren();
+  if (directory) listing.append(ChatView.directoryView(response.result));
+  listing.hidden = !directory;
+  $("desk-result").hidden = directory;
   $("plain-intro").hidden = response.result?.tool !== "context";
   $("intro-text").textContent = response.result?.tool === "context" ? projectQuestion(response.result) : "";
   $("result-panel").hidden = false;

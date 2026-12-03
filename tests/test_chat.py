@@ -166,6 +166,56 @@ class ChatTests(unittest.TestCase):
         self.assertRaises(RequestError, self.tool, "native-1", "list")
         self.assertRaises(RequestError, self.api, "chat/history", after=0)
 
+    def test_list_history_keeps_empty_and_small_results(self):
+        self.connect()
+        self.api("policy", mode="read")
+        folder = self.root / "notes"
+        folder.mkdir()
+        (folder / ".env").touch()
+        for key, names in [("empty", []), ("small", ["sub", "记录.txt"])]:
+            with self.subTest(key=key):
+                if names:
+                    (folder / "sub").mkdir()
+                    (folder / "记录.txt").touch()
+                event = self.tool(key, "list", path="notes")
+                full = json.loads(event["reply"])["result"]
+                self.assertEqual(full["path"], "notes")
+                self.assertEqual([e["name"] for e in full["entries"]], names)
+                row = self.history()["messages"][-1]
+                self.assertFalse(row["result_truncated"])
+                self.assertEqual(json.loads(row["result"]), {"result": full})
+                self.call("ack", id=key)
+
+    def test_long_list_history_preserves_collected_count_scan_flag_and_whole_entries(self):
+        self.connect()
+        self.api("policy", mode="read")
+        folder = self.root / "notes"
+        folder.mkdir()
+        for start, end, collected in [(0, 150, 150), (150, 201, 200)]:
+            with self.subTest(total=end):
+                for i in range(start, end):
+                    (folder / (f"{i:03d}-" + "目录项" * 14 + ".txt")).touch()
+                event = self.tool(str(end), "list", path="notes")
+                full = json.loads(event["reply"])["result"]
+                self.assertEqual(len(full["entries"]), collected)
+                self.assertNotIn("entry_count", full)
+                row = self.history()["messages"][-1]
+                self.assertTrue(row["result_truncated"])
+                self.assertLessEqual(len(row["result"].encode("utf-8")), chat.MAX_TOOL_RESULT)
+                stored = json.loads(row["result"])["result"]
+                self.assertEqual((stored["tool"], stored["path"], stored["entry_count"]),
+                                 ("list", "notes", collected))
+                self.assertEqual(stored["truncated"], full["truncated"])
+                self.assertEqual(stored["truncated"], end > collected)
+                length = len(stored["entries"])
+                self.assertGreater(length, 0)
+                self.assertLess(length, collected)
+                self.assertEqual(stored["entries"], full["entries"][:length])
+                longer = {**stored, "entries": full["entries"][:length + 1]}
+                encoded = json.dumps({"result": longer}, ensure_ascii=False, separators=(",", ":"))
+                self.assertGreater(len(encoded.encode("utf-8")), chat.MAX_TOOL_RESULT)
+                self.call("ack", id=str(end))
+
     def test_command_preview_keeps_exit_and_valid_text_with_a_byte_limit(self):
         self.connect()
         self.api("policy", mode="all")

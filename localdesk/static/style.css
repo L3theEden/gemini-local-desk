@@ -141,7 +141,7 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .history-note {margin-top:16px}
 .message-state {text-align:right;margin-top:4px}
 .tool-card {border:1px solid var(--line);background:var(--paper);border-radius:14px;overflow:hidden}
-.tool-card summary {display:flex;align-items:center;gap:10px;min-height:53px;padding:10px 15px}
+.tool-card>summary {display:flex;align-items:center;gap:10px;min-height:53px;padding:10px 15px}
 .tool-icon,.approval-icon {display:grid;place-items:center;width:28px;height:28px;border-radius:8px;flex:none;background:var(--well);color:var(--secondary)}
 .tool-name {font-size:14px;font-weight:560;overflow-wrap:anywhere;min-width:0}
 .tool-status {margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--secondary)}
@@ -157,6 +157,23 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .output .addition,.output .deletion,.output .diff-line {display:block;min-height:1.55em}
 .output .addition {background:#38a16919;color:var(--aqua)}
 .output .deletion {background:#da646419;color:var(--danger)}
+.directory-heading,.directory-entry,.directory-more>summary {display:flex;align-items:center;gap:8px}
+.directory-heading {justify-content:space-between;margin:1px 0 7px}
+.directory-heading h3 {margin:0;font-size:13px;font-weight:600;color:var(--secondary)}
+.directory-heading>span,.directory-entry small {flex:none;font-size:11px;color:var(--muted)}
+.directory-entries {list-style:none;margin:0;padding:0;border-top:1px solid var(--soft-line)}
+.directory-entry {min-height:31px;padding:4px 3px;border-bottom:1px solid var(--soft-line)}
+.directory-entry svg,.directory-more svg {width:15px;height:15px;flex:none;color:var(--muted)}
+.directory-entry[data-type=dir] svg {color:var(--accent)}
+.directory-entry bdi {min-width:0;overflow-wrap:anywhere;font-size:13px}
+.directory-entry small {margin-left:auto}
+.directory-more>summary {width:max-content;max-width:100%;padding:6px 3px;color:var(--accent);font-size:12px}
+.directory-more svg {transition:transform .14s ease;color:inherit}
+.directory-more[open] svg {transform:rotate(180deg)}
+.directory-more[open] .directory-entry svg {transform:none}
+.directory-more>.directory-entries {max-height:min(38vh,320px);overflow:auto;overscroll-behavior:contain}
+.directory-result .directory-empty,.directory-result .directory-notice,.directory-hint {margin:7px 0;color:var(--muted);font-size:12px;line-height:1.6}
+.directory-hint {padding-left:10px;border-left:2px solid var(--line)}
 .tool-entry {margin-block:-7px}
 .approval {margin:9px 0 0;padding:15px;border:1px solid var(--warn-edge);border-radius:13px;background:var(--warn-bg)}
 .approval-title {display:flex;align-items:center;gap:8px;color:var(--amber);margin-bottom:8px}

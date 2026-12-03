@@ -15,6 +15,8 @@ async function run() {
   fs.mkdirSync(project);
   const notes = path.join(project, "notes.md");
   fs.writeFileSync(notes, "待校准\n");
+  fs.mkdirSync(path.join(project, "资料"));
+  fs.writeFileSync(path.join(project, ".hidden"), "");
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
   const tasks = path.join(directory, "tasks.json");
   fs.writeFileSync(tasks, JSON.stringify({check:[python, "-c", "print('calibration missing'); raise SystemExit(3)"]}));
@@ -71,6 +73,29 @@ async function run() {
       assert.fail("Message entered on the local page did not reach the peer");
     }
 
+    const directoryQuestion = await ask("列出当前目录下的文件和子目录");
+    const listRequest = JSON.stringify({tool:"list",args:{path:"."}});
+    await peer("request", {id:"list-root", text:listRequest});
+    await page.locator("#execute").waitFor();
+    assert.equal(await feed.locator(".directory-entry").count(), 0);
+    await page.locator("#execute").click();
+    const listing = JSON.parse((await completedTool("list-root")).reply).result;
+    assert.deepEqual(listing.entries, [{name:"资料",type:"dir"},{name:"notes.md",type:"file"}]);
+    const listingView = feed.locator(".directory-result");
+    await listingView.locator('[data-type="dir"]').filter({hasText:"资料"}).waitFor();
+    await listingView.locator('[data-type="file"]').filter({hasText:"notes.md"}).waitFor();
+    assert.equal(await listingView.getByText(".hidden").count(), 0);
+    await peer("ack", {id:"list-root"});
+    await peer("answer", {id:directoryQuestion, text:"找到了这两项。"});
+
+    const emptyQuestion = await ask("资料目录里有什么？");
+    await peer("request", {id:"list-empty", text:JSON.stringify({tool:"list",args:{path:"资料"}})});
+    await page.locator("#execute").click();
+    assert.deepEqual(JSON.parse((await completedTool("list-empty")).reply).result.entries, []);
+    await feed.locator(".directory-empty").filter({hasText:"此目录没有可见条目。"}).waitFor();
+    await peer("ack", {id:"list-empty"});
+    await peer("answer", {id:emptyQuestion, text:"资料目录里没有可见条目。"});
+
     await input.fill("把记录改为已校准");
     await input.dispatchEvent("keydown", {key:"Enter", code:"Enter", isComposing:true});
     assert.equal(await input.inputValue(), "把记录改为已校准");
@@ -122,6 +147,11 @@ async function run() {
     await peer("ack", {id:"write-1"});
     await peer("answer", {id:third, text:"保留原记录。"});
     assert.equal(fs.readFileSync(notes, "utf8"), "已校准\n");
+    const pathOnly = await ask("返回路径");
+    const toolCount = await feed.locator("details.tool-card").count();
+    await peer("answer", {id:pathOnly, text:'{"path":"."}'});
+    await feed.locator(".directory-hint").waitFor();
+    assert.equal(await feed.locator("details.tool-card").count(), toolCount);
     await peer("stop", {reason:"绑定的测试标签页已关闭。"});
     await page.getByText("绑定的测试标签页已关闭。", {exact:true}).first().waitFor();
     assert.deepEqual(errors, []);

@@ -45,20 +45,30 @@ def _clip(text, budget):
 
 def _history_result(result, reply):
     shown, truncated = _clip(reply, MAX_TOOL_RESULT)
-    if not truncated or result.get("tool") != "run" or not isinstance(result.get("output"), str):
-        return shown, truncated
+    if not truncated:
+        return shown, False
+    if result.get("tool") == "list" and isinstance(result.get("entries"), list):
+        compact = json.dumps({"result": result}, ensure_ascii=False, separators=(",", ":"))
+        if len(compact.encode("utf-8")) <= MAX_TOOL_RESULT:
+            return compact, False
+        field, values = "entries", result["entries"]
+        summary = {"tool": "list", "path": result["path"], "truncated": result["truncated"],
+                   "entry_count": len(values)}
+    elif result.get("tool") == "run" and isinstance(result.get("output"), str):
+        field, values = "output", result["output"]
+        summary = {key: result[key] for key in ("tool", "task", "exit_code", "timed_out",
+                                                "output_truncated", "cleanup_warning")
+                   if key in result}
+    else:
+        return shown, True
 
-    # Bound the serialized preview, including UTF-8 and JSON escape expansion.
-    # The transport retains the original reply, including its entire collected output.
-    summary = {key: result[key] for key in ("tool", "task", "exit_code", "timed_out",
-                                            "output_truncated", "cleanup_warning")
-               if key in result}
-    output = result["output"]
-
+    # Fit the largest complete prefix in the history, counting JSON escapes and UTF-8.
+    # The transport retains the original reply.
     def encode_prefix(length):
-        return json.dumps({"result": {**summary, "output": output[:length]}}, ensure_ascii=False)
+        return json.dumps({"result": {**summary, field: values[:length]}},
+                          ensure_ascii=False, separators=(",", ":"))
 
-    low, high = 0, min(len(output), MAX_TOOL_RESULT)
+    low, high = 0, min(len(values), MAX_TOOL_RESULT)
     while low < high:
         length = (low + high + 1) // 2
         if len(encode_prefix(length).encode("utf-8")) <= MAX_TOOL_RESULT:

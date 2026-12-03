@@ -110,6 +110,58 @@ const ChatView = (() => {
   }
   const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal"};
   const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",error:"未成功",expired:"已过期",stopped:"已停止"};
+  function directoryRows(entries) {
+    const list = node("ul","directory-entries");
+    for (const entry of entries) {
+      const dir = entry.type === "dir";
+      const row = node("li","directory-entry"), name = node("bdi","",reviewText(entry.name));
+      row.dataset.type = entry.type;
+      row.append(icon(dir ? "folder" : "file"), name, node("small","",dir ? "子目录" : "文件"));
+      list.append(row);
+    }
+    return list;
+  }
+  function directoryView(result, historyClipped=false) {
+    const panel = node("section","directory-result");
+    const heading = node("div","directory-heading");
+    heading.append(node("h3","","目录内容"));
+    panel.append(heading);
+    const entries = result?.entries;
+    if (!Array.isArray(entries)) {
+      panel.append(node("p","directory-notice","这条历史记录未保存完整的目录结果，可在原聊天查看。"));
+      return panel;
+    }
+    const total = result.entry_count ?? entries.length;
+    heading.append(node("span","",`本次返回 ${total} 项`));
+    if (entries.length) {
+      const maxVisible = 5;
+      panel.append(directoryRows(entries.slice(0,maxVisible)));
+      if (entries.length > maxVisible) {
+        const more = node("details","directory-more");
+        const summary = node("summary","",`其余 ${entries.length - maxVisible} 项`);
+        summary.prepend(icon("chevron"));
+        more.append(summary,directoryRows(entries.slice(maxVisible)));
+        panel.append(more);
+      }
+    } else {
+      const empty = historyClipped ? "历史预览中没有完整条目。" : result.truncated ? "本次扫描未找到可见条目。" : "此目录没有可见条目。";
+      panel.append(node("p","directory-empty",empty));
+    }
+    if (result.truncated) panel.append(node("p","directory-notice","已达到目录扫描或返回数量上限，可能还有其他条目。"));
+    if (historyClipped) panel.append(node("p","directory-notice",`聊天记录仅保留 ${entries.length} 项，可在原聊天查看本次返回的条目。`));
+    return panel;
+  }
+
+  function isPathOnly(text) {
+    const value = text.trim();
+    const fenced = /^```(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```$/i.exec(value);
+    try {
+      const data = JSON.parse(fenced ? fenced[1] : value);
+      return data !== null && typeof data === "object" && !Array.isArray(data) &&
+        Object.keys(data).length === 1 && typeof data.path === "string";
+    } catch { return false; }
+  }
+
   function toolCard(row) {
     const card = node("details","tool-card"), summary = node("summary"), glyph = node("span","tool-icon");
     glyph.append(icon(toolIcons[row.tool] || "file"));
@@ -117,6 +169,9 @@ const ChatView = (() => {
     badge.dataset.state = row.state;
     let result;
     try { result = JSON.parse(row.result).result; } catch { /* A shortened result remains available as plain text. */ }
+    const listed = row.tool === "list" && row.state === "executed" &&
+      (Array.isArray(result?.entries) || (!result && row.result_truncated));
+    if (listed) card.dataset.directory = "true";
     const exit = row.tool === "run" && Number.isInteger(result?.exit_code);
     const status = [result?.timed_out ? "执行超时" : "", exit ? "退出码 " + result.exit_code : ""]
       .filter(Boolean).join(" · ") || states[row.state] || row.state;
@@ -124,13 +179,14 @@ const ChatView = (() => {
     arrow.append(icon("chevron"));
     summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
     card.append(summary,body);
-    if (row.detail) {
+    if (row.detail && !listed) {
       const output = node("pre","output");
       detail(output,row.tool,row.detail);
       body.append(node("h3","","操作预览"),output);
       if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
     }
-    if (row.result) {
+    if (listed) body.append(directoryView(result,row.result_truncated));
+    else if (row.result) {
       const command = row.tool === "run" && typeof result?.output === "string";
       const raw = result?.error ?? (command ? result.output : null) ?? (result ? JSON.stringify(result,null,2) : row.result);
       body.append(node("h3","",command ? "命令输出" : "执行结果"),node("pre","output",reviewText(raw) || "（无输出）"));
@@ -143,9 +199,27 @@ const ChatView = (() => {
   }
   const cache = new Map();
   let scope;
+  // Keep disclosure choices across acknowledgements, polling and reloads in this tab.
+  // Save only opaque row IDs and booleans. A new chat starts with fresh choices.
+  const preferenceKey = "gemini-local-desk.disclosures";
+  let choices = {};
+  function loadChoices(id) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(preferenceKey));
+      return id && saved?.bridge === id ? saved.choices || {} : {};
+    } catch { return {}; }
+  }
+  document.getElementById("messages").addEventListener("click", event => {
+    const details = event.target.closest("summary")?.parentElement;
+    if (!details?.matches(".tool-card,.directory-more") || !scope) return;
+    const id = details.closest("[data-message-id]").dataset.messageId;
+    const key = details.matches(".tool-card") ? "card" : "more";
+    (choices[id] ??= {})[key] = !details.open;
+    try { sessionStorage.setItem(preferenceKey,JSON.stringify({bridge:scope,choices})); } catch { /* Memory still works. */ }
+  });
   function render(messages, bridge) {
     const container = document.getElementById("messages");
-    if (scope !== bridge?.id) { cache.clear(); container.replaceChildren(); scope = bridge?.id; }
+    if (scope !== bridge?.id) { cache.clear(); container.replaceChildren(); scope = bridge?.id; choices = loadChoices(scope); }
     const currentIds = new Set();
     for (const m of messages) {
       currentIds.add(m.id);
@@ -171,19 +245,26 @@ const ChatView = (() => {
       } else if (m.role === "assistant") {
         const label = node("div","author");
         label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
-        el.append(label,prose(m.text));
+        const pathOnly = !m.text_truncated && isPathOnly(m.text);
+        const content = pathOnly && !m.text.trim().startsWith("```") ? node("pre","output",m.text) : prose(m.text);
+        el.append(label,content);
+        if (pathOnly) el.append(node("p","directory-hint","这条回复只包含路径。要查看目录内容，可以让 Gemini 调用 list 工具。"));
         if (m.text_truncated) el.append(node("p","history-note","此回复仅显示部分内容。"));
       } else if (m.role === "tool") {
         const card = toolCard(m);
-        card.open = !!cached?.el.querySelector("details")?.open;
+        const previous = cached?.el.querySelector(".tool-card");
+        const listed = !!card.dataset.directory;
+        card.open = choices[m.id]?.card ?? (listed && !previous?.dataset.directory ? true : !!previous?.open);
+        const more = card.querySelector(".directory-more");
+        if (more) more.open = choices[m.id]?.more ?? !!previous?.querySelector(".directory-more")?.open;
         el.append(card);
       } else el.textContent = m.text;
       if (cached) cached.el.replaceWith(el);
       else container.append(el);
       cache.set(m.id,{signature,el});
     }
-    for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); }
+    for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
   }
   document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
-  return {render, detail, reviewText};
+  return {render, detail, reviewText, directoryView};
 })();
