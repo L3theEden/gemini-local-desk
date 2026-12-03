@@ -21,7 +21,7 @@
     <div class="hero">
       <div>
         <h1>本地工作台</h1>
-        <p>在这里审核 Gemini 的请求，把执行结果带回聊天。</p>
+        <p>连接一段 Gemini 聊天，选择它可以直接执行的操作。</p>
       </div>
       <a class="gemini-link" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">打开 Gemini 网页 <span aria-hidden="true">↗</span></a>
     </div>
@@ -45,19 +45,49 @@
             <dt>可运行的任务</dt><dd id="task-list">—</dd>
           </dl>
         </section>
-        <section class="panel setup">
-          <h2>连接聊天</h2>
-          <p>在新聊天中发送工具说明，再告诉 Gemini 你要完成的任务。</p>
+        <section class="panel policy" aria-labelledby="policy-title">
+          <h2 id="policy-title">本次会话的批准方式</h2>
+          <fieldset id="policy-options" disabled>
+            <legend class="sr-only">选择自动批准的范围</legend>
+            <label><input type="radio" name="policy" value="ask" checked><span>每次批准<small>每条工具请求都等你确认</small></span></label>
+            <label><input type="radio" name="policy" value="read"><span>只读批准<small>自动列目录、读文件</small></span></label>
+            <label><input type="radio" name="policy" value="write"><span>读写批准<small>自动读写文件，命令仍需确认</small></span></label>
+            <label><input type="radio" name="policy" value="all"><span>全部允许<small>自动读写及运行已配置的任务</small></span></label>
+          </fieldset>
+        </section>
+      </aside>
+
+      <div class="work">
+        <section class="panel bridge" aria-labelledby="bridge-title">
+          <div class="section-line">
+            <h2 id="bridge-title">自动连接聊天</h2>
+            <span id="bridge-state" role="status">尚未连接</span>
+          </div>
+          <div id="bridge-setup">
+            <div id="mac-setup" hidden>
+              <p class="description">先在 Gemini Mac App 打开一个空白聊天。连接后，直接在那段聊天里提问，工具结果会自动发回。</p>
+              <button type="button" id="mac-start" class="button primary">连接 Gemini Mac App</button>
+            </div>
+            <p class="description" id="web-setup">使用网页版时，在此标签页点 Local Desk 扩展配对，再到 Gemini 聊天页启动自动连接。</p>
+          </div>
+          <div id="bridge-live" hidden>
+            <p class="description" id="bridge-help"></p>
+            <label class="notify" id="notify-option" hidden><input type="checkbox" id="notify-pending"> 有待审请求时显示桌面提醒</label>
+            <button type="button" id="bridge-stop" class="button secondary">停止自动连接</button>
+          </div>
+          <p class="last-action" id="bridge-last" hidden></p>
+          <p class="notice" role="alert" id="bridge-error" hidden></p>
+        </section>
+
+        <details class="panel manual" id="manual-panel">
+          <summary>手动传递请求</summary>
+          <p class="description">也可以把工具说明发进聊天，将回复粘到这里处理。</p>
           <button id="copy-prompt" class="button secondary" disabled>复制工具说明</button>
           <details id="prompt-details" hidden>
             <summary>查看工具说明</summary>
             <pre id="desk-prompt" dir="auto"></pre>
           </details>
-        </section>
-      </aside>
-
-      <div class="work">
-        <section class="panel editor" id="editor" aria-labelledby="editor-title">
+        <section class="editor" id="editor" aria-labelledby="editor-title">
           <h2 id="editor-title"><label for="desk-request">Gemini 请求</label></h2>
           <p id="input-help" class="description">粘贴 Gemini 的整段回复，或单独粘贴请求 JSON。</p>
           <textarea id="desk-request" aria-describedby="input-help" rows="9" disabled spellcheck="false" autocomplete="off" autocapitalize="off" placeholder='{&#10;  "tool": "list",&#10;  "args": { "path": "." }&#10;}'></textarea>
@@ -66,6 +96,8 @@
             <button id="desk-preview" class="button primary" disabled>预览请求 <span aria-hidden="true">→</span></button>
           </div>
         </section>
+
+        </details>
 
         <section class="panel review" id="review" aria-labelledby="review-heading" hidden>
           <div class="section-line"><h2 id="review-heading" tabindex="-1">确认操作</h2><span id="tool-label" class="tool-tag"></span></div>
@@ -79,7 +111,7 @@
 
         <section class="panel result" id="result-panel" aria-labelledby="result-heading" hidden>
           <div class="section-line"><h2 id="result-heading" tabindex="-1">执行结果</h2><button id="copy-result" class="button secondary">复制结果</button></div>
-          <p class="description">将结果发回同一段 Gemini 聊天，继续处理任务。</p>
+          <p class="description">手动传递时，可复制结果发回原聊天。</p>
           <pre id="desk-result" class="output" dir="auto"></pre>
         </section>
       </div>

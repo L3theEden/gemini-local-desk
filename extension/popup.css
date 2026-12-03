@@ -16,3 +16,8 @@ button:hover { background: #e7f2eb; }
 button:focus-visible { outline: 2px solid #23765f; outline-offset: 1px; }
 button:disabled { opacity: .5; cursor: progress; }
 #feedback[data-error] { color: #963313; }
+[hidden] { display: none !important; }
+#start { background: #175a42; color: #fff; text-align: center; }
+#stop { border-color: #b98879; color: #823e29; text-align: center; }
+details { margin-top: 14px; }
+summary { cursor: pointer; }

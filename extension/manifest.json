@@ -1,12 +1,20 @@
 {
   "manifest_version": 3,
   "name": "Gemini Local Desk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minimum_chrome_version": "102",
-  "description": "在 Gemini 聊天和已配对的本机工作台之间传递选中的请求、工具说明与结果。",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "description": "连接 Gemini 官方聊天与本机工作台，按工作台授权自动传递新请求和结果。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
   "action": {
     "default_title": "Gemini Local Desk",
     "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
   }
 }

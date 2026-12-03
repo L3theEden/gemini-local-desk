@@ -65,3 +65,28 @@ export function geminiPage(expectedPath, action, text) {
   }
   return { ok: true };
 }
+
+// Only the paired desk page owns the localhost credential. The isolated script
+// passes messages through DOM events and returns a single matching reply.
+export async function bridgePage(origin, action, body) {
+  if (location.origin !== origin || location.hostname !== "127.0.0.1" ||
+      location.protocol !== "http:" || location.pathname !== "/" || location.search ||
+      document.documentElement.dataset.localdesk !== "1") return {error: "配对的工作台已关闭或更换。"};
+  const nonce = crypto.randomUUID();
+  return new Promise(resolve => {
+    const finish = result => {
+      clearTimeout(timer);
+      document.removeEventListener("localdesk-web-response", receive);
+      resolve(result);
+    };
+    const receive = event => {
+      if (typeof event.detail !== "string") return;
+      let result;
+      try { result = JSON.parse(event.detail); } catch { return; }
+      if (result.nonce === nonce) finish(result.error ? {error: result.error} : {data: result.data});
+    };
+    const timer = setTimeout(() => finish({error: "工作台响应超时，请检查工作台版本和运行状态。"}), 42000);
+    document.addEventListener("localdesk-web-response", receive);
+    document.dispatchEvent(new CustomEvent("localdesk-web-request", {detail: JSON.stringify({nonce, action, body})}));
+  });
+}

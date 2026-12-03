@@ -4,6 +4,7 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__
+from .desktop import DesktopBridge
 from .engine import Engine
 from .protocol import decode
 from .server import DeskServer
@@ -39,6 +40,7 @@ def main():
         server = DeskServer(engine, root, tasks, args.port)
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(2, f"启动失败：{exc}\n")
+    desktop = DesktopBridge(server)
     with server:
         url = f"{server.origin}/#{server.token}"
         print(f"Gemini Local Desk {__version__}\n工作区  {root}\n{url}\n按 Ctrl+C 结束会话。", flush=True)
@@ -51,6 +53,8 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            desktop.close()
 
 
 if __name__ == "__main__":

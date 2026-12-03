@@ -27,7 +27,18 @@ async function pageCall(tabId, func, args) {
 async function initialize() {
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   pageUrl = new URL(tab?.url || "about:blank");
-  ({ desk } = await chrome.storage.session.get("desk"));
+  const state = await chrome.storage.session.get(["desk", "active", "lastStop"]);
+  desk = state.desk;
+  document.getElementById("stop").hidden = !state.active;
+  if (state.active) {
+    context.textContent = state.active.tabId === tab.id
+      ? "本聊天已连接。工具按工作台设置执行，结果会自动发回这里。"
+      : "已有聊天正在自动往返。";
+    document.getElementById("desk").hidden = true;
+    document.getElementById("chat").hidden = true;
+    return;
+  }
+  if (state.lastStop) tell(state.lastStop);
   if (pageUrl.protocol === "http:" && pageUrl.hostname === "127.0.0.1" &&
       pageUrl.pathname === "/" && !pageUrl.search) {
     document.getElementById("desk").hidden = false;
@@ -43,6 +54,13 @@ async function initialize() {
 }
 
 async function act(action) {
+  if (action === "start" || action === "stop") {
+    const result = await chrome.runtime.sendMessage({command: action, tabId: tab.id, path: pageUrl.pathname});
+    if (result?.error || !result?.data?.ok) throw Error(result?.error || "连接未响应。");
+    await initialize();
+    tell(action === "start" ? "已发送工具说明，自动往返已开启。" : "已停止自动往返。");
+    return;
+  }
   if (action === "pair") {
     await pageCall(tab.id, deskPage, [pageUrl.origin, "pair"]);
     desk = { tabId: tab.id, origin: pageUrl.origin };

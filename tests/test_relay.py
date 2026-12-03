@@ -1,0 +1,239 @@
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from localdesk.engine import Engine
+from localdesk.server import DeskServer, RequestError
+
+
+def request(tool, **args):
+    return json.dumps({"tool": tool, "args": args})
+
+
+class RelayTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        tasks = {"check": [sys.executable, "-I", "-c", "print('ready')"]}
+        self.desk = DeskServer(Engine(self.root, tasks), self.root, tasks)
+        self.addCleanup(self.desk.server_close)
+
+    def api(self, route, **body):
+        return self.desk.dispatch("/api/" + route, body)
+
+    def start(self):
+        return self.api("bridge/start", kind="web")["id"]
+
+    def send(self, bridge, message, tool, **args):
+        return self.api("bridge/request", bridge=bridge, id=message, text=request(tool, **args))
+
+    def test_manual_modes_and_nonretroactive_policy(self):
+        self.assertEqual(self.api("session")["mode"], "ask")
+        old = self.api("preview", text=request("write", path="a", content="new"))
+        self.assertEqual(old["source"], "manual")
+        self.api("policy", mode="read")
+        self.assertIn("result", self.api("preview", text=request("list")))
+        second = self.api("preview", text=request("write", path="b", content="second"))
+        self.api("policy", mode="write")
+        self.assertFalse((self.root / "a").exists())
+        self.assertFalse((self.root / "b").exists())
+        auto = self.api("preview", text=request("write", path="c", content="auto"))
+        self.assertEqual(auto["result"]["bytes_written"], 4)
+        pending = self.api("preview", text=request("run", task="check"))
+        self.assertIn("id", pending)
+        self.api("policy", mode="all")
+        result = self.api("preview", text=request("run", task="check"))
+        self.assertEqual(result["result"]["output"].strip(), "ready")
+        self.api("execute", id=old["id"])
+        self.api("cancel", id=second["id"])
+        self.assertTrue((self.root / "a").exists())
+        with self.assertRaises(ValueError):
+            self.api("preview", text=request("run", task="x"))
+        with self.assertRaises(RequestError):
+            self.api("policy", mode=["all"])
+
+    def test_approval_return_ack_and_replay(self):
+        bridge = self.start()
+        self.assertEqual(self.api("session")["bridge"], {"id": bridge, "kind": "web"})
+        with self.assertRaises(RequestError):
+            self.start()
+        text = request("write", path="foo.txt", content="42")
+        body = {"bridge": bridge, "id": "msg-1", "text": text}
+        first = self.api("bridge/request", **body)
+        self.assertEqual(first, self.api("bridge/request", **body))
+        self.assertEqual(first["preview"]["source"], "web")
+        self.assertFalse((self.root / "foo.txt").exists())
+        with self.assertRaises(RequestError):
+            self.send(bridge, "msg-1", "list")
+        with self.assertRaises(RequestError):
+            self.send(bridge, "msg-2", "list")
+        with self.assertRaises(RequestError):
+            self.api("bridge/ack", bridge=bridge, id="msg-1")
+        self.api("policy", mode="all")
+        self.assertEqual(self.api("bridge/status", bridge=bridge)["state"], "pending")
+        approved = self.api("execute", id=first["preview"]["id"])
+        completed = self.api("bridge/request", **body)
+        self.assertEqual(json.loads(completed["reply"]), approved)
+        with self.assertRaises(RequestError):
+            self.api("execute", id=first["preview"]["id"])
+        summary = self.api("overview")
+        self.assertNotIn("prompt", summary)
+        self.assertNotIn("reply", summary["bridge"]["status"])
+        self.assertEqual(summary["bridge"]["status"]["last"]["outcome"], "executed")
+        self.api("bridge/ack", bridge=bridge, id="msg-1")
+        self.api("bridge/ack", bridge=bridge, id="msg-1")
+        self.assertEqual(self.api("bridge/status", bridge=bridge)["state"], "idle")
+        self.assertRaises(RequestError, self.api, "bridge/request", **body)
+        self.assertEqual(self.send(bridge, "msg-2", "read", path="foo.txt")["state"], "done")
+        self.api("bridge/ack", bridge=bridge, id="msg-1")
+        self.assertEqual(self.api("bridge/status", bridge=bridge)["id"], "msg-2")
+
+    def test_cancellation_expiry_and_failed_tool_become_replies(self):
+        bridge = self.start()
+        first = self.send(bridge, "first", "list")
+        self.api("cancel", id=first["preview"]["id"])
+        status = self.api("bridge/status", bridge=bridge)
+        self.assertTrue(json.loads(status["reply"])["result"]["cancelled"])
+        self.api("bridge/ack", bridge=bridge, id="first")
+        self.desk.ttl = 0
+        expired = self.send(bridge, "second", "list")
+        with self.assertRaises(RequestError):
+            self.api("execute", id=expired["preview"]["id"])
+        self.assertEqual(self.api("bridge/status", bridge=bridge)["last"]["outcome"], "expired")
+        self.api("bridge/ack", bridge=bridge, id="second")
+        bad = self.send(bridge, "third", "run", task="missing")
+        self.assertIn("error", json.loads(bad["reply"])["result"])
+        self.api("bridge/ack", bridge=bridge, id="third")
+
+        self.desk.ttl = 300
+        file = self.root / "conflict.txt"
+        file.write_text("old")
+        conflict = self.send(bridge, "fourth", "write", path=file.name, content="approved")
+        file.write_text("user edit")
+        outcome = self.api("execute", id=conflict["preview"]["id"])
+        self.assertIn("error", outcome["result"])
+        self.assertEqual(json.loads(self.api("bridge/status", bridge=bridge)["reply"]), outcome)
+        self.assertEqual(file.read_text(), "user edit")
+
+    def test_stop_revokes_only_that_bridge_and_bounds_replay_history(self):
+        manual = self.api("preview", text=request("list"))["id"]
+        prior = self.start()
+        ticket = self.send(prior, "a", "list")["preview"]["id"]
+        self.api("bridge/stop", bridge=prior)
+        self.assertEqual(self.api("bridge/status", bridge=prior)["state"], "stopped")
+        with self.assertRaises(RequestError):
+            self.api("execute", id=ticket)
+        self.assertIn("result", self.api("execute", id=manual))
+        bridge = self.start()
+        self.desk.bridge.max_turns = 1
+        self.api("policy", mode="read")
+        result = self.send(bridge, "a", "list")
+        self.assertEqual(result, self.send(bridge, "a", "list"))
+        self.api("bridge/ack", bridge=bridge, id="a")
+        with self.assertRaises(RequestError) as full:
+            self.send(bridge, "b", "list")
+        self.assertEqual(full.exception.status, 429)
+        with self.assertRaises(RequestError):
+            self.send(prior, "stale", "list")
+        self.desk.fail_bridge(prior, "late error")
+        self.assertIsNone(self.api("overview")["bridge_error"])
+        self.assertEqual(self.api("overview")["bridge"]["id"], bridge)
+
+    def test_automatic_transport_requires_standalone_request(self):
+        bridge = self.start()
+        self.api("policy", mode="all")
+        text = "这是一个示例：\n```json\n" + request("write", path="example", content="data") + "\n```"
+        with self.assertRaises(ValueError):
+            self.api("bridge/request", bridge=bridge, id="sample", text=text)
+        self.assertFalse((self.root / "example").exists())
+        self.assertEqual(self.api("bridge/status", bridge=bridge)["state"], "idle")
+        self.assertIn("result", self.api("preview", text=text))
+
+    def test_tool_failure_keeps_bridge_recoverable(self):
+        bridge = self.start()
+        self.api("policy", mode="read")
+        with patch.object(self.desk.engine, "execute", side_effect=RuntimeError("internal detail")):
+            reply = self.send(bridge, "broken", "list")
+        self.assertEqual(reply["state"], "done")
+        self.assertNotIn("internal detail", reply["reply"])
+        self.assertIn("error", json.loads(reply["reply"])["result"])
+        self.api("bridge/ack", bridge=bridge, id="broken")
+        good = self.send(bridge, "later", "list")
+        self.assertIn("entries", json.loads(good["reply"])["result"])
+
+    def test_queued_and_in_flight_operations_do_not_reply_after_stop(self):
+        self.api("policy", mode="all")
+        bridge = self.start()
+        # An accepted operation waiting behind another command cannot start after stop.
+        with ThreadPoolExecutor(1) as pool:
+            with self.desk.execution_lock:
+                future = pool.submit(self.send, bridge, "x", "write", path="x", content="x")
+                deadline = time.monotonic() + 3
+                while not self.api("bridge/status", bridge=bridge).get("running"):
+                    if time.monotonic() > deadline:
+                        self.fail("operation was not queued")
+                    time.sleep(0.01)
+                self.api("bridge/stop", bridge=bridge)
+            self.assertRaises(RequestError, future.result)
+        self.assertFalse((self.root / "x").exists())
+
+        bridge = self.start()
+        started, resume = threading.Event(), threading.Event()
+
+        def running(_state):
+            started.set()
+            resume.wait(3)
+            return {"private": "old result"}
+
+        with patch.object(self.desk.engine, "execute", side_effect=running), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.send, bridge, "y", "list")
+            self.assertTrue(started.wait(3))
+            try:
+                replay = self.send(bridge, "y", "list")
+                self.assertTrue(replay["running"])
+                self.api("bridge/stop", bridge=bridge)
+                new = self.start()
+            finally:
+                resume.set()
+            self.assertRaises(RequestError, future.result)
+        status = self.api("bridge/status", bridge=new)
+        self.assertEqual(status["state"], "idle")
+        self.assertNotIn("reply", status)
+
+    def test_callbacks_diagnostics_and_mac_availability(self):
+        self.assertFalse(self.api("session")["mac_available"])
+        stops = []
+        self.desk.on_bridge_stop = lambda kind, key: stops.append((kind, key))
+
+        def start(kind, key, prompt):
+            self.assertIn("list", prompt)
+            self.assertEqual(self.api("bridge/status", bridge=key)["kind"], kind)
+            raise RuntimeError("无法定位应用窗口")
+
+        with patch.object(sys, "platform", "darwin"):
+            self.desk.on_bridge_start = start
+            self.assertTrue(self.api("session")["mac_available"])
+            with self.assertRaises(RequestError):
+                self.api("bridge/start", kind="mac")
+            self.assertEqual(self.api("overview")["bridge_error"], "无法定位应用窗口")
+            self.assertIsNone(self.api("session")["bridge"])
+            self.assertEqual(stops[0][0], "mac")
+            self.desk.on_bridge_start = lambda *_: None
+            live = self.api("bridge/start", kind="mac")["id"]
+            self.assertIsNone(self.api("session")["bridge_error"])
+            old = self.send(live, "read", "list")["preview"]["id"]
+            self.desk.fail_bridge(live, "聊天窗口已关闭")
+            self.assertEqual(self.api("overview")["bridge_error"], "聊天窗口已关闭")
+            self.assertRaises(RequestError, self.api, "execute", id=old)
+            self.assertEqual(stops[-1], ("mac", live))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,10 +6,18 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 
 def main():
     archive = (Path(__file__).resolve().parents[1] / "dist/gemini-local-desk.pyz").resolve()
+    with ZipFile(archive) as app:
+        for module in ("desktop", "mac_chat", "mac_ax", "relay"):
+            assert f"localdesk/{module}.py" in app.namelist(), module
+    with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
+        manifest = json.loads(ext.read("manifest.json"))
+        for asset in (manifest["background"]["service_worker"], "watcher.js", "pages.js"):
+            assert ext.read(asset), asset
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "示例项目"
         root.mkdir()
@@ -35,6 +43,15 @@ def main():
             preview = api("preview", {"text": json.dumps(request)})
             result = api("execute", {"id": preview["id"]})
             assert result["result"]["text"] == "standalone ✓"
+            assert api("overview", {})["mode"] == "ask"
+            api("policy", {"mode": "read"})
+            bridge = api("bridge/start", {"kind": "web"})["id"]
+            received = api("bridge/request", {"bridge": bridge, "id": "first",
+                                              "text": json.dumps(request)})
+            assert json.loads(received["reply"])["result"]["text"] == "standalone ✓"
+            api("bridge/ack", {"bridge": bridge, "id": "first"})
+            assert api("bridge/status", {"bridge": bridge})["state"] == "idle"
+            api("bridge/stop", {"bridge": bridge})
         finally:
             child.terminate()
             child.wait(timeout=5)

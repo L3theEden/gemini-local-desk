@@ -1,0 +1,105 @@
+"""One live chat, one outstanding turn. DeskServer owns synchronization."""
+
+import hashlib
+import json
+import secrets
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+class RequestError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+POLICIES = {
+    "ask": frozenset(),
+    "read": frozenset({"list", "read"}),
+    "write": frozenset({"list", "read", "write"}),
+    "all": frozenset({"list", "read", "write", "run"}),
+}
+
+
+@dataclass
+class Turn:
+    id: str
+    fingerprint: bytes
+    tool: str
+    title: str
+    preview: Optional[dict] = None
+    reply: Optional[str] = None
+
+    def snapshot(self):
+        if self.reply is not None:
+            return {"state": "done", "id": self.id, "reply": self.reply}
+        if self.preview is not None:
+            return {"state": "pending", "id": self.id, "preview": dict(self.preview)}
+        return {"state": "pending", "id": self.id, "running": True}
+
+
+@dataclass
+class Bridge:
+    kind: str
+    id: str = field(default_factory=lambda: secrets.token_urlsafe(24))
+    stopped: bool = False
+    turn: Optional[Turn] = None
+    seen: set = field(default_factory=set)
+    last: Optional[dict] = None
+    max_turns = 1024
+
+    def start_turn(self, message_id, text):
+        if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
+            raise RequestError(400, "模型回复需要有效的消息 ID。")
+        if not isinstance(text, str) or not 1 <= len(text) <= 1024 * 1024:
+            raise RequestError(400, "工具请求不是有效的文本。")
+        fingerprint = hashlib.sha256(text.encode("utf-8")).digest()
+        if self.turn and self.turn.id == message_id:
+            if self.turn.fingerprint != fingerprint:
+                raise RequestError(409, "同一消息 ID 的请求内容已改变。")
+            return self.turn.snapshot(), fingerprint
+        if message_id in self.seen:
+            raise RequestError(409, "这个请求已完成回传。")
+        if self.turn:
+            raise RequestError(409, "上一个工具请求尚未完成回传。")
+        if len(self.seen) >= self.max_turns:
+            # Never evict identifiers from a live bridge: replays must stay inert.
+            raise RequestError(429, "本次桥接已达到消息上限，请停止后重新连接。")
+        return None, fingerprint
+
+    def finish(self, result, outcome):
+        turn = self.turn
+        turn.preview = None
+        turn.reply = json.dumps({"result": result}, ensure_ascii=False)
+        self.last = {"tool": turn.tool[:64], "title": turn.title[:240], "outcome": outcome}
+
+    def status(self, mode):
+        status = {"bridge": self.id, "kind": self.kind, "mode": mode,
+                  "state": "stopped" if self.stopped else "idle"}
+        if self.turn:
+            status.update(self.turn.snapshot())
+        if self.last:
+            status["last"] = dict(self.last)
+        return status
+
+    def ack(self, message_id):
+        if not isinstance(message_id, str) or message_id not in self.seen:
+            raise RequestError(409, "回执与已收到的消息不匹配。")
+        if self.turn and self.turn.id == message_id:
+            if self.turn.reply is None:
+                raise RequestError(409, "工具请求还没有可回传的结果。")
+            self.turn = None
+        return {"ok": True}
+
+
+@dataclass
+class Operation:
+    state: object
+    tool: str
+    bridge: Optional[Bridge] = None
+
+
+@dataclass
+class Ticket:
+    expires: float
+    operation: Operation

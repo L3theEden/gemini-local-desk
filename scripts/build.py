@@ -21,7 +21,8 @@ def main():
                           filter=include_app, compressed=True)
     extension = DIST / "gemini-local-desk-extension.zip"
     with zipfile.ZipFile(extension, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in ("manifest.json", "pages.js", "popup.html", "popup.css", "popup.js", "README.md"):
+        for name in ("manifest.json", "pages.js", "popup.html", "popup.css", "popup.js",
+                     "watcher.js", "worker.js", "README.md"):
             archive.write(ROOT / "extension" / name, name)
     checksums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in (app, extension)]
     (DIST / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="ascii")

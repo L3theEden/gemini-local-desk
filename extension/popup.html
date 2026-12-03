@@ -9,13 +9,18 @@
   <body>
     <header><strong>Gemini Local Desk</strong></header>
     <p id="context"></p>
+    <button id="stop" data-action="stop" hidden>停止自动往返</button>
     <div id="desk" hidden>
       <button data-action="pair">配对此工作台</button>
     </div>
     <div id="chat" hidden>
-      <button data-action="prompt">插入工具说明</button>
-      <button data-action="request">将选中请求送审</button>
-      <button data-action="result">插入最近结果</button>
+      <button id="start" data-action="start">连接并自动发送工具说明</button>
+      <details>
+        <summary>手动传递</summary>
+        <button data-action="prompt">插入工具说明</button>
+        <button data-action="request">将选中请求送审</button>
+        <button data-action="result">插入最近结果</button>
+      </details>
     </div>
     <p id="feedback" role="status" aria-live="polite"></p>
   </body>

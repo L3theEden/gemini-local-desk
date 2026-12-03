@@ -22,14 +22,26 @@ const token = takeSessionToken();
 let phase = "connecting";
 let previewId = null;
 let feedbackTimer;
+let reviewSource = null;
+let bridge = null;
+let mode = "ask";
+let ready = false;
+let policyBusy = false;
+let bridgeBusy = false;
+let refreshBusy = false;
+let revision = 0;
+const normalTitle = document.title;
+let lastNotification = null;
+
 
 function setPhase(next) {
   phase = next;
   const reviewing = ["review", "executing", "cancelling"].includes(phase);
   const busy = ["connecting", "previewing", "executing", "cancelling"].includes(phase);
-  requestText.disabled = phase !== "editing";
+  requestText.disabled = phase !== "editing" || !!bridge || policyBusy;
   previewButton.disabled = requestText.disabled || !requestText.value.trim();
-  previewButton.firstChild.textContent = phase === "previewing" ? "正在预览…" : "预览请求 ";
+  previewButton.firstChild.textContent = phase === "previewing" ? "正在处理…" : (mode === "ask" ? "预览请求 " : "处理请求 ");
+  byId("shortcut").textContent = (/Mac/.test(navigator.platform) ? "⌘" : "Ctrl") + " + Enter " + (mode === "ask" ? "预览" : "处理");
   byId("editor").hidden = reviewing;
   byId("editor").setAttribute("aria-busy", String(phase === "previewing"));
   reviewPanel.hidden = !reviewing;
@@ -37,8 +49,11 @@ function setPhase(next) {
   byId("execute").disabled = phase !== "review";
   byId("execute").textContent = phase === "executing" ? "正在执行…" : "确认执行";
   byId("cancel").disabled = phase !== "review";
-  byId("cancel").textContent = phase === "cancelling" ? "正在取消…" : "取消";
+  byId("cancel").textContent = phase === "cancelling" ? "正在取消…" : (reviewSource === "bridge" ? "拒绝" : "取消");
   byId("copy-prompt").disabled = !promptText.textContent;
+  byId("policy-options").disabled = !ready || policyBusy;
+  byId("mac-start").disabled = !ready || bridgeBusy || policyBusy || reviewing || busy;
+  byId("bridge-stop").disabled = !ready || bridgeBusy;
 }
 
 function connection(state, label) {
@@ -85,6 +100,7 @@ async function api(action, body) {
 
 function reportError(error, prefix = "") {
   if ([401, 403].includes(error.status)) {
+    ready = false;
     previewId = null;
     promptText.textContent = "";
     resultText.textContent = "";
@@ -127,8 +143,12 @@ async function connect() {
     }
     if (!session.tasks.length) taskList.textContent = "未配置";
     connection("ok", "本地已连接");
+    ready = true;
     setPhase("editing");
+    applyOverview(session);
+    refreshOverview();
   } catch (error) {
+    ready = false;
     setPhase("disconnected");
     byId("workspace").textContent = "等待会话";
     connection("error", "未连接");
@@ -162,19 +182,18 @@ function showDetail(tool, detail) {
 }
 
 async function preview() {
-  if (phase !== "editing" || !requestText.value.trim()) return;
+  if (phase !== "editing" || bridge || !requestText.value.trim()) return;
   notice();
   setPhase("previewing");
   try {
     const draft = await api("preview", {text: requestText.value});
-    previewId = draft.id;
-    byId("tool-label").textContent = draft.tool;
-    byId("review-title").textContent = reviewText(draft.title);
-    showDetail(draft.tool, reviewText(draft.detail || ""));
-    resultText.textContent = "";
-    byId("result-panel").hidden = true;
-    setPhase("review");
-    byId("review-heading").focus();
+    if ("result" in draft) {
+      showResult(draft);
+      requestText.value = "";
+      setPhase("editing");
+    } else {
+      showPreview(draft, "manual");
+    }
   } catch (error) {
     setPhase("editing");
     reportError(error);
@@ -189,11 +208,15 @@ async function confirmPreview() {
   setPhase("executing");
   try {
     const response = await api("execute", {id});
-    resultText.textContent = JSON.stringify(response, null, 2);
-    byId("result-panel").hidden = false;
-    requestText.value = "";
+    if (reviewSource === "manual") {
+      showResult(response);
+      requestText.value = "";
+    } else {
+      feedback("已批准，结果将自动发回原聊天");
+    }
+    reviewSource = null;
     setPhase("editing");
-    byId("result-heading").focus();
+    refreshOverview();
   } catch (error) {
     setPhase("editing");
     const unknownOutcome = !error.status || error.status >= 500;
@@ -210,8 +233,10 @@ async function cancelPreview() {
   try {
     await api("cancel", {id});
     setPhase("editing");
-    requestText.focus();
-    feedback("已取消，可编辑请求");
+    if (reviewSource === "manual") requestText.focus();
+    feedback(reviewSource === "bridge" ? "已拒绝，将告知原聊天" : "已取消，可编辑请求");
+    reviewSource = null;
+    refreshOverview();
   } catch (error) {
     setPhase("editing");
     reportError(error, "已关闭本页预览。");
@@ -232,9 +257,8 @@ async function copyText(text) {
   }
 }
 
-byId("shortcut").textContent = /Mac/.test(navigator.platform) ? "⌘ + Enter 预览" : "Ctrl + Enter 预览";
 requestText.addEventListener("input", () => {
-  previewButton.disabled = phase !== "editing" || !requestText.value.trim();
+  previewButton.disabled = requestText.disabled || !requestText.value.trim();
 });
 requestText.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
@@ -249,4 +273,172 @@ byId("retry").addEventListener("click", connect);
 byId("copy-prompt").addEventListener("click", () => copyText(promptText.textContent));
 byId("copy-result").addEventListener("click", () => copyText(resultText.textContent));
 byId("copy-dialog").addEventListener("close", () => { byId("copy-text").value = ""; });
+function showResult(response) {
+  resultText.textContent = JSON.stringify(response, null, 2);
+  byId("result-panel").hidden = false;
+  byId("result-heading").focus();
+}
+
+function showPreview(draft, source) {
+  previewId = draft.id;
+  reviewSource = source;
+  byId("review-heading").textContent = source === "manual" ? "确认手动请求" : "确认聊天请求";
+  byId("tool-label").textContent = draft.tool;
+  byId("review-title").textContent = reviewText(draft.title);
+  showDetail(draft.tool, reviewText(draft.detail || ""));
+  if (source === "bridge" && document.hidden && byId("notify-pending").checked
+      && "Notification" in window && Notification.permission === "granted") {
+    try {
+      lastNotification?.close();
+      // Keep filenames and workspace data out of the system notification center.
+      lastNotification = new Notification("Gemini Local Desk", {body:"一条本机操作正在等待批准。", tag:"localdesk-review"});
+      lastNotification.onclick = () => { window.focus(); byId("review-heading").focus(); };
+    } catch { /* The approval is also visible in the Desk tab. */ }
+  }
+  byId("result-panel").hidden = true;
+  resultText.textContent = "";
+  setPhase("review");
+  byId("review-heading").focus();
+}
+
+function applyOverview(data) {
+  const prior = bridge?.id;
+  bridge = data.bridge;
+  if (!policyBusy && data.mode) {
+    mode = data.mode;
+    for (const input of document.querySelectorAll("input[name=policy]")) input.checked = input.value === mode;
+  }
+  byId("mac-setup").hidden = !data.mac_available;
+  byId("bridge-setup").hidden = !!bridge;
+  byId("bridge-live").hidden = !bridge;
+  byId("bridge-error").textContent = data.bridge_error || "";
+  byId("bridge-error").hidden = !data.bridge_error;
+  const status = bridge?.status;
+  const pending = status?.state === "pending" && status.preview;
+  if (bridge) {
+    const name = bridge.kind === "mac" ? "Gemini Mac App" : "Gemini 网页";
+    byId("bridge-state").textContent = name + " · " + (pending ? "待批准" : "已连接");
+    const waiting = reviewSource === "manual" && phase === "review"
+      ? "请先处理当前的手动预览，随后可审批聊天请求。" : "原聊天正在等待你批准下方请求。";
+    byId("bridge-help").textContent = pending ? waiting
+      : (status?.running ? "本机正在执行请求。" : "继续在已连接的聊天中提问。工具结果会自动发回。");
+  } else {
+    byId("bridge-state").textContent = bridgeBusy ? "连接处理中…" : "尚未连接";
+  }
+  const last = status?.last;
+  byId("bridge-last").hidden = !last;
+  if (last) {
+    const outcomes = {executed:"已执行",cancelled:"已拒绝",error:"未成功",expired:"已过期"};
+    byId("bridge-last").textContent = "最近操作 · " + (outcomes[last.outcome] || "") + " " + reviewText(last.title || last.tool);
+  }
+  if (reviewSource === "bridge" && phase === "review" && (!pending || prior !== bridge?.id || pending.id !== previewId)) {
+    previewId = null;
+    reviewSource = null;
+    setPhase("editing");
+  }
+  if (!pending && lastNotification) {
+    lastNotification.close();
+    lastNotification = null;
+  }
+  if (pending && phase === "editing") showPreview(pending, "bridge");
+  else setPhase(phase);
+  document.title = (pending ? "待批准 · " : "") + normalTitle;
+}
+
+async function refreshOverview() {
+  if (!ready || refreshBusy || bridgeBusy) return;
+  refreshBusy = true;
+  const started = revision;
+  try {
+    const data = await api("overview", {});
+    if (started === revision && ready) {
+      applyOverview(data);
+      connection("ok", "本地已连接");
+    }
+  } catch (error) {
+    connection("error", "连接中断");
+    if (error.status === 403) reportError(error);
+  } finally {
+    refreshBusy = false;
+  }
+}
+
+byId("policy-options").addEventListener("change", async event => {
+  if (!ready || policyBusy || event.target.name !== "policy") return;
+  policyBusy = true;
+  revision++;
+  setPhase(phase);
+  try {
+    const response = await api("policy", {mode:event.target.value});
+    mode = response.mode;
+    feedback("本次会话的批准方式已更新");
+  } catch (error) {
+    reportError(error);
+  } finally {
+    revision++;
+    policyBusy = false;
+    for (const input of document.querySelectorAll("input[name=policy]")) input.checked = input.value === mode;
+    setPhase(phase);
+    refreshOverview();
+  }
+});
+
+async function changeBridge(start) {
+  if (!ready || bridgeBusy) return;
+  bridgeBusy = true;
+  revision++;
+  notice();
+  setPhase(phase);
+  byId("bridge-state").textContent = start ? "正在连接 Mac App…" : "正在停止…";
+  try {
+    if (start) await api("bridge/start", {kind:"mac"});
+    else if (bridge) await api("bridge/stop", {bridge:bridge.id});
+  } catch (error) {
+    reportError(error);
+  } finally {
+    revision++;
+    bridgeBusy = false;
+    setPhase(phase);
+    refreshOverview();
+  }
+}
+
+byId("mac-start").addEventListener("click", () => changeBridge(true));
+byId("bridge-stop").addEventListener("click", () => changeBridge(false));
+
+// The paired extension asks this authenticated Desk tab to transport chat messages.
+// Approval and policy changes remain available only through the local review controls.
+document.addEventListener("localdesk-web-request", async event => {
+  let nonce;
+  let response;
+  try {
+    const request = JSON.parse(event.detail);
+    nonce = request.nonce;
+    if (typeof nonce !== "string" || !nonce || nonce.length > 128) return;
+    if (!ready) throw new Error("请先打开工作台并等待连接。");
+    if (!["start", "request", "status", "stop", "ack"].includes(request.action)) throw new Error("未知连接操作。");
+    if (request.action === "start" && request.body?.kind !== "web") throw new Error("仅限网页聊天连接。");
+    const data = await api("bridge/" + request.action, request.body);
+    response = {nonce, data};
+    if (request.action !== "status") refreshOverview();
+  } catch (error) {
+    response = {nonce, error:error.message};
+  }
+  document.dispatchEvent(new CustomEvent("localdesk-web-response", {detail: JSON.stringify(response)}));
+});
+
+if ("Notification" in window) {
+  byId("notify-option").hidden = false;
+  byId("notify-pending").addEventListener("change", async event => {
+    const checkbox = event.target;
+    if (!checkbox.checked) return;
+    try {
+      const permission = await Notification.requestPermission();
+      checkbox.checked = permission === "granted";
+    } catch { checkbox.checked = false; }
+    if (!checkbox.checked) feedback("桌面提醒未开启，待审请求仍会显示在本页");
+  });
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshOverview(); });
+setInterval(refreshOverview, 1200);
 connect();

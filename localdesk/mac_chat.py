@@ -1,0 +1,198 @@
+"""Exchange chat text with a single Gemini Mac window via macOS accessibility."""
+import hashlib
+import secrets
+import sys
+import time
+
+from .mac_ax import MacAX
+
+
+def _descendants(node, containers):
+    yield node
+    if node.text("AXRole") in containers:
+        for child in node.children:
+            yield from _descendants(child, containers)
+
+
+def _composer(window):
+    containers = {"AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea"}
+    editors = [node for node in _descendants(window, containers)
+               if node.text("AXRole") == "AXTextArea"]
+    if len(editors) != 1:
+        raise ValueError("请在 Gemini 的标准主窗口打开普通聊天，关闭弹窗和迷你对话，再连接。")
+    editor = editors[0]
+    scroll = editor.get("AXParent")
+    pane = scroll.get("AXParent") if scroll else None
+    if not pane or not any(b.text("AXIdentifier") == "tab_stop_model_selector" for b in pane.children):
+        raise ValueError("无法识别 Gemini 聊天输入区域，请打开普通聊天。")
+    return editor, pane
+
+
+def _rows(pane):
+    for scroll in pane.children:
+        if scroll.text("AXRole") == "AXScrollArea":
+            for node in _descendants(scroll, {"AXScrollArea", "AXTable", "AXGroup"}):
+                if node.text("AXRole") == "AXRow":
+                    yield node
+
+
+def _check_composer(pane, labels, *, empty):
+    """Ignore past turns while checking the composer, current mode and upload chips."""
+    containers = {"AXGroup", "AXScrollArea", "AXList", "AXRadioGroup", "AXTabGroup", "AXToolbar"}
+    for node in _descendants(pane, containers):
+        ident = node.text("AXIdentifier").lower()
+        if ident == "chat-input-mode-assign" and (node.get("AXSelected") or node.get("AXValue") == 1):
+            raise ValueError("请在 Gemini 切换到普通聊天后重新连接。")
+        if (empty and ident == "send_button") or any(word in ident for word in
+                ("removeattachment", "remove_attachment", "attachment_chip", "attachment-chip")):
+            raise ValueError("输入区已有附件、草稿或待上传内容。请检查并自行处理后重新连接。")
+        if node.text("AXRole") in {"AXButton", "AXGroup", "AXStaticText", "AXImage"}:
+            if any(node.text(key) in labels for key in ("AXDescription", "AXTitle", "AXHelp")):
+                raise ValueError("Gemini 草稿带有附件，请自行处理附件后重新连接。")
+
+
+def _turns(pane):
+    """Read the conversation in table order, without visiting sidebar history."""
+    turns = []
+    for row in _rows(pane):
+        parts, headings = [], []
+        complete = False
+
+        def visit(node):
+            nonlocal complete
+            role = node.text("AXRole")
+            if role in {"AXRow", "AXCell", "AXGroup"}:
+                children = node.children
+                if role == "AXGroup" and any(c.text("AXIdentifier") == "copy-button" for c in children):
+                    complete = True  # The app has rendered the response action bar.
+                    return
+                for child in children:
+                    visit(child)
+                if children:
+                    return
+            value = node.text("AXDescription") or node.text("AXValue")
+            if role == "AXHeading":
+                headings.append(value)
+            # Preserve accompanying prose and headings, even next to a code block.
+            # An unlabeled non-text item makes this unsuitable as a strict JSON call.
+            if value or role not in {"AXRow", "AXCell", "AXGroup"}:
+                parts.append(value or "[非文本内容]")
+
+        visit(row)
+        if complete:
+            turns.append(("assistant", "\n".join(parts)))
+        elif headings:
+            turns.append(("user", "\n".join(headings)))
+    return turns
+
+
+def _signature(turns):
+    """Identify even two identical replies to two consecutive identical questions."""
+    return (len(turns), hashlib.sha256(repr(turns[-2:]).encode("utf-8")).digest())
+
+
+class MacChat:
+    def __init__(self):
+        self.ax = self.window = None
+        self.marker = None
+        self.last = self.candidate = None
+        self.since = 0.0
+
+    def _view(self):
+        if not self.window:
+            raise ValueError("Mac App 会话尚未连接。")
+        current = self.ax.app.get("AXMainWindow")
+        if not self.window.same(current) or self.window.get("AXMinimized") is True:
+            raise ValueError("已绑定的 Gemini 主窗口已更换、关闭或最小化，请恢复后重新连接。")
+        if current.get("AXSheets"):
+            raise ValueError("Gemini 有待处理的弹窗，请关闭后重新连接。")
+        editor, pane = _composer(current)
+        return editor, pane, _turns(pane)
+
+    def _bound(self, turns):
+        if not turns or turns[0][0] != "user" or not turns[0][1].startswith(self.marker + "\n"):
+            raise ValueError("无法识别绑定的 Gemini 聊天或可见历史已改变。请在新空白聊天中重新连接。")
+
+    def _post(self, text, baseline, *, initial):
+        # Check both the pre-fill snapshot and the snapshot immediately before pressing Send.
+        editor, pane, turns = self._view()
+        if initial and any(_rows(pane)):
+            raise ValueError("请先在 Gemini 主窗口新建空白聊天。")
+        if not initial:
+            self._bound(turns)
+        if turns != baseline or editor.get("AXValue") != "":
+            raise ValueError("聊天记录已变化或输入框已有草稿，请检查 Gemini 后重新连接。")
+        _check_composer(pane, self.ax.attachment_labels, empty=True)
+        editor.set_text(text)
+        deadline = time.monotonic() + 2
+        while True:
+            checked, pane, turns = self._view()
+            if (not checked.same(editor) or checked.get("AXValue") != text or turns != baseline
+                    or (initial and any(_rows(pane)))):
+                raise ValueError("聊天或草稿在发送前发生变化，已暂停。请检查 Gemini 草稿。")
+            _check_composer(pane, self.ax.attachment_labels, empty=False)
+            send = [b for b in pane.children if b.text("AXIdentifier") == "send_button"]
+            if len(send) == 1 and send[0].get("AXEnabled") is True:
+                send[0].press()
+                break
+            if time.monotonic() >= deadline:
+                raise ValueError("未找到可用的发送按钮，请在 Gemini 检查草稿后重新连接。")
+            time.sleep(0.1)
+
+        deadline = time.monotonic() + 8
+        while True:
+            _, _, turns = self._view()
+            if turns[:len(baseline)] != baseline:
+                raise ValueError("发送时聊天发生变化。请检查 Gemini 中最后一条消息，再重新连接。")
+            posted = turns[len(baseline):]
+            if posted:
+                if posted[0] != ("user", text):
+                    raise ValueError("Gemini 中显示的已发送消息与预期不同，自动连接已停止。")
+                return
+            if time.monotonic() >= deadline:
+                raise ValueError("未能确认 Gemini 收到消息。请核对聊天记录，再从新聊天重新连接。")
+            time.sleep(0.15)
+
+    def start(self, prompt):
+        self.stop()
+        if sys.platform != "darwin":
+            raise ValueError("Mac App 自动连接需要 macOS。")
+        self.ax = MacAX()
+        self.window = self.ax.app.get("AXMainWindow")
+        try:
+            editor, pane, turns = self._view()
+            if turns or any(_rows(pane)) or editor.get("AXValue") != "":
+                raise ValueError("请在 Gemini 主窗口新建空白聊天后连接，当前聊天或草稿会保留。")
+            self.marker = "[Local Desk " + secrets.token_hex(10) + "]"
+            self._post(self.marker + "\n" + prompt, [], initial=True)
+        except Exception:
+            self.stop()
+            raise
+
+    def poll(self):
+        _, _, turns = self._view()
+        self._bound(turns)
+        if turns[-1][0] != "assistant" or not turns[-1][1]:
+            self.candidate = None
+            return None
+        signature = _signature(turns)
+        if self.last == signature:
+            return None
+        # Gemini has exposed Copy response; wait for its final AX tree to settle as well.
+        if self.candidate != signature:
+            self.candidate, self.since = signature, time.monotonic()
+        elif time.monotonic() - self.since >= 0.8:
+            self.last = signature
+            return turns[-1][1]
+        return None
+
+    def send(self, text):
+        _, _, turns = self._view()
+        self._bound(turns)
+        if not self.last or self.last != _signature(turns):
+            raise ValueError("Gemini 已进入其他轮次。请核对聊天和工作区，再从新聊天重新连接。")
+        self._post(text, turns, initial=False)
+        self.candidate = None
+
+    def stop(self):
+        self.ax = self.window = self.marker = self.last = self.candidate = None

@@ -11,9 +11,52 @@ const { chromium } = require("playwright");
 const repo = path.resolve(__dirname, "..");
 const chatUrl = "https://gemini.google.com/app";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
-const fixture = '<pre id="reply">' + reply + '</pre><rich-textarea>' +
-  '<div class="ql-editor" role="textbox" contenteditable="true"><p><br></p></div>' +
-  '<div class="ql-clipboard" contenteditable="true"></div></rich-textarea>';
+// Synthetic page at the intercepted Gemini origin. Only explicit user-query and
+// completed model-response nodes are observed, just as in the real adapter.
+const fixture = `<!doctype html><meta charset="utf-8">
+<section id="history"><user-query><p class="query-text">old task</p></user-query>
+<model-response><message-content><pre id="reply">${reply}</pre></message-content><message-actions>done</message-actions></model-response></section>
+<form><rich-textarea><div class="ql-editor" role="textbox" contenteditable="true"><p><br></p></div>
+<div class="ql-clipboard" contenteditable="true"></div></rich-textarea>
+<button class="send-button" disabled type="button" aria-label="Send message">Send</button></form>
+<script>
+const editor = document.querySelector(".ql-editor");
+const send = document.querySelector(".send-button");
+const historyEl = document.querySelector("#history");
+window.sent = [];
+window.answer = (text, complete = true, prose = "") => {
+  const turn = document.createElement("model-response");
+  const body = document.createElement("message-content");
+  const block = document.createElement("pre");
+  block.textContent = text;
+  if (prose) body.append(document.createTextNode(prose));
+  body.append(block); turn.append(body);
+  if (complete) turn.append(document.createElement("message-actions"));
+  historyEl.append(turn);
+};
+editor.addEventListener("input", () => { send.disabled = !editor.textContent; });
+send.addEventListener("click", () => {
+  if (send.disabled) return;
+  const text = editor.innerText;
+  window.sent.push(text);
+  const turn = document.createElement("user-query");
+  const body = document.createElement("div"); body.className = "query-text";
+  const hint = document.createElement("h2"); hint.className = "cdk-visually-hidden";
+  hint.innerText = "你说 " + text.slice(0, 50); body.append(hint);
+  const line = document.createElement("p"); line.className = "query-text-line"; line.innerText = text;
+  body.append(line); turn.append(body); historyEl.append(turn);
+  editor.replaceChildren(); send.disabled = true;
+  if (text.includes("本次网页连接标识") && location.pathname === "/app") history.pushState({}, "", "/app/test-chat");
+  try {
+    const packet = JSON.parse(text);
+    if (packet.result?.tool === "read") {
+      window.answer(JSON.stringify({tool:"write", args:{path:"summary.txt",content:"approved"}}));
+    } else if (packet.result?.tool === "write") {
+      window.answer("任务已完成");
+    }
+  } catch {}
+});
+</script>`;
 
 function serverUrl(child) {
   return new Promise((resolve, reject) => {
@@ -50,17 +93,18 @@ async function openAction(cdp, id, page) {
       let button;
       for (let i = 0; i < 100; i++) {
         button = document.querySelector('[data-action="${action}"]');
+        if (button?.closest("details")) button.closest("details").open = true;
         if (button?.offsetWidth) break;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
-      if (!button?.offsetWidth) return false;
+      if (!button?.offsetWidth) return "hidden: " + document.getElementById("context").textContent;
       button.click();
       const expected = ${JSON.stringify(expectedFeedback || "")};
       for (let i = 0; i < 100; i++) {
         if (document.getElementById("feedback").textContent.includes(expected)) return true;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
-      return false;
+      return document.getElementById("feedback").textContent;
     })()`;
     const id = 1;
     let listener;
@@ -75,7 +119,7 @@ async function openAction(cdp, id, page) {
     try {
       const command = { id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } };
       await cdp.send("Target.sendMessageToTarget", { sessionId, message: JSON.stringify(command) });
-      assert(await Promise.race([clicked, delay(7500, false, {ref:false})]), "Popup action unavailable: " + action);
+      assert.equal(await Promise.race([clicked, delay(7500, false, {ref:false})]), true, "Popup action unavailable: " + action);
     } finally {
       cdp.off("Target.receivedMessageFromTarget", listener);
     }
@@ -132,9 +176,65 @@ async function smoke() {
     assert.equal(await desk.locator("#desk-result").textContent(), "");
     await confirm.click();
     await desk.locator("#desk-result").filter({hasText:"sample result"}).waitFor();
-    await action(chat, "result", "已插入聊天草稿");
+    const closeResult = await action(chat, "result", "已插入聊天草稿");
     await editor.filter({hasText:"sample result"}).waitFor();
-    console.log("Extension pairing, draft insertion, review and result handoff passed.");
+    await closeResult();
+    const refuseDraft = await action(chat, "start", "输入框已有草稿");
+    await refuseDraft();
+    await editor.fill("");
+    await desk.locator('input[name="policy"][value="read"]').check();
+    const accepted = await action(chat, "start", "自动往返已开启");
+    await accepted();
+    await chat.waitForFunction(() => window.sent.length === 1 && location.pathname === "/app/test-chat");
+    await delay(1300);
+    assert.equal(await chat.evaluate(() => window.sent.length), 1, "Ignore all assistant turns before connect");
+    await editor.fill(reply);                       // A user-authored JSON must never execute.
+    await chat.locator(".send-button").click();
+    await chat.evaluate(text => window.answer(text, true, "Only an example:"), reply);
+    await delay(1900);
+    assert.equal(await chat.evaluate(() => window.sent.length), 2, "Ignore embedded examples and user text");
+    await editor.fill("请读取 sample.txt，再把摘要写入 summary.txt");
+    await chat.locator(".send-button").click();
+    await chat.evaluate(text => window.answer(text, false), reply);
+    await delay(1900);
+    assert.equal(await chat.evaluate(() => window.sent.length), 3, "Wait for response completion");
+    await chat.evaluate(() => document.querySelector("model-response:last-child").append(document.createElement("message-actions")));
+    await chat.waitForFunction(() => window.sent.some(text => text.includes('"text":"sample result') ||
+      (text.includes('"result"') && text.includes("sample result"))));
+    await confirm.waitFor();
+    assert.equal(fs.existsSync(path.join(workspace, "summary.txt")), false);
+    const {targetInfos} = await cdp.send("Target.getTargets");
+    const worker = targetInfos.find(target => target.type === "service_worker" &&
+      target.url === "chrome-extension://" + id + "/worker.js");
+    assert(worker, "Expected the MV3 service worker");
+    await cdp.send("Target.closeTarget", {targetId: worker.targetId});
+    await editor.fill("我的草稿");
+    await confirm.click();
+    await delay(1900);
+    assert.equal(await editor.innerText(), "我的草稿");
+    assert.equal(await chat.evaluate(() => window.sent.length), 4, "Hold result while draft exists");
+    await editor.fill("");
+    await chat.waitForFunction(() => window.sent.length === 5);
+    assert.equal(JSON.parse(await chat.evaluate(() => window.sent.at(-1))).result.tool, "write");
+    assert.equal(fs.readFileSync(path.join(workspace, "summary.txt"), "utf8"), "approved");
+    const stopped = await action(chat, "stop", "已停止自动往返");
+    await stopped();
+    await editor.fill("再读一次"); await chat.locator(".send-button").click();
+    await chat.evaluate(text => window.answer(text), reply);
+    await delay(1900);
+    assert.equal(await chat.evaluate(() => window.sent.length), 6, "Stop prevents new dispatch");
+
+    const reconnected = await action(chat, "start", "自动往返已开启");
+    await reconnected();
+    await delay(1200);
+    await editor.fill("修改"); await chat.locator(".send-button").click();
+    await chat.evaluate(() => window.answer(JSON.stringify({tool:"write", args:{path:"wrong-chat.txt", content:"x"}})));
+    await confirm.waitFor();
+    await chat.evaluate(() => history.pushState({}, "", "/app/another-chat"));
+    await confirm.waitFor({state: "hidden"});
+    assert.equal(fs.existsSync(path.join(workspace, "wrong-chat.txt")), false);
+    assert.equal(await chat.evaluate(() => window.sent.length), 8, "No result sent across a chat switch");
+    console.log("Extension manual and automatic flows passed, including multi-turn approval, draft, streaming, stop and navigation guards.");
   } finally {
     child.kill();
     if (context) await context.close();

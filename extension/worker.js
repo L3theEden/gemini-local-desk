@@ -1,0 +1,101 @@
+import { bridgePage } from "./pages.js";
+
+const store = chrome.storage.session;
+const chatPath = /^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/;
+const popupURL = chrome.runtime.getURL("popup.html");
+let starting = false;
+
+async function deskCall(desk, action, body) {
+  const [frame] = await chrome.scripting.executeScript({
+    target: {tabId: desk.tabId}, func: bridgePage, args: [desk.origin, action, body]
+  });
+  if (!frame?.result || frame.result.error) throw Error(frame?.result?.error || "工作台未响应。");
+  return frame.result.data;
+}
+
+async function stop(id, reason) {
+  const {active} = await store.get("active");
+  if (!active || active.bridge !== id) return;
+  await store.remove("active");
+  await store.set({lastStop: reason});
+  await Promise.allSettled([
+    chrome.tabs.sendMessage(active.tabId, {command: "stop", bridge: id}),
+    deskCall(active.desk, "stop", {bridge: id}),
+    chrome.action.setBadgeText({text: "", tabId: active.tabId})
+  ]);
+}
+
+async function start(tabId, expectedPath) {
+  if (starting) throw Error("正在启动连接。");
+  starting = true;
+  let active;
+  try {
+    const {desk, active: previous} = await store.get(["desk", "active"]);
+    if (previous) throw Error("已有聊天连接，请先停止。");
+    if (!desk) throw Error("请先配对工作台。");
+    const tab = await chrome.tabs.get(tabId);
+    const url = new URL(tab.url);
+    if (url.origin !== "https://gemini.google.com" || url.pathname !== expectedPath ||
+        !chatPath.test(url.pathname)) throw Error("请从目标 Gemini 聊天页启动。");
+    await chrome.scripting.executeScript({target: {tabId}, files: ["watcher.js"]});
+    const ready = await chrome.tabs.sendMessage(tabId, {command: "check", path: expectedPath});
+    if (!ready?.ok) throw Error(ready?.error || "无法识别聊天编辑器。");
+    const opened = await deskCall(desk, "start", {kind: "web"});
+    active = {tabId, desk, bridge: opened.id};
+    await store.set({active, lastStop: ""});
+    const response = await chrome.tabs.sendMessage(tabId, {
+      command: "start", bridge: opened.id, path: expectedPath, prompt: opened.prompt
+    });
+    if (!response?.ok) throw Error(response?.error || "聊天未能启动。");
+    await chrome.action.setBadgeText({text: "ON", tabId});
+    return {ok: true};
+  } catch (error) {
+    if (active) await stop(active.bridge, error.message);
+    throw error;
+  } finally { starting = false; }
+}
+
+async function handle(message, sender) {
+  if (sender.id !== chrome.runtime.id) throw Error("未知消息来源。");
+  const {active} = await store.get("active");
+  if (sender.url === popupURL) {
+    if (message.command === "start") return start(message.tabId, message.path);
+    if (message.command === "stop" && active) await stop(active.bridge, "已手动停止。");
+    return {ok: true};
+  }
+  if (!active || active.tabId !== sender.tab?.id || active.bridge !== message.bridge ||
+      sender.frameId !== 0 || new URL(sender.url).origin !== "https://gemini.google.com") {
+    throw Error("连接已结束。");
+  }
+  if (message.command === "end") {
+    await stop(active.bridge, message.reason || "聊天观察已停止。");
+    return {ok: true};
+  }
+  const body = {bridge: active.bridge};
+  switch (message.command) {
+    case "request": body.id = message.id; body.text = message.text; break;
+    case "ack": body.id = message.id; break;
+    case "status": break;
+    default: throw Error("未知操作。");
+  }
+  return deskCall(active.desk, message.command, body);
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  handle(message, sender).then(data => respond({data}), error => respond({error: error.message}));
+  return true;
+});
+chrome.tabs.onRemoved.addListener(async tabId => {
+  const {active, desk} = await store.get(["active", "desk"]);
+  if (active && [active.tabId, active.desk.tabId].includes(tabId)) {
+    await stop(active.bridge, "聊天或工作台已关闭。");
+  }
+  if (desk?.tabId === tabId) await store.remove("desk");
+});
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (change.status !== "complete" || starting) return;
+  const {active} = await store.get("active");
+  if (active?.tabId !== tabId) return;
+  const live = await chrome.tabs.sendMessage(tabId, {command: "ping", bridge: active.bridge}).catch(() => null);
+  if (!live?.ok) await stop(active.bridge, "聊天页面已重新加载。");
+});

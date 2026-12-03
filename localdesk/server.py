@@ -3,19 +3,15 @@
 import hmac
 import json
 import secrets
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__
-from .protocol import decode, instructions, parse_request
-
-
-class RequestError(ValueError):
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
+from .protocol import decode, instructions, parse_bridge_request, parse_request
+from .relay import Bridge, Operation, POLICIES, RequestError, Ticket, Turn
 
 
 class DeskServer(ThreadingHTTPServer):
@@ -30,7 +26,14 @@ class DeskServer(ThreadingHTTPServer):
         self.session_info = {"workspace": str(root), "tasks": sorted(tasks),
                              "version": __version__, "prompt": instructions(tasks)}
         self.pending = {}
+        self.mode = "ask"
+        self.bridge = None
+        self.bridge_error = None
+        self.on_bridge_start = None
+        self.on_bridge_stop = None
         self.work_lock = threading.Lock()
+        self.execution_lock = threading.Lock()
+        self.lifecycle_lock = threading.RLock()
         static = files("localdesk").joinpath("static")
         self.assets = {}
         for route, name, mime in (("/", "index.html", "text/html"),
@@ -42,33 +45,195 @@ class DeskServer(ThreadingHTTPServer):
         self.origin = "http://" + self.authority
 
     def dispatch(self, route, body):
-        shapes = {"/api/session": set(), "/api/preview": {"text"},
-                  "/api/cancel": {"id"}, "/api/execute": {"id"}}
+        shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
+                  "/api/execute": {"id"}, "/api/cancel": {"id"},
+                  "/api/bridge/start": {"kind"}, "/api/bridge/status": {"bridge"},
+                  "/api/bridge/request": {"bridge", "id", "text"},
+                  "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}}
         if route not in shapes:
             raise RequestError(404, "未知接口。")
         if not isinstance(body, dict) or set(body) != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
-        if route == "/api/session":
-            return self.session_info
-        # Serialize local operations so two Desk tabs cannot interleave approved writes.
+        if route == "/api/bridge/start":
+            return self._start_bridge(body["kind"])
+        if route == "/api/bridge/stop":
+            return self._stop_bridge(body["bridge"])
         with self.work_lock:
-            now = time.monotonic()
-            self.pending = {k: v for k, v in self.pending.items() if v[0] > now}
+            self._expire_tickets()
+            if route in ("/api/session", "/api/overview"):
+                live = self.bridge if self.bridge and not self.bridge.stopped else None
+                meta = {"id": live.id, "kind": live.kind} if live else None
+                overview = {"mode": self.mode, "bridge": meta,
+                            "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
+                if route == "/api/session":
+                    return {**self.session_info, **overview}
+                if live:
+                    meta["status"] = live.status(self.mode)
+                    meta["status"].pop("reply", None)
+                return overview
+            if route == "/api/policy":
+                mode = body["mode"]
+                if not isinstance(mode, str) or mode not in POLICIES:
+                    raise RequestError(400, "未知审批模式。")
+                self.mode = mode
+                return {"mode": mode}
             if route == "/api/preview":
-                request = parse_request(body["text"])
-                if len(self.pending) >= self.max_pending:
-                    raise RequestError(429, "待确认请求过多，请取消已有预览或等待五分钟。")
-                public, state = self.engine.preview(request)
-                ticket = secrets.token_urlsafe(24)
-                self.pending[ticket] = (time.monotonic() + self.ttl, state, request["tool"])
-                return {**public, "id": ticket, "tool": request["tool"]}
-            ticket = body["id"]
-            if not isinstance(ticket, str) or ticket not in self.pending:
-                raise RequestError(409, "预览已过期、已取消或已执行，请重新预览。")
-            _, state, tool = self.pending.pop(ticket)
-            if route == "/api/cancel":
-                return {"ok": True}
-            return {"result": {"tool": tool, **self.engine.execute(state)}}
+                response = self._prepare(parse_request(body["text"]))
+            elif route in ("/api/execute", "/api/cancel"):
+                response = self._consume(body["id"], route == "/api/cancel")
+            else:
+                bridge = self._match(body["bridge"], allow_stopped=route == "/api/bridge/status")
+                if route == "/api/bridge/status":
+                    return bridge.status(self.mode)
+                if route == "/api/bridge/ack":
+                    return bridge.ack(body["id"])
+                response = self._accept(bridge, body["id"], body["text"])
+        if isinstance(response, Operation):
+            return self._perform(response, reply_to_transport=route == "/api/bridge/request")
+        return response
+
+    def _mac_available(self):
+        return sys.platform == "darwin" and self.on_bridge_start is not None
+
+    def _match(self, key, allow_stopped=False):
+        bridge = self.bridge
+        if not bridge or key != bridge.id or (bridge.stopped and not allow_stopped):
+            raise RequestError(409, "桥接已停止或会话已更换。")
+        return bridge
+
+    def _start_bridge(self, kind):
+        with self.lifecycle_lock:
+            with self.work_lock:
+                if kind not in ("web", "mac"):
+                    raise RequestError(400, "未知的聊天接入方式。")
+                if self.bridge and not self.bridge.stopped:
+                    raise RequestError(409, "当前已有聊天连接，请先停止。")
+                if kind == "mac" and not self._mac_available():
+                    self.bridge_error = "当前工作台不支持连接 macOS 桌面 App。"
+                    raise RequestError(400, self.bridge_error)
+                bridge = self.bridge = Bridge(kind)
+                self.bridge_error = None
+                prompt = self.session_info["prompt"]
+            if self.on_bridge_start:
+                try:
+                    self.on_bridge_start(kind, bridge.id, prompt)
+                except Exception as exc:
+                    reason = str(exc) or "无法启动聊天连接。"
+                    self.fail_bridge(bridge.id, reason)
+                    raise RequestError(400, reason) from exc
+            return {"id": bridge.id, "kind": kind, "prompt": prompt}
+
+    def _stop_bridge(self, key, reason=None):
+        with self.lifecycle_lock:
+            with self.work_lock:
+                bridge = self._match(key, allow_stopped=True)
+                if bridge.stopped:
+                    return {"ok": True, **bridge.status(self.mode)}
+                bridge.stopped = True
+                bridge.turn = None
+                bridge.seen.clear()
+                self.pending = {key: ticket for key, ticket in self.pending.items()
+                                if ticket.operation.bridge is not bridge}
+                if reason is not None:
+                    self.bridge_error = str(reason)[:2000]
+                response = {"ok": True, **bridge.status(self.mode)}
+            if self.on_bridge_stop:
+                try:
+                    self.on_bridge_stop(bridge.kind, bridge.id)
+                except Exception as exc:
+                    reason = self.bridge_error or str(exc) or "无法关闭聊天传输。"
+                    with self.work_lock:
+                        self.bridge_error = reason[:2000]
+                    raise RequestError(400, reason) from exc
+            return response
+
+    def fail_bridge(self, bridge_id, reason):
+        """A stale worker cannot stop the next bridge or overwrite its diagnostics."""
+        try:
+            self._stop_bridge(bridge_id, reason=reason)
+        except RequestError:
+            pass
+
+    def _expire_tickets(self):
+        now = time.monotonic()
+        for key, ticket in list(self.pending.items()):
+            if ticket.expires <= now:
+                del self.pending[key]
+                bridge = ticket.operation.bridge
+                if bridge:
+                    bridge.finish({"tool": ticket.operation.tool, "error": "本机预览已过期。"}, "expired")
+
+    def _accept(self, bridge, message_id, text):
+        previous, fingerprint = bridge.start_turn(message_id, text)
+        if previous:
+            return previous
+        request = parse_bridge_request(text)
+        tool = request["tool"]
+        turn = bridge.turn = Turn(message_id, fingerprint, tool, tool)
+        bridge.seen.add(message_id)
+        try:
+            response = self._prepare(request, bridge)
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具无法生成预览。"
+            bridge.finish({"tool": tool, "error": reason}, "error")
+            return turn.snapshot()
+        if isinstance(response, Operation):
+            return response
+        turn.preview = response
+        return turn.snapshot()
+
+    def _prepare(self, request, bridge=None):
+        public, state = self.engine.preview(request)
+        tool = request["tool"]
+        op = Operation(state, tool, bridge)
+        if bridge:
+            bridge.turn.title = public["title"]
+        if tool in POLICIES[self.mode]:
+            return op
+        if len(self.pending) >= self.max_pending:
+            raise RequestError(429, "待确认请求过多，请取消已有预览或等待五分钟。")
+        key = secrets.token_urlsafe(24)
+        self.pending[key] = Ticket(time.monotonic() + self.ttl, op)
+        return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
+
+    def _consume(self, key, cancel):
+        if not isinstance(key, str) or key not in self.pending:
+            raise RequestError(409, "预览已过期、已取消或已执行，请重新预览。")
+        op = self.pending.pop(key).operation
+        if op.bridge:
+            op.bridge.turn.preview = None
+        if not cancel:
+            return op
+        if op.bridge:
+            op.bridge.finish({"tool": op.tool, "cancelled": True, "message": "用户取消了本次操作。"},
+                             "cancelled")
+        return {"ok": True}
+
+    def _perform(self, op, reply_to_transport):
+        # Keep commands in order without blocking stop, status, or the policy controls.
+        # Operations waiting behind another command must recheck their bridge before starting.
+        with self.execution_lock:
+            if op.bridge:
+                with self.work_lock:
+                    self._match(op.bridge.id)
+            try:
+                result = {"tool": op.tool, **self.engine.execute(op.state)}
+                outcome = "executed"
+            except Exception as exc:
+                if not op.bridge:
+                    if isinstance(exc, (ValueError, OSError)):
+                        raise
+                    raise RequestError(500, "本机工具执行失败。") from exc
+                reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具执行失败。"
+                result = {"tool": op.tool, "error": reason}
+                outcome = "error"
+            if op.bridge:
+                with self.work_lock:
+                    self._match(op.bridge.id)
+                    op.bridge.finish(result, outcome)
+                    if reply_to_transport:
+                        return op.bridge.turn.snapshot()
+        return {"result": result}
 
 
 class DeskHandler(BaseHTTPRequestHandler):
