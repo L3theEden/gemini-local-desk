@@ -381,6 +381,25 @@ def _kill_task(proc):
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # Darwin can report EPERM while the last process in a group is
+            # exiting. Reap the leader and retry, preserving any live children.
+            try:
+                proc.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except PermissionError as exc:
+                        if proc.poll() is None:
+                            raise OSError(f"系统拒绝终止命名任务进程 {proc.pid}。") from exc
+                return f"主进程已结束或收到停止信号，系统拒绝确认进程组 {proc.pid} 已全部停止。"
     else:
         if proc.poll() is None:
             taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
@@ -464,6 +483,7 @@ def _run_task(name, argv, root):
     truncated = timed_out = False
     deadline = time.monotonic() + TASK_TIMEOUT
     job = None
+    cleanup_warning = None
     try:
         if not POSIX:
             job = _windows_job(proc)
@@ -501,8 +521,11 @@ def _run_task(name, argv, root):
             finally:
                 kernel.CloseHandle(handle)
         if (POSIX and (truncated or timed_out)) or proc.poll() is None:
-            _kill_task(proc)
+            cleanup_warning = _kill_task(proc)
         proc.wait()
-    return {"task": name, "exit_code": proc.returncode, "timed_out": timed_out,
-            "output_truncated": truncated,
-            "output": bytes(output[:MAX_OUTPUT]).decode("utf-8", errors="replace")}
+    result = {"task": name, "exit_code": proc.returncode, "timed_out": timed_out,
+              "output_truncated": truncated,
+              "output": bytes(output[:MAX_OUTPUT]).decode("utf-8", errors="replace")}
+    if cleanup_warning:
+        result["cleanup_warning"] = cleanup_warning
+    return result

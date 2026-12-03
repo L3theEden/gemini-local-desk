@@ -2,12 +2,13 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from localdesk import engine
 
@@ -181,6 +182,21 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(result["output_truncated"])
         time.sleep(0.6)
         self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process group cleanup")
+    def test_exiting_process_group_rechecks_permission_error(self):
+        proc = Mock(pid=12345)
+        with patch.object(os, "killpg", side_effect=[PermissionError(), ProcessLookupError()]) as kill:
+            self.assertIsNone(engine._kill_task(proc))
+        self.assertEqual(kill.call_count, 2)
+        proc.wait.assert_called_once()
+        proc.kill.assert_not_called()
+
+        proc.wait.side_effect = subprocess.TimeoutExpired("test", 0.1)
+        proc.poll.return_value = None
+        with patch.object(os, "killpg", side_effect=PermissionError()):
+            self.assertIn("12345", engine._kill_task(proc))
+        proc.kill.assert_called_once()
 
     def test_task_timeout_and_output_bound(self):
         self.tools = engine.Engine(self.root, {
