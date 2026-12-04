@@ -352,14 +352,20 @@ def _preview_read(path, args, base, fd, name):
     return {"title": f"读取文件 · {path}", "detail": detail}, plan
 
 
-def _command_text(value):
-    if not isinstance(value, str) or not value.strip() or len(value) > MAX_COMMAND:
+def validate_command_text(value):
+    if not isinstance(value, str) or len(value) > MAX_COMMAND:
         raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
-    if any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in value):
-        raise ValueError("命令中含有控制字符、不可见格式字符或换行。")
-    if len(value.encode("utf-8")) > MAX_COMMAND:
+    for char in value:
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
+            escaped = json.dumps(char, ensure_ascii=True)[1:-1]
+            raise ValueError(f"命令中含有控制字符、不可见格式字符或换行 {escaped}（U+{ord(char):04X}）。")
+    if not value.strip() or len(value.encode("utf-8")) > MAX_COMMAND:
         raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
     return value
+
+
+def validate_command_timeout(value):
+    return _integer(value, 1, MAX_COMMAND_TIMEOUT, "timeout_seconds")
 
 
 def _system_shell():
@@ -515,11 +521,11 @@ class Engine:
                      "没有可用的 README 时，只摘取一份项目清单里的名称和描述。"},
                     _Plan(tool))
         if tool == "command":
-            command = _command_text(args.get("command"))
+            command = validate_command_text(args.get("command"))
             cwd = _relative(args.get("cwd", "."), allow_root=True)
             timeout = None
             if "timeout_seconds" in args:
-                timeout = _integer(args["timeout_seconds"], 1, MAX_COMMAND_TIMEOUT, "timeout_seconds")
+                timeout = validate_command_timeout(args["timeout_seconds"])
             shell = _system_shell()
             with self._directory(PurePosixPath(cwd).parts) as (base, fd):
                 st = os.fstat(fd) if fd is not None else base.stat()

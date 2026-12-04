@@ -246,7 +246,7 @@ class Chat:
             self.revision += 1
         return {"ok": True}
 
-    def answer(self, bridge, key, text):
+    def answer(self, bridge, key, text, *, command_error=None):
         key = _id(key)
         digest = hashlib.sha256(_text(text, MAX_ANSWER)).digest()
         if key in self.answers:
@@ -264,9 +264,10 @@ class Chat:
         if self.opening_pending:
             self.delivered(key)
         self.answers[key] = digest
-        if not self.handshake:
+        if not self.handshake or command_error:
             shown, clipped = _clip(text, MAX_DISPLAY)
-            row = self._append("assistant", shown, text_truncated=clipped)
+            fields = {"command_error": command_error} if command_error else {}
+            row = self._append("assistant", shown, text_truncated=clipped, **fields)
             if clipped:
                 self.latest_full_answer = (row["id"], text)
         self.question_id = None

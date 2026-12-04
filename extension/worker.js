@@ -94,7 +94,11 @@ async function handle(message, sender) {
   }
   const body = {bridge: active.bridge};
   switch (message.command) {
+    case "classify": body.text = message.text; break;
     case "answer":
+      body.id = message.id; body.text = message.text;
+      if (message.command_candidate === true) body.command_candidate = true;
+      break;
     case "request": body.id = message.id; body.text = message.text; break;
     case "delivered":
     case "ack": body.id = message.id; break;

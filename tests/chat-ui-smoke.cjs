@@ -216,7 +216,7 @@ async function run() {
     const localPreviews = [];
     const questionSubmits = [];
     page.on("pageerror", e => errors.push(e.message));
-    page.on("request", r => { if (r.url().endsWith("/api/preview")) localPreviews.push(JSON.parse(r.postDataJSON().text)); });
+    page.on("request", r => { if (r.url().endsWith("/api/preview")) localPreviews.push(r.postDataJSON().text); });
     page.on("request", r => { if (r.url().endsWith("/api/questions/submit")) questionSubmits.push(r.postDataJSON()); });
     await page.goto(url.href);
     const bridge = (await api("bridge/start", {kind:"web"})).id;
@@ -390,20 +390,32 @@ async function run() {
     await peer("ack",{id:"denied"});
     await peer("answer",{id:deniedQuestion,text:"已保留原状态。"});
 
-    // An older transport stored this whole request as an ordinary answer when
-    // unescaped shell quotes made its JSON invalid. The button sends a question.
+    // Only a server diagnostic offers a retry. A plain answer can safely
+    // quote a command object even when the entire answer is valid tool JSON.
     const reissueName = "recover-reissued";
     const corrected = JSON.stringify({tool:"command",args:{command:'echo "fixture only" && '+shellLine(reissueName),cwd:"资料"}});
-    const malformed = corrected.replace(String.raw`\"fixture only\"`, '"fixture only"');
-    assert.throws(() => JSON.parse(malformed));
-    const fenced = ["```json",malformed,"```"].join("\n");
+    const fenced = ["```json",corrected,"```"].join("\n");
     const retry = feed.getByRole("button",{name:"让 Gemini 重发命令"});
     const example = await ask("展示一份命令格式说明");
     await peer("answer",{id:example,text:"下面是文档示例。\n"+fenced});
     await feed.getByText("下面是文档示例。",{exact:true}).waitFor();
     assert.equal(await retry.count(),0);
-    const old = await ask("查看临时项目检查");
-    await peer("answer",{id:old,text:malformed});
+    assert.equal(await feed.locator(".command-format-error").count(),0);
+    const echoed = await ask("按原样引用这个示例");
+    await peer("answer",{id:echoed,text:corrected});
+    const echoedRow = (await api("chat/history",{})).messages.at(-1);
+    assert.equal(echoedRow.command_error,undefined);
+    const echoCard = feed.locator('[data-message-id="'+echoedRow.id+'"]');
+    await echoCard.getByText(corrected,{exact:true}).waitFor();
+    assert.equal(await echoCard.locator("[data-resend-command]").count(),0);
+    assert.equal(await retry.count(),0);
+    assert.equal(await feed.locator(".command-format-error").count(),0);
+    const badEscape = String.raw`{"tool":"command","args":{"command":"grep -nE 'Example\.render' sample.txt","cwd":"."}}`;
+    const escapeRound = await ask("定位示例调用");
+    await peer("answer",{id:escapeRound,text:badEscape,command_candidate:true});
+    await feed.locator(".command-format-error").filter({hasText:String.raw`无效的 JSON 转义 \.`}).waitFor();
+    assert.equal((await peer("status")).state,"idle");
+    assert.equal(await page.locator("#execute").isVisible(),false);
     await retry.waitFor();
     const oldRetry = feed.locator("[data-role=assistant]").last().locator("[data-resend-command]");
     const oldRow = await oldRetry.getAttribute("data-resend-command");
@@ -424,7 +436,25 @@ async function run() {
     assert.equal(await feed.locator('[data-resend-command="'+oldRow+'"]').isVisible(),false);
 
     const reissue = await ask("重新准备项目检查");
-    await peer("answer",{id:reissue,text:fenced});
+    const rawLine = 'echo "fixture only" && ' + shellLine(reissueName) + "   ";
+    const rejectedWire = ["LOCALDESK_COMMAND_V1",'{"cwd":"资料","unknown":true}',rawLine].join("\n");
+    const correctedWire = ["LOCALDESK_COMMAND_V1",'{"cwd":"资料"}',rawLine].join("\n");
+    await peer("answer",{id:reissue,text:rejectedWire,command_candidate:true});
+    const rejected = (await api("chat/history",{})).messages.at(-1);
+    assert.equal(rejected.role,"assistant"); assert.equal(rejected.text,rejectedWire);
+    assert.match(rejected.command_error,/命令格式错误，尚未执行/);
+    assert.match(rejected.command_error,/LOCALDESK_COMMAND_V1\n/);
+    const rejectedRow = feed.locator('[data-message-id="'+rejected.id+'"]');
+    const warning = rejectedRow.locator(".command-format-error");
+    await warning.waitFor(); assert.equal(await warning.textContent(),rejected.command_error);
+    assert.equal(await page.locator("#execute").isVisible(),false); assert(!started(reissueName));
+    await rejectedRow.getByRole("button",{name:"查看原文"}).click();
+    assert.equal(await rejectedRow.locator(".answer-raw").textContent(),rejectedWire);
+    await page.context().grantPermissions(["clipboard-read","clipboard-write"],{origin:url.origin});
+    await rejectedRow.getByRole("button",{name:"复制原文"}).click();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),rejectedWire);
+    await rejectedRow.getByRole("button",{name:"收起原文"}).click();
+    assert.equal(await rejectedRow.locator(".answer-raw").count(),0);
     await retry.waitFor();
     const sourceMessage = await retry.getAttribute("data-resend-command");
     await input.fill("保留这份未发送的草稿");
@@ -437,11 +467,13 @@ async function run() {
     const reissued = (await peer("status")).outbound;
     assert.equal(questionPosts.length,1); assert.equal(reissued.id,questionPosts[0].id);
     assert.equal(questionPosts[0].after_message,sourceMessage); assert.equal(questionPosts[0].bridge,bridge);
-    assert.match(reissued.text,/原命令.*JSON.*转义.*批准/); assert(!reissued.text.includes("fixture only"));
+    assert.match(reissued.text,/第一行.*LOCALDESK_COMMAND_V1.*第二行.*cwd.*timeout_seconds.*第三行.*逐字.*批准/);
+    assert(!reissued.text.includes("fixture only"));
     assert.equal(await input.inputValue(),"保留这份未发送的草稿");
     await peer("delivered",{id:reissued.id});
-    assert.equal((await peer("request",{id:"reissued-preview",text:corrected})).state,"pending");
-    await page.locator("#review-detail").filter({hasText:'echo "fixture only"'}).waitFor();
+    assert.equal((await peer("request",{id:"reissued-preview",text:correctedWire})).state,"pending");
+    const preview = page.locator("#review-detail").filter({hasText:'echo "fixture only"'});
+    await preview.waitFor(); assert((await preview.textContent()).endsWith(rawLine));
     assert(!started(reissueName));
     await page.locator("#execute").click();
     const reissuedResult = JSON.parse((await completedTool("reissued-preview")).reply).result;
@@ -450,6 +482,7 @@ async function run() {
     await peer("ack",{id:"reissued-preview"}); await peer("answer",{id:reissued.id,text:"已收到本次检查结果。"});
     await feed.getByText("已收到本次检查结果。",{exact:true}).waitFor();
     assert.equal(await retry.count(),0);
+    assert(await warning.isVisible(),"The earlier error remains visible after the reissued request succeeds");
 
     const failQuestion = await requestCommand("failed");
     await page.locator("#execute").click();
@@ -503,7 +536,7 @@ async function run() {
     assert.equal(localPreviews.length,0,"A path-only reply does not authorize reading anything");
     await input.fill("保留我的草稿");
     await reveal.click();
-    assert.deepEqual(localPreviews,[{tool:"list",args:{path:"."}}]);
+    assert.deepEqual(localPreviews,[listRequest]);
     assert.equal(await pathMessage.locator(".directory-entry").count(),0);
     await pathMessage.getByRole("button",{name:"取消",exact:true}).click();
     await reveal.click();
@@ -752,6 +785,18 @@ async function run() {
       await page.locator("#desk-request").fill(commandRequest(name)); await page.locator("#desk-preview").click();
       await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor(); assert(!started(name));
     }
+    await page.locator("#desk-request").fill(badEscape);
+    await page.locator("#desk-preview").click();
+    await page.locator("#notice-text").filter({hasText:String.raw`无效的 JSON 转义 \.`}).waitFor();
+    assert.equal(await page.locator("#desk-request").inputValue(),badEscape);
+    assert.equal(await page.locator("#execute").isVisible(),false);
+    await page.locator("#desk-request").fill(correctedWire);
+    const manualPost = page.waitForRequest("**/api/preview");
+    await page.locator("#desk-preview").click();
+    assert.equal((await manualPost).postDataJSON().text,correctedWire);
+    await page.locator("#review-detail").filter({hasText:'echo "fixture only"'}).waitFor();
+    assert((await page.locator("#review-detail").textContent()).endsWith(rawLine));
+    await page.locator("#cancel").click();
     await manualPreview("manual-denied"); await page.locator("#cancel").click();
     const terminal = page.locator("#manual-command-result");
     await terminal.getByText("临时命令 · 已拒绝",{exact:true}).waitFor();

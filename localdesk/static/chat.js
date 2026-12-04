@@ -281,31 +281,6 @@ const ChatView = (() => {
     }
   }
 
-  // Recognize a complete older chat reply solely to offer a follow-up question.
-  // Never reconstruct or submit a command from the displayed text.
-  function standaloneCommand(text) {
-    if (text.length > 24 * 1024) return false;
-    let source = text.trim();
-    const fence = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(source);
-    if (fence) source = fence[1].trim();
-    if (!source.startsWith("{") || !source.endsWith("}") || /^(?:[ \t]*```)/m.test(source)) return false;
-    let request;
-    try {request = JSON.parse(source);}
-    catch {
-      // A shell quote such as echo "done" can break the JSON string. Mask only
-      // that one single-line value and require the rest to be a complete request.
-      const value = /("command"\s*:\s*")([^{}\r\n]*?)"(?=\s*[,}])/;
-      const masked = source.replace(value,(field,prefix,body) =>
-        body.includes('"') && !/"\s*[:,]/.test(body) ? prefix + '…"' : field);
-      if (masked === source) return false;
-      try {request = JSON.parse(masked);} catch {return false;}
-    }
-    const args = request?.args;
-    return request?.tool === "command" && Object.keys(request).length === 2 &&
-      typeof args?.command === "string" && !!args.command.trim() &&
-      Object.keys(args).every(key => ["command","cwd","timeout_seconds"].includes(key));
-  }
-
   function googleDocsGuide(kind) {
     const guide = node("details","docs-guide"), summary = node("summary","quiet","导出到 Google 文档");
     summary.prepend(icon("chevron"));
@@ -431,31 +406,44 @@ const ChatView = (() => {
   });
   function assistantRow(el, message, bridge, loadSource) {
     const text = typeof message.text === "string" ? message.text : "";
+    const commandError = typeof message.command_error === "string" && message.command_error;
     const label = node("div","author"), body = node("div","answer-body");
     label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
     const note = node("p","history-note"), actions = node("div","answer-actions");
     note.setAttribute("role","status");
     const toggle = node("button","quiet"), save = node("button","quiet","保存为 .md");
     toggle.type = save.type = "button"; save.dataset.saveMarkdown = message.id; save.prepend(icon("file"));
+    const copyRaw = commandError ? node("button","quiet","复制原文") : null;
+    if (copyRaw) {copyRaw.type = "button"; copyRaw.dataset.copyCommandRaw = "";}
     let raw = false, full = null, loading = null;
     const path = message.text_truncated ? null : pathOnlyValue(text);
     const rawBlock = value => node("pre","answer-raw",value);
     function show(wantRaw) {
       raw = wantRaw;
+      body.hidden = !!commandError && !raw;
       note.textContent = message.text_truncated && (!raw || full === null) ? "此回复仅显示部分内容。" : "";
       try {
-        body.replaceChildren(raw ? rawBlock(full ?? text) :
+        if (body.hidden) body.replaceChildren();
+        else body.replaceChildren(raw ? rawBlock(full ?? text) :
           path !== null && text.trim().startsWith("{") ? node("pre","output",text) : prose(text));
       } catch {
         raw = true; body.replaceChildren(rawBlock(full ?? text));
         note.textContent = "这条回复的排版暂不可用，已显示原文。";
       }
-      toggle.textContent = raw ? "显示排版" : "查看原文";
+      toggle.textContent = raw ? (commandError ? "收起原文" : "显示排版") : "查看原文";
+      if (copyRaw) {
+        toggle.setAttribute("aria-expanded",String(raw));
+        copyRaw.hidden = !raw;
+        copyRaw.disabled = !!message.text_truncated && full === null;
+      }
       if (raw && message.text_truncated && full === null && !loading) {
         note.textContent = "正在读取完整原文…";
         loading = loadSource(bridge.id,message.id).then(reply => {
           full = reply.text;
-          if (raw) {body.replaceChildren(rawBlock(full)); note.textContent = "";}
+          if (raw) {
+            body.replaceChildren(rawBlock(full)); note.textContent = "";
+            if (copyRaw) copyRaw.disabled = false;
+          }
         }).catch(error => {
           if (raw) note.textContent = "这里只能显示已保留的原文片段。" + error.message;
         }).finally(() => {loading = null;});
@@ -463,18 +451,24 @@ const ChatView = (() => {
     }
     toggle.onclick = () => show(!raw);
     show(false); el.append(label,body);
-    if (!message.text_truncated && standaloneCommand(text)) {
+    if (commandError) {
+      const warning = node("div","command-format-error");
+      warning.setAttribute("role","note");
+      warning.append(icon("warning"),node("p","",reviewText(commandError)));
+      body.before(warning);
       const group = node("div","command-retry"), button = node("button","secondary","让 Gemini 重发命令");
       button.type = "button"; button.dataset.resendCommand = message.id;
       group.hidden = true;
-      group.append(node("p","history-note","这条回复没有进入命令审批。重发后，可在本机核对并批准。"),button);
+      group.append(button);
       el.append(group);
     }
     if (path !== null) el.append(node("p","directory-hint","这条回复只包含路径。"),directoryRecovery(path));
     if (bridge?.kind === "mac" && /^\s*\[(?:非文本内容|表格)\]\s*$/m.test(text)) {
       el.append(node("p","history-note","这条回复含有只能在 Gemini Mac App 中查看的内容。回到原聊天查看后，可在工作台继续提问。"));
     }
-    actions.append(toggle,save,googleDocsGuide(bridge?.kind)); el.append(note,actions);
+    actions.append(toggle);
+    if (copyRaw) actions.append(copyRaw);
+    actions.append(save,googleDocsGuide(bridge?.kind)); el.append(note,actions);
   }
   function render(messages, bridge, loadSource) {
     const container = document.getElementById("messages");

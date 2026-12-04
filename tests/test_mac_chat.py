@@ -145,9 +145,8 @@ class MacChatTests(unittest.TestCase):
         second = ('git status --short && echo "=== DIFF STAT ===" && git diff --stat && git diff --cached --stat '
                   '&& echo "=== MAIN DIFF ===" && git diff src/main')
         valid = json.dumps({"tool": "command", "args": {"command": first, "cwd": "."}})
-        # The native reply printed the shell quotes verbatim inside the JSON string.
-        native_second = '{"tool":"command","args":{"command":"' + second + '","cwd":"."}}'
-        fence = "```json\n" + native_second + "\n```"
+        native_second = 'LOCALDESK_COMMAND_V1\n{"cwd":"."}\n' + second
+        fence = "```text\n" + native_second + "\n```"
         def until(get):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:

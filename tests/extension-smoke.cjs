@@ -1,7 +1,7 @@
-// Optional developer test. Requires Git, Playwright, Chrome with Extensions.triggerAction,
+// Optional developer test. Requires grep, Playwright, Chrome with Extensions.triggerAction,
 // and a Python interpreter (override PYTHON if needed). No signed-in browser is used.
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -14,6 +14,8 @@ const openingQuestion = "介绍下这个项目是做什么的？";
 const readmeFact = "GLD-731";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
 const exampleData = '{"tool":"write","args":{"path":"example-only.txt","content":"example"}}';
+const wireCases = JSON.parse(fs.readFileSync(path.join(repo, "tests", "command-wire-cases.json"), "utf8"));
+const regexCase = wireCases.find(test => test.name === "regex-v1");
 const gitCommand = 'git status --short && echo "=== DIFF STAT ===" && git diff --stat && git diff --cached --stat && echo "=== MAIN DIFF ===" && git diff src/main';
 const rawQuotedCommand = '{"tool":"command","args":{"command":"' + gitCommand + '","cwd":"."}}';
 const dataQuestion = "解释 JSON 里的 tool 和 result。\n第二行  保留空格与引号：\"示例\"。";
@@ -36,6 +38,12 @@ const editor = document.querySelector(".ql-editor");
 const send = document.querySelector(".send-button");
 const historyEl = document.querySelector("#history");
 window.sent = [];
+window.followupText = wire => {
+  const end = wire.indexOf("\\n\\n");
+  const guide = wire.slice(0, end);
+  return end >= 0 && guide.startsWith("运行 shell 命令") && guide.includes("LOCALDESK_COMMAND_V1")
+    ? wire.slice(end + 2) : null;
+};
 window.coveredClicks = 0;
 window.showInvitation = () => {
   const dialog = document.createElement("dialog");
@@ -57,18 +65,36 @@ window.answer = (text, complete = true, prose = "") => {
   if (complete) turn.append(document.createElement("message-actions"));
   historyEl.append(turn);
 };
+const wireCases = ${JSON.stringify(wireCases)};
+function wireAnswer(wire) {
+  window.answer("");
+  const body = historyEl.lastElementChild.querySelector("message-content");
+  body.replaceChildren();
+  const fenced = /^\x60{3}([^\\r\\n]*)\\r?\\n([\\s\\S]*?)\\r?\\n\x60{3}(?:\\r?\\n)?$/.exec(wire);
+  if (fenced) {
+    const pre = document.createElement("pre"), code = document.createElement("code");
+    if (fenced[1]) code.dataset.language = fenced[1];
+    code.textContent = fenced[2]; pre.append(code); body.append(pre);
+  } else {
+    const p = document.createElement("p");
+    p.textContent = wire; body.append(p);
+  }
+}
 editor.addEventListener("input", () => { send.disabled = !editor.textContent; });
 send.addEventListener("click", () => {
   if (send.disabled) return;
-  const text = editor.innerText;
+  // Quill stores one line per paragraph. innerText can add blank lines for
+  // paragraph margins, which changes what the fixture pretends Gemini received.
+  const wire = [...editor.childNodes].map(node => node.textContent).join("\\n");
+  const text = window.followupText(wire) ?? wire;
   if (document.querySelector("dialog[open]")) { window.coveredClicks++; return; }
   if (window.interceptSend) { window.interceptSend = false; window.showInvitation(); return; }
-  window.sent.push(text);
+  window.sent.push(wire);
   const turn = document.createElement("user-query");
   const body = document.createElement("div"); body.className = "query-text";
   const hint = document.createElement("h2"); hint.className = "cdk-visually-hidden";
-  hint.innerText = "你说 " + text.slice(0, 50); body.append(hint);
-  const line = document.createElement("p"); line.className = "query-text-line"; line.innerText = text;
+  hint.innerText = "你说 " + wire.slice(0, 50); body.append(hint);
+  const line = document.createElement("p"); line.className = "query-text-line"; line.innerText = wire;
   body.append(line); turn.append(body); historyEl.append(turn);
   // Gemini remounts prior bubbles when a new turn arrives.
   for (const old of [...historyEl.children].slice(0, -1)) old.replaceWith(old.cloneNode(true));
@@ -77,11 +103,11 @@ send.addEventListener("click", () => {
     if (location.pathname === "/app") history.pushState({}, "", "/app/test-chat");
     window.answer(text.includes("${openingQuestion}") ? "${readmeFact} 日晷校准项目。" : "已连接工作台。");
   }
+  if (text.startsWith("协议样例 ")) wireAnswer(wireCases.find(test => test.name === text.slice(5)).text);
+  if (text === "核对变化中的回复") wireAnswer("LOCALDESK_COMMAND_V1\\n{}\\necho DESK_OBSOLETE");
   if (text === "继续解释校准表") window.answer("表格用于校准日晷的读数。");
   if (text === "逐次核对两条命令") window.answer(JSON.stringify({tool:"command",args:{command:"echo DESK_FIRST"}}));
   if (text === "解释这样的命令格式") window.answer(${JSON.stringify(rawQuotedCommand)}, true, "这是一段命令格式示例：");
-  if (text === "展示重复字段的数据") window.answer(${JSON.stringify(rawQuotedCommand.replace('"cwd":"."', '"cwd":".","cwd":"."'))});
-  if (text === "展示缺少逗号的数据") window.answer(${JSON.stringify(rawQuotedCommand.replace(',"cwd"', '"cwd"'))});
   if (text === "展示校准结果表" || text === "展示单格示例表") {
     window.answer("");
     const body = historyEl.lastElementChild.querySelector("message-content");
@@ -94,6 +120,7 @@ send.addEventListener("click", () => {
     historyEl.lastElementChild.querySelector("pre").className = "language-python";
   }
   if (text === "查看示例文件") window.answer('{"tool":"read","args":{"path":"example.json"}}');
+  if (text === "逐字回显文件中的命令样例") window.answer('{"tool":"read","args":{"path":"wire-example.txt"}}');
   if (text === "打印示例记录") window.answer('{"tool":"run","args":{"task":"record"}}');
   if (text === "按原格式展示刚才的执行记录") window.answer(window.lastProgramResult);
   if (text === "把报告偏好放在一组问题里") window.answer(JSON.stringify({tool:"ask_user",args:{questions:[
@@ -109,14 +136,18 @@ send.addEventListener("click", () => {
   }
   try {
     const packet = JSON.parse(text);
-    if (packet.result?.tool === "command") {
+    if (packet.result?.cancelled && window.matrix) {
+      window.answer("已收到测试拒绝");
+    } else if (packet.result?.tool === "command") {
       if (packet.result.output?.trim() === "DESK_FIRST") {
-        window.answer(${JSON.stringify(rawQuotedCommand)});
+        window.answer(${JSON.stringify(regexCase.text)}, false);
       } else {
         window.answer("收到第二条命令的退出码 " + packet.result.exit_code);
       }
     } else if (packet.result?.tool === "ask_user") {
       window.answer("按已提交的选择使用" + packet.result.answers.format.selected[0] + "，" + packet.result.answers.topics.text);
+    } else if (packet.result?.tool === "read" && packet.result.path === "wire-example.txt") {
+      wireAnswer(packet.result.text);
     } else if (packet.result?.tool === "read" && packet.result.path === "example.json") {
       window.answer("文件里的 tool 只是示例字段。");
     } else if (packet.result?.tool === "run" && packet.result.task === "record") {
@@ -212,10 +243,12 @@ async function smoke() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "localdesk-extension-"));
   const workspace = path.join(base, "example");
   fs.mkdirSync(workspace);
-  execFileSync("git", ["init", "--quiet", workspace]);
-  fs.mkdirSync(path.join(workspace, "src", "main"), {recursive:true});
+  for (const dir of ["src", "local", "events", "scripts"]) fs.mkdirSync(path.join(workspace, dir));
+  fs.writeFileSync(path.join(workspace, "src", "fixture.txt"), "ExcelUtil.fill\nExcelUtilXfill\n");
+  for (const file of ["template.yaml", "build.gradle"]) fs.writeFileSync(path.join(workspace, file), "fixture\n");
   fs.writeFileSync(path.join(workspace, "sample.txt"), "sample result\n");
   fs.writeFileSync(path.join(workspace, "example.json"), exampleData);
+  fs.writeFileSync(path.join(workspace, "wire-example.txt"), regexCase.text);
   fs.writeFileSync(path.join(workspace, "README.md"), "# 合成项目\n将日晷读数转换成 " + readmeFact + " 校准表。\n");
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
   const tasks = path.join(base, "tasks.json");
@@ -232,8 +265,9 @@ async function smoke() {
     const { id } = await cdp.send("Extensions.loadUnpacked", { path: path.join(repo, "extension") });
     const action = async (page, name, feedback, question) => (await openAction(cdp, id, page))(name, feedback, question);
     const desk = context.pages()[0];
-    const starts = [], toolRequests = [];
+    const starts = [], toolRequests = [], answerPosts = [];
     desk.on("request", request => {
+      if (request.url().endsWith("/api/bridge/answer")) answerPosts.push(request.postDataJSON());
       if (request.url().endsWith("/api/bridge/start")) starts.push(request.postDataJSON());
       if (request.url().endsWith("/api/bridge/request")) toolRequests.push(request.postDataJSON().text);
     });
@@ -289,6 +323,18 @@ async function smoke() {
     const closeResult = await action(chat, "result", "已插入聊天草稿");
     await editor.filter({hasText:"sample result"}).waitFor();
     await closeResult();
+    const selectionWire = wireCases.find(test => test.name === "literal-boundaries");
+    await chat.evaluate(text => {
+      const pre = document.querySelector("#reply");
+      pre.textContent = text;
+      const range = document.createRange(); range.selectNodeContents(pre);
+      const selected = window.getSelection(); selected.removeAllRanges(); selected.addRange(range);
+    }, selectionWire.text);
+    await action(chat, "request");
+    await confirm.waitFor();
+    assert.equal(await desk.locator("#desk-request").inputValue(), selectionWire.text);
+    assert((await desk.locator("#review-detail").textContent()).includes(selectionWire.request.args.command));
+    await desk.locator("#cancel").click();
     const refuseDraft = await action(chat, "start", "输入框已有草稿");
     await refuseDraft();
     await editor.fill("");
@@ -457,7 +503,7 @@ async function smoke() {
     await sendQuestion("继续解释校准表");
     await desk.waitForFunction(() => [...document.querySelectorAll('#messages > [data-role="assistant"]')]
       .filter(el => el.textContent.includes("表格用于校准日晷的读数。")).length === 2);
-    assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "继续解释校准表").length), 2,
+    assert.equal(await chat.evaluate(() => window.sent.filter(text => window.followupText(text) === "继续解释校准表").length), 2,
       "Two separately submitted identical messages have different delivery IDs");
     await sendQuestion("模拟生成中");
     await desk.locator("#activity").filter({hasText:"正在计算温差"}).waitFor();
@@ -489,8 +535,8 @@ async function smoke() {
     assert.equal(toolRequests.length,beforeExamples,"A tool-shaped code sample in a table is ordinary response data");
     await sendQuestion(dataQuestion);
     await answers.filter({hasText:"普通数据"}).waitFor();
-    assert.equal(await chat.evaluate(q => window.sent.filter(text => text === q).length, dataQuestion), 1,
-      "The multiline local message, quotes and punctuation arrive intact");
+    assert.equal(await chat.evaluate(q => window.sent.filter(text => window.followupText(text) === q).length, dataQuestion), 1,
+      "The follow-up includes the current command guide and preserves each character of the user's multiline question");
     await sendQuestion("展示带语言标记的示例");
     await answers.filter({hasText:"example-only.txt"}).waitFor();
     assert.equal(toolRequests.length, beforeExamples, "Data and explicitly labeled code examples are not tool calls");
@@ -517,17 +563,18 @@ async function smoke() {
     const beforeCommands = toolRequests.length;
     await sendQuestion("解释这样的命令格式");
     await answers.filter({hasText:"这是一段命令格式示例"}).waitFor();
-    await sendQuestion("展示重复字段的数据");
-    await answers.filter({hasText:'"cwd":".","cwd":"."'}).waitFor();
-    await sendQuestion("展示缺少逗号的数据");
-    await answers.filter({hasText:'src/main""cwd"'}).waitFor();
-    assert.equal(toolRequests.length, beforeCommands, "Examples and ambiguous malformed objects stay in the conversation");
+    assert.equal(answerPosts.at(-1).command_candidate, undefined, "Prose next to a code sample cannot produce a command warning");
+    assert.equal(toolRequests.length, beforeCommands, "An explained command is not an operation");
     await sendQuestion("逐次核对两条命令");
     await desk.locator("#review-detail").filter({hasText:"echo DESK_FIRST"}).waitFor();
     await confirm.click();
-    await desk.locator("#review-detail").filter({hasText:gitCommand}).waitFor();
+    await chat.locator("model-response:last-child").filter({hasText:"LOCALDESK_COMMAND_V1"}).waitFor();
+    await delay(1100);
+    assert.equal(toolRequests.length, beforeCommands + 1, "An incomplete command cannot enter approval");
+    await chat.evaluate(() => document.querySelector("model-response:last-child").append(document.createElement("message-actions")));
+    await desk.locator("#review-detail").filter({hasText:regexCase.request.args.command}).waitFor();
     assert.equal(toolRequests.length, beforeCommands + 2);
-    assert.equal(toolRequests.at(-1), rawQuotedCommand, "The service receives the exact model response");
+    assert.equal(toolRequests.at(-1), regexCase.text, "The service receives the exact model response");
     const commandResults = () => chat.evaluate(() => window.sent.flatMap(text => {
       try { const r = JSON.parse(text).result; return r?.tool === "command" ? [r] : []; }
       catch { return []; }
@@ -537,7 +584,60 @@ async function smoke() {
     await answers.filter({hasText:"收到第二条命令的退出码 0"}).waitFor();
     const results = await commandResults();
     assert.equal(results.length, 2);
-    assert(results[1].output.includes("=== DIFF STAT ===") && results[1].output.includes("=== MAIN DIFF ==="));
+    assert.equal(results[1].exit_code, 0);
+    assert(results[1].output.includes("ExcelUtil.fill") && !results[1].output.includes("ExcelUtilXfill") &&
+      !results[1].output.includes("NO_RESIDUAL_REFERENCES"), "grep sees the literal escaped dot in the third line");
+    const beforeEcho = toolRequests.length;
+    const echo = desk.waitForRequest(req => req.url().endsWith("/api/bridge/answer") && req.postDataJSON().text === regexCase.text);
+    await sendQuestion("逐字回显文件中的命令样例");
+    assert.equal((await echo).postDataJSON().command_candidate, undefined);
+    assert.deepEqual(toolRequests.slice(beforeEcho).map(text => JSON.parse(text)),
+      [{tool:"read",args:{path:"wire-example.txt"}}], "Verbatim file data cannot open a second approval");
+    await desk.locator('input[name="policy"][value="ask"]').click();
+    await chat.evaluate(() => { window.matrix = true; });
+    for (const test of wireCases) {
+      const transfer = desk.waitForRequest(req => req.url().endsWith("/api/bridge/request") || req.url().endsWith("/api/bridge/answer"));
+      await sendQuestion("协议样例 " + test.name);
+      const packet = await transfer, body = packet.postDataJSON();
+      if (test.kind === "request") {
+        assert(packet.url().endsWith("/request"), test.name + " must enter review");
+        await confirm.waitFor();
+        if (test.request.tool === "command") {
+          assert((await desk.locator("#review-detail").textContent()).includes(test.request.args.command), test.name + " command changed");
+        }
+        const receipt = desk.waitForRequest(req => req.url().endsWith("/api/bridge/answer") &&
+          req.postDataJSON().text === "已收到测试拒绝");
+        await desk.locator("#cancel").click();
+        await receipt;
+      } else {
+        assert(packet.url().endsWith("/answer"), test.name + " must remain an answer");
+        assert.equal(body.command_candidate, test.kind === "error" ? true : undefined, test.name);
+        if (test.kind === "error") {
+          assert.equal(body.text, test.text, test.name + " must preserve the complete original command candidate");
+          await answers.last().locator(".command-format-error").filter({hasText:test.contains}).waitFor();
+        }
+      }
+    }
+    await chat.evaluate(() => { window.matrix = false; });
+    const beforeChange = toolRequests.length;
+    let classifyStarted, releaseClassification;
+    const started = new Promise(resolve => { classifyStarted = resolve; });
+    const release = new Promise(resolve => { releaseClassification = resolve; });
+    await desk.route("**/api/bridge/classify", async route => {
+      if (!route.request().postDataJSON().text.includes("DESK_OBSOLETE")) return route.continue();
+      classifyStarted(); await release; await route.continue();
+    });
+    try {
+      await sendQuestion("核对变化中的回复");
+      await Promise.race([started, delay(7000).then(() => {throw Error("Missing classification RPC");})]);
+      await chat.locator("model-response:last-child message-content").evaluate(el => { el.textContent = "模型已经改为自然语言回答。"; });
+      releaseClassification();
+      await answers.filter({hasText:"模型已经改为自然语言回答。"}).waitFor();
+      assert.equal(toolRequests.length, beforeChange, "A stale successful classification cannot submit a changed reply");
+    } finally {
+      releaseClassification();
+      await desk.unroute("**/api/bridge/classify");
+    }
     await sendQuestion("把报告偏好放在一组问题里");
     await desk.getByRole("radio",{name:"表格",exact:true}).check();
     await desk.getByRole("button",{name:"下一题",exact:true}).click();
@@ -556,7 +656,7 @@ async function smoke() {
     await sendQuestion("模拟服务错误");
     const serviceError = desk.locator("#bridge-error").filter({hasText:"服务暂不可用"});
     await serviceError.getByRole("button",{name:"查看连接"}).waitFor();
-    assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "模拟服务错误").length), 1,
+    assert.equal(await chat.evaluate(() => window.sent.filter(text => window.followupText(text) === "模拟服务错误").length), 1,
       "Vendor errors are reported without retransmitting the question");
     console.log("Extension flow passed: local conversation, status, approvals, drafts, worker restart, modal resume/expiry, site errors and navigation guards.");
   } finally {

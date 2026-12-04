@@ -244,6 +244,7 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .composer-foot {margin:8px 4px 0;display:flex;align-items:center;justify-content:space-between;gap:9px;font-size:11px;color:var(--muted)}
 .notice {display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--warn-bg);border:1px solid var(--warn-edge);color:var(--amber);border-radius:12px;padding:9px 12px;line-height:1.55;font-size:13px;overflow-wrap:anywhere}
 .notice-wrap:has(.notice:not([hidden])) {padding-top:13px}
+#notice-text {white-space:pre-wrap}
 #bridge-error {margin-bottom:8px;max-height:35dvh;overflow:auto}
 .recovery-status:empty {display:none}
 .recovery-status {flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
@@ -263,8 +264,10 @@ dialog form {margin-top:9px;text-align:right}
 .answer-actions {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-top:8px}
 .answer-actions .quiet {display:inline-flex;align-items:center;gap:5px;padding-left:2px;color:var(--muted)}
 .answer-actions svg {width:15px;height:15px}
-.command-retry {display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;margin-top:10px}
-.command-retry .history-note {margin:0}
+.command-retry {margin-top:10px}
+.command-format-error {display:flex;gap:9px;padding:12px 14px;border-left:3px solid var(--amber);border-radius:8px;background:var(--warn-bg);color:var(--amber)}
+.command-format-error svg {flex:none;margin-top:2px}
+.command-format-error p {min-width:0;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.55}
 .docs-guide {flex:1 1 10em}
 .docs-guide[open] summary>svg {transform:rotate(180deg)}
 .docs-instructions {padding:8px 12px;border-left:2px solid var(--line);color:var(--secondary);font-size:13px}

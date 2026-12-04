@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .chat import Chat, RequestError
+from .protocol import classify_bridge_message, command_fingerprint, result_command_fingerprints
 
 
 READ_TOOLS = frozenset({"context", "list", "find", "grep", "search", "read", "read_many"})
@@ -49,7 +50,18 @@ class Bridge:
     chat: Chat = field(default_factory=Chat)
     resumed_from: Optional[str] = None
     pairing_id: Optional[str] = None
+    echo_turn: Optional[int] = None
+    echo_commands: set = field(default_factory=set)
     max_turns = 1024
+
+    def _is_result_echo(self, text):
+        return (bool(self.echo_commands) and self.echo_turn == self.chat.sequence
+                and command_fingerprint(text) in self.echo_commands)
+
+    def classify(self, text):
+        if self._is_result_echo(text):
+            return {"kind": "answer"}
+        return classify_bridge_message(text)
 
     def start_turn(self, message_id, text):
         if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
@@ -69,6 +81,8 @@ class Bridge:
             raise RequestError(409, "上一个工具请求尚未完成回传。")
         if self.chat.outbound:
             raise RequestError(409, "本机问题尚未发出。")
+        if self._is_result_echo(text):
+            raise RequestError(409, "这条消息回显了上一个工具的结果，请作为普通回答登记。")
         if len(self.seen) >= self.max_turns:
             # Never evict identifiers from a live bridge: replays must stay inert.
             raise RequestError(429, "本次桥接已达到消息上限，请停止后重新连接。")
@@ -101,6 +115,12 @@ class Bridge:
             if self.turn.reply is None:
                 raise RequestError(409, "工具请求还没有可回传的结果。")
             self.chat.ack_tool(self.turn.entry)
+            # This guard applies only to the immediate model response after a
+            # confirmed delivery. Appending a new user/assistant/tool row advances
+            # the sequence. Retrying an earlier ACK cannot install a stale guard.
+            self.echo_turn = self.chat.sequence
+            result = json.loads(self.turn.reply)["result"]
+            self.echo_commands = result_command_fingerprints(result, tool=self.turn.tool)
             self.turn = None
         return {"ok": True}
 

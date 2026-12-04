@@ -70,7 +70,7 @@ class DeskServer(ThreadingHTTPServer):
                   "/api/command/stop": {"id"}, "/api/command/result": {"id"},
                   "/api/bridge/start": {"kind"}, "/api/bridge/resume": {"bridge"}, "/api/bridge/status": {"bridge"},
                   "/api/bridge/pair/begin": set(), "/api/bridge/pair/finish": {"id"},
-                  "/api/bridge/request": {"bridge", "id", "text"},
+                  "/api/bridge/request": {"bridge", "id", "text"}, "/api/bridge/classify": {"bridge", "text"},
                   "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
                   "/api/bridge/delivered": {"bridge", "id"},
                   "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}}
@@ -78,7 +78,7 @@ class DeskServer(ThreadingHTTPServer):
             raise RequestError(404, "未知接口。")
         optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
-                    "/api/chat/send": {"after_message"}}.get(route, set())
+                    "/api/chat/send": {"after_message"}, "/api/bridge/answer": {"command_candidate"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
         if route == "/api/bridge/start":
@@ -168,15 +168,25 @@ class DeskServer(ThreadingHTTPServer):
             else:
                 bridge = self._match(body["bridge"], allow_stopped=route == "/api/bridge/status")
                 if route == "/api/bridge/status":
-                    return bridge.status(self.mode)
+                    status = bridge.status(self.mode)
+                    if bridge.kind == "web" and "outbound" in status:
+                        outbound = status["outbound"]
+                        outbound["prompt"] = COMMAND_GUIDE + "\n\n" + outbound["text"]
+                    return status
                 if route == "/api/bridge/ack":
                     return bridge.ack(body["id"])
                 if route == "/api/chat/send":
                     return bridge.chat.send(bridge, body["id"], body["text"], body.get("after_message"))
                 if route == "/api/bridge/delivered":
                     return bridge.chat.delivered(body["id"])
+                if route == "/api/bridge/classify":
+                    return bridge.classify(body["text"])
                 if route == "/api/bridge/answer":
-                    return bridge.chat.answer(bridge, body["id"], body["text"])
+                    candidate = body.get("command_candidate", False)
+                    if type(candidate) is not bool:
+                        raise RequestError(400, "command_candidate 必须是布尔值。")
+                    error = bridge.classify(body["text"]).get("error") if candidate else None
+                    return bridge.chat.answer(bridge, body["id"], body["text"], command_error=error)
                 if route == "/api/bridge/activity":
                     return bridge.chat.set_activity(body["state"], body.get("id"), body.get("text"), bridge)
                 response = self._accept(bridge, body["id"], body["text"])
@@ -212,8 +222,8 @@ class DeskServer(ThreadingHTTPServer):
                     reply = "GLD-" + secrets.token_hex(12).upper()
                     prompt = ('请将当前聊天连接到 Gemini Local Desk。后续操作本机项目时，单独返回工具请求，例如 '
                               '{"tool":"list","args":{"path":"."}}。读文件用 read(path)，写文件用 write(path, content)，'
-                              '运行命令用 command(command, cwd)。等工作台返回 result 后再作答。\n'
-                              + COMMAND_GUIDE + DISCOVERY_GUIDE + '\n本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
+                              '等工作台返回 result 后再作答。\n' + COMMAND_GUIDE + '\n' + DISCOVERY_GUIDE
+                              + '\n本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
                     pair = MacPairing(secrets.token_urlsafe(24), previous_id, prompt, reply, now + self.pairing_ttl)
                     self.pairing = pair
                 return {"id": pair.id, "prompt": pair.prompt, "expires_in": max(1, int(pair.expires - now))}

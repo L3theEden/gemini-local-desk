@@ -90,6 +90,16 @@ python3 gemini-local-desk.pyz "/path/to/project" --tasks "/path/to/tasks.json"
 
 现在可以在聊天里说「运行 git-status，告诉我哪些文件还没提交」。要加入项目测试，可在配置中登记测试程序和固定参数。优先使用可执行程序的绝对路径，尤其是在 Windows 上。修改配置后重启工作台即可生效。[Git 任务示例](examples/tasks.json)
 
+Gemini 提交临时命令时，单独发送以下三行。第二行可用 `{}` 采用项目根目录与默认的 30 秒时限，第三行直接填写 Shell 命令原文。工作台也接受有效的旧 JSON 请求。
+
+```text
+LOCALDESK_COMMAND_V1
+{"cwd":".","timeout_seconds":30}
+grep -nE 'ExcelUtil\.fill' src/sample.txt
+```
+
+审批卡会显示实际工作目录、时限及传给 Shell 的完整命令。如果旧 JSON 漏写反斜杠转义，工作台保留回复原文并显示错误，可点击 **让 Gemini 重发命令**。
+
 命名任务使用固定的程序和参数。临时命令使用本机系统 Shell，可使用管道、重定向和程序参数。两种命令都以启动工作台的系统用户权限运行。项目目录是命令的起始位置，命令调用的程序仍能访问该账户有权限的其他资源。
 
 ## 能力与边界

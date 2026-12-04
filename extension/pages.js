@@ -63,8 +63,8 @@ export function geminiPage(expectedPath, action, text) {
   }
   if (action === "pair") return {ok:true};
   if (action === "selection") {
-    const selection = window.getSelection()?.toString().trim();
-    if (!selection) return { error: "请先选中 Gemini 回复中的 JSON 请求。" };
+    const selection = window.getSelection()?.toString();
+    if (!selection?.trim()) return { error: "请先选中 Gemini 回复中的完整工具请求。" };
     if (selection.length > 512 * 1024) return { error: "所选文本过长，请缩小选择范围。" };
     return { text: selection };
   }

@@ -143,7 +143,7 @@ function clearFieldIf(text) {
 function currentCommandReply(history, bridgeId, messageId) {
   const latest = history.messages.at(-1);
   return !!bridgeId && history.bridge?.id === bridgeId && history.can_send &&
-    latest?.role === "assistant" && latest.id === messageId;
+    latest?.role === "assistant" && latest.id === messageId && !!latest.command_error;
 }
 function controls() {
   const current = bridge?.kind || source || "web";
@@ -396,11 +396,11 @@ document.addEventListener("localdesk-web-request",async event => {
   try {
     const r = JSON.parse(event.detail); nonce = r.nonce;
     if (typeof nonce !== "string" || !nonce || nonce.length > 128) return;
-    if (!ready || !["start","request","status","stop","ack","delivered","answer","activity"].includes(r.action)) throw new Error("工作台未连接或操作无效。");
+    if (!ready || !["start","classify","request","status","stop","ack","delivered","answer","activity"].includes(r.action)) throw new Error("工作台未连接或操作无效。");
     if (r.action === "start" && r.body?.kind !== "web") throw new Error("仅限网页聊天连接。");
     response = {nonce,data:await api("bridge/"+r.action,r.body)};
     if (r.action === "start" && r.body.question) clearFieldIf(r.body.question);
-    if (r.action !== "status") void refresh();
+    if (r.action !== "status" && r.action !== "classify") void refresh();
   } catch (error) { response = {nonce,error:error.message}; }
   document.dispatchEvent(new CustomEvent("localdesk-web-response",{detail:JSON.stringify(response)}));
 });
@@ -463,7 +463,7 @@ async function send(retryMessage = null) {
     if (!bridge) {await start(); return;}
   }
   const bridgeId = bridge.id;
-  const text = retry ? "请重发紧邻本消息的上一条 command 工具请求。保持原命令、工作目录和时限不变。只回复一个完整有效的 JSON 对象，按 JSON 规则转义命令中的双引号和反斜杠。若上一条回复不是这条命令，请告诉我。请等待我在本机核对并批准后再继续。" : field.value.trim();
+  const text = retry ? "请用三行重发紧邻本消息的上一条命令。第一行只写 LOCALDESK_COMMAND_V1。第二行写 JSON 对象，只放原请求的 cwd 和 timeout_seconds，默认值可写 {}。第三行逐字照抄原来的单行命令，保留引号、反斜杠和空格。直接回复这三行。若上一条回复不是命令请求，请告诉我。等待我在本机核对并批准后再继续。" : field.value.trim();
   const id = retry ? "resend-command-" + retryMessage :
     lastSend?.text === text && lastSend.bridge === bridgeId ? lastSend.id : crypto.randomUUID();
   const outgoing = {id,text,bridge:bridgeId};
@@ -483,6 +483,11 @@ $("composer").addEventListener("submit",e => {e.preventDefault(); void send();})
 $("messages").addEventListener("click",event => {
   const button = event.target.closest("[data-resend-command]");
   if (button && !button.disabled && !button.parentElement.hidden) void send(button.dataset.resendCommand);
+  const copy = event.target.closest("[data-copy-command-raw]");
+  if (copy && !copy.disabled && !copy.hidden) {
+    const original = copy.closest("article").querySelector(".answer-raw");
+    if (original) void copyText(original.textContent);
+  }
 });
 field.addEventListener("keydown",e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {e.preventDefault(); void send();}

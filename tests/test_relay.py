@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from localdesk.engine import Engine
-from localdesk.protocol import parse_bridge_request, parse_request
+from localdesk.protocol import CommandFormatError, parse_bridge_request, parse_request
 from localdesk.server import DeskServer, RequestError
 
 
@@ -32,6 +32,53 @@ class RelayTests(unittest.TestCase):
     def start(self):
         return self.api("bridge/start", kind="web")["id"]
 
+    def test_only_the_next_reply_can_echo_a_delivered_command_shaped_tool_result(self):
+        cmd = "echo fixture-only  "
+        line_message = 'LOCALDESK_COMMAND_V1\n{"cwd":".","timeout_seconds":60}\n' + cmd
+        equivalent = request("command", command=cmd, cwd=".", timeout_seconds=60)
+        (self.root / "sample.txt").write_bytes((line_message + "\n").encode())
+        for tool, args in (
+            ("read", {"path": "sample.txt"}),
+            ("read_many", {"files": [{"path": "sample.txt"}]}),
+            ("command", {"command": "type sample.txt" if sys.platform == "win32" else "cat sample.txt"}),
+        ):
+            with self.subTest(tool=tool):
+                start = self.api("bridge/start", kind="web", question="读取样例并展示结果")
+                key = start["id"]
+                message = self.api("bridge/request", bridge=key, id="source", text=request(tool, **args))
+                self.api("execute", id=message["preview"]["id"])
+                classify = lambda text: self.api("bridge/classify", bridge=key, text=text)["kind"]
+                self.assertEqual(classify(equivalent), "request")  # The result hasn't been acknowledged yet.
+                self.api("bridge/ack", bridge=key, id="source")
+                self.assertEqual(classify(line_message), "answer")
+                self.assertEqual(classify("```json\n" + equivalent + "\n```"), "answer")
+                self.assertEqual(classify(request("command", command=cmd.rstrip(), cwd=".", timeout_seconds=60)), "request")
+                self.assertEqual(classify(request("command", command=cmd, cwd="src", timeout_seconds=60)), "request")
+                self.assertEqual(classify(request("command", command=cmd, cwd=".", timeout_seconds=61)), "request")
+                with self.assertRaisesRegex(RequestError, "回显"):
+                    self.api("bridge/request", bridge=key, id="echoed", text=equivalent)
+                self.assertEqual(self.api("bridge/status", bridge=key)["state"], "idle")
+                self.api("bridge/answer", bridge=key, id=start["question_id"], text=equivalent)
+                row = self.api("chat/history")["messages"][-1]
+                self.assertEqual((row["role"], row["text"]), ("assistant", equivalent))
+                self.assertNotIn("command_error", row)
+                self.api("chat/send", bridge=key, id="new-question", text="现在执行这条命令")
+                self.api("bridge/delivered", bridge=key, id="new-question")
+                self.api("bridge/ack", bridge=key, id="source")  # Replaying an old ACK cannot reactivate the guard.
+                self.assertEqual(classify(equivalent), "request")
+                pending = self.api("bridge/request", bridge=key, id="fresh", text=equivalent)
+                self.assertEqual(pending["preview"]["tool"], "command")
+                self.api("bridge/stop", bridge=key)
+
+    def test_passages_in_tool_output_do_not_taint_independent_commands(self):
+        wire = "LOCALDESK_COMMAND_V1\n{}\necho independently requested"
+        (self.root / "sample.txt").write_text("示例资料\n" + wire + "\n", encoding="utf-8")
+        key = self.start()
+        found = self.api("bridge/request", bridge=key, id="file", text=request("read", path="sample.txt"))
+        self.api("execute", id=found["preview"]["id"])
+        self.api("bridge/ack", bridge=key, id="file")
+        self.assertEqual(self.api("bridge/classify", bridge=key, text=wire), {"kind": "request"})
+
     def test_app_request_with_escaped_trailing_space_still_needs_approval(self):
         command = "git status -s && git branch --show-current && git rev-parse HEAD"
         raw = request("command", command=command, cwd=".")
@@ -48,13 +95,17 @@ class RelayTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse(raw + extra)
 
-    def test_only_standalone_command_shell_quotes_can_be_recovered_for_review(self):
+    def test_only_explicit_command_wire_values_can_be_reviewed(self):
         cmd = 'echo "a b" && echo "结束"'
         raw = '{"tool":"command","args":{"command":"' + cmd + '","timeout_seconds":90,"cwd":"."}}'
         expected = {"tool": "command", "args": {"command": cmd, "timeout_seconds": 90, "cwd": "."}}
+        line_message = 'LOCALDESK_COMMAND_V1\n{"timeout_seconds":90,"cwd":"."}\n' + cmd
         for parse in (parse_request, parse_bridge_request):
             for text in (raw, raw.replace(',"args"', ',\n  "args"'), "```json\n" + raw + "\n```&#x20;"):
-                self.assertEqual(parse(text), expected)
+                with self.assertRaises(CommandFormatError):
+                    parse(text)
+            self.assertEqual(parse(json.dumps(expected)), expected)
+            self.assertEqual(parse(line_message), expected)
             # Fully valid JSON can contain backslashes, embedded JSON or different key orders.
             clean = {"args": {"command": r'echo "{\"key\":1}"', "cwd": "."}, "tool": "command"}
             self.assertEqual(parse(json.dumps(clean)), clean)
@@ -71,9 +122,9 @@ class RelayTests(unittest.TestCase):
                 parse_bridge_request(malformed)
         bridge = self.start()
         self.api("policy", mode="all")
-        preview = self.api("bridge/request", bridge=bridge, id="q", text=raw)["preview"]
+        preview = self.api("bridge/request", bridge=bridge, id="q", text=line_message)["preview"]
         self.assertEqual(preview["detail"].split("\n\n")[-1], cmd)
-        self.assertEqual(self.api("bridge/request", bridge=bridge, id="q", text=raw)["preview"]["id"], preview["id"])
+        self.assertEqual(self.api("bridge/request", bridge=bridge, id="q", text=line_message)["preview"]["id"], preview["id"])
         self.api("cancel", id=preview["id"])
         reply = self.api("bridge/status", bridge=bridge)["reply"]
         self.assertTrue(json.loads(reply)["result"]["cancelled"])

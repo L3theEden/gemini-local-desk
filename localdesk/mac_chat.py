@@ -7,7 +7,8 @@ import sys
 import time
 
 from .mac_ax import MacAX
-from .protocol import _message_text, decode, parse_bridge_request
+from .protocol import (COMMAND_MARKER, _message_text, command_fingerprint, decode,
+                       parse_bridge_request, result_command_fingerprints)
 
 
 _RESPONSE_TEXT_BUTTONS = {
@@ -216,7 +217,7 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
 def _turn_key(turn):
     """Match the same structured exchange across Markdown and AX layout redraws."""
     role, raw = turn
-    if not raw.lstrip().startswith(("{", "```")):
+    if not raw.lstrip().startswith(("{", "```", COMMAND_MARKER)):
         return turn
     try:
         if role == "assistant":
@@ -251,6 +252,19 @@ def _signature(turns, end=None):
 
 def _object_placeholder(text):
     return "\ufffc" in text and not text.replace("\ufffc", "").strip()
+
+
+def _quotes_posted_result(user_text, reply):
+    """Check a backlog reply against the result posted to its own native user row."""
+    if not user_text.lstrip().startswith("{"):
+        return False
+    try:
+        envelope = decode(user_text)
+    except ValueError:
+        return False
+    if not isinstance(envelope, dict) or set(envelope) != {"result"} or not isinstance(envelope["result"], dict):
+        return False
+    return command_fingerprint(reply) in result_command_fingerprints(envelope["result"])
 
 
 def _stable_history(first, second):
@@ -564,7 +578,10 @@ class MacChat:
                 except ValueError:
                     pass  # Completed prose can still be attributed to its original question.
                 else:
-                    raise ValueError("原聊天已进入下一轮，先前的工具请求已失效。请核对后重新连接。")
+                    # The model can quote a whole command that was just returned
+                    # as file text or stdout. Keep that reply with its original turn.
+                    if self.posted_user is None or not _quotes_posted_result(turns[consumed][1], text):
+                        raise ValueError("原聊天已进入下一轮，先前的工具请求已失效。请核对后重新连接。")
             self.last = signature
             if self.receipt_rows and self.posted_user:
                 self.receipt_rows.append(_turn_key(turns[index]))

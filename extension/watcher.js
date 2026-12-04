@@ -242,72 +242,68 @@
   }
   function echoedToolResult(s, position, text) {
     if (s.lastResult?.position !== position || !text.includes('"result"')) return false;
-    const fenced = /^`{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(text.trim());
+    const fenced = /^`{3}(?:json|text|plain|plaintext)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(text.trim());
     try { return JSON.stringify(JSON.parse(fenced ? fenced[1] : text)) === s.lastResult.json; }
     catch { return false; }
   }
-  // Some Gemini replies preserve shell quotes inside the command value without
-  // JSON escaping them. Forward only this unambiguous shape. The workbench
-  // parses the original text and shows the exact command for mandatory review.
-  function hasUnescapedCommandQuotes(text) {
-    const prefix = /^\{[ \t\r\n]*"tool"[ \t\r\n]*:[ \t\r\n]*"command"[ \t\r\n]*,[ \t\r\n]*"args"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"command"[ \t\r\n]*:[ \t\r\n]*"/.exec(text);
-    if (!prefix) return false;
-    const rest = text.slice(prefix[0].length);
-    const end = /"(?=[ \t\r\n]*[,}])/.exec(rest);
-    if (!end || end.index > 8192) return false;
-    const command = rest.slice(0, end.index);
-    const quotes = command.split('"').length - 1;
-    // A field with a missing comma can otherwise be swallowed into the command.
-    if (!quotes || quotes % 2 || /"\s*:/.test(command) || [...command].length > 4096 ||
-        /[\\{}\[\]\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(command)) return false;
-
-    let tail = rest.slice(end.index + 1);
-    const keys = new Set();
-    const option = /^[ \t\r\n]*,[ \t\r\n]*"(cwd|timeout_seconds)"[ \t\r\n]*:[ \t\r\n]*("(?:[^"\\\x00-\x1f]|\\.)*"|-?(?:0|[1-9][0-9]*))/;
-    while (keys.size < 2) {
-      const item = option.exec(tail);
-      if (!item) break;
-      if (keys.has(item[1])) return false;
-      try {
-        const value = JSON.parse(item[2]);
-        if (item[1] === "cwd" ? typeof value !== "string" : !Number.isInteger(value)) return false;
-      } catch { return false; }
-      keys.add(item[1]);
-      tail = tail.slice(item[0].length);
+  // Preserve literal spaces and line endings in plain-text messages. innerText
+  // folds whitespace in normal paragraphs; textContent alone drops BR breaks.
+  function plainMessage(node) {
+    let text = "", previousBlock = false, seen = false;
+    for (const child of node.childNodes) {
+      if (child.nodeType !== Node.TEXT_NODE && child.nodeType !== Node.ELEMENT_NODE) continue;
+      let part, block = false;
+      if (child.nodeType === Node.TEXT_NODE) {
+        part = child.nodeValue;
+      } else {
+        const style = getComputedStyle(child);
+        if (child.matches(excluded) || child.hidden || style.display === "none" || style.visibility === "hidden") continue;
+        if (!child.matches("div,p,span,br")) return null;
+        block = child.matches("p,div");
+        part = child.tagName === "BR" ? "\n" : plainMessage(child);
+        if (part === null) return null;
+      }
+      if (seen && (block || previousBlock)) text += "\n";
+      text += part;
+      seen = true;
+      previousBlock = block;
     }
-    return /^[ \t\r\n]*}[ \t\r\n]*}[ \t\r\n]*$/.test(tail);
+    return text;
   }
-  function requestText(model) {
+  function standaloneWireText(model) {
     if (!complete(model)) return null;
     const bodies = finalBodies(model);
     if (bodies.length !== 1) return null;
     const body = bodies[0];
-    if (findVisible("table", body).some(table => !table.closest(excluded))) return null;
-    const blocks = [...body.querySelectorAll("pre")];
+    if (findVisible("table,blockquote,li", body).some(node => !node.closest(excluded))) return null;
+    const blocks = findVisible("pre", body).filter(node => !node.closest(excluded));
     let text;
     if (blocks.length === 1) {
-      const preNode = blocks[0];
-      const code = preNode.querySelector("code");
-      const language = code?.dataset.language || preNode.dataset.language || preNode.closest("code-block")?.dataset.language ||
-        [preNode.className, code?.className].join(" ").match(/(?:^|\s)language-([\w+-]+)/i)?.[1];
-      if (language && !/^(json|text|plaintext)$/i.test(language)) return null;
+      const pre = blocks[0], code = pre.querySelector("code");
+      const language = code?.dataset.language || pre.dataset.language || pre.closest("code-block")?.dataset.language ||
+        [pre.className, code?.className].join(" ").match(/(?:^|\s)language-([\w+-]+)/i)?.[1];
+      if (language && !/^(json|text|plaintext|plain)$/i.test(language)) return null;
       const outside = body.cloneNode(true);
-      const pre = outside.querySelector("pre");
-      (pre.closest("code-block") || pre).remove();
-      outside.querySelectorAll('button, [aria-hidden="true"], .cdk-visually-hidden').forEach(el => el.remove());
+      const copy = outside.querySelectorAll("pre")[[...body.querySelectorAll("pre")].indexOf(pre)];
+      const widget = copy.closest("code-block");
+      copy.remove();
+      outside.querySelectorAll(excluded + ",[hidden]").forEach(el => el.remove());
+      if (widget && /^(?:json|text|plaintext|plain)?$/i.test(widget.textContent.trim())) widget.remove();
       if (outside.textContent.trim()) return null;
-      text = (code || preNode).textContent.trim();
+      text = plainMessage(code || pre);
+      if (text === null) return null;
+      if (!/^\s*(?:\{|LOCALDESK_COMMAND_V1(?:\r?\n|$))/.test(text)) return null;
+      if (language) text = "```" + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + "```";
     } else if (!blocks.length) {
-      text = body.innerText.trim();
-      const fenced = /^`{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(text);
-      if (fenced) text = fenced[1].trim();
+      text = plainMessage(body);
+      if (text === null || !/^\s*(?:\{|```|LOCALDESK_COMMAND_V1(?:\r?\n|$))/.test(text)) return null;
     }
-    if (!text || text.length > 512 * 1024) return null;
-    try {
-      const obj = JSON.parse(text);
-      return obj && Object.keys(obj).length === 2 && typeof obj.tool === "string" &&
-        obj.args && typeof obj.args === "object" && !Array.isArray(obj.args) ? text : null;
-    } catch { return hasUnescapedCommandQuotes(text) ? text : null; }
+    return text && text.length <= 512 * 1024 ? text : null;
+  }
+  async function classify(s, text) {
+    const {kind} = await rpc(s, "classify", {text});
+    if (!["request", "command_error", "answer"].includes(kind)) throw Error("工作台未能辨认回复格式，请核对版本。");
+    return kind;
   }
 
   function handshakeTurn(s) {
@@ -366,7 +362,7 @@
     return currentUser && currentModel && turnPosition(s, currentUser) === turn.position &&
       userText(currentUser) === turn.userText &&
       !!(currentUser.compareDocumentPosition(currentModel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-      requestText(currentModel) === turn.text;
+      standaloneWireText(currentModel) === turn.text;
   }
   async function activity(s, state, text = "", id = s.answering?.id || s.outgoing?.id) {
     text = [...text].slice(0, 6000).join("");
@@ -375,9 +371,9 @@
     await rpc(s, "activity", {state, id, text});
     s.lastActivity = {state, id, text, at:Date.now()};
   }
-  async function acceptAnswer(s, id, text, position) {
+  async function acceptAnswer(s, id, text, position, commandCandidate = false) {
     if (new TextEncoder().encode(text).length > 256 * 1024) throw Error("Gemini 的回复太长，请在原聊天查看完整内容。");
-    await rpc(s, "answer", {id, text});
+    await rpc(s, "answer", {id, text, ...(commandCandidate ? {command_candidate:true} : {})});
     s.processed = position;
     s.answering = null;
     s.candidate = null;
@@ -455,10 +451,20 @@
       return;
     }
     if (s.answering && position > s.answering.position) {
-      const prior = olderModel(s, s.answering.position);
-      const priorText = prior && complete(prior) && !requestText(prior) && answerText(finalBodies(prior));
-      if (!priorText || echoedToolResult(s, s.answering.position, priorText)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
-      await acceptAnswer(s, s.answering.id, priorText, s.answering.position);
+      const previousPosition = s.answering.position;
+      const prior = olderModel(s, previousPosition);
+      if (!prior || !complete(prior)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
+      const wire = standaloneWireText(prior);
+      const original = answerText(finalBodies(prior));
+      if (!original || echoedToolResult(s, previousPosition, original)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
+      const kind = wire ? await classify(s, wire) : "answer";
+      if (session !== s || !checkRoute(s)) return;
+      if (wire) {
+        const latest = olderModel(s, previousPosition);
+        if (!latest || standaloneWireText(latest) !== wire) return;
+      }
+      if (kind === "request") throw Error("原聊天已进入下一轮，先前的工具请求已失效。");
+      await acceptAnswer(s, s.answering.id, kind === "command_error" ? wire : original, previousPosition, kind === "command_error");
     }
     const model = last(modelSelector);
     const current = model && !s.oldModels.has(model) && (user.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -472,32 +478,44 @@
       if (generating) {
         // Only publish a transient preview of unambiguously plain prose.
         const partial = bodies.length && !bodies.some(body => body.querySelector("pre,code-block,code")) ? answerText(bodies) : "";
-        const plain = /^[^{}`[\]]/.test(partial) && !/"(?:tool|args|result)"\s*:/.test(partial) ? partial : "";
+        const plain = /^[^{}`[\]]/.test(partial) && !partial.startsWith("LOCALDESK_COMMAND_V1") && !/"(?:tool|args|result)"\s*:/.test(partial) ? partial : "";
         if (s.lastPartial !== plain) { s.progressAt = Date.now(); s.lastPartial = plain; }
         if (s.answering && Date.now() - s.progressAt > 150000) throw Error("长时间未收到 Gemini 答复，请检查原聊天的网络、错误提示或登录状态。");
         await activity(s, "generating", plain);
         return;
       }
-      const toolText = requestText(model);
-      const text = toolText || answerText(bodies);
-      if (!text || (!toolText && echoedToolResult(s, position, text))) {
+      const wire = standaloneWireText(model);
+      const text = wire || answerText(bodies);
+      if (!text || echoedToolResult(s, position, text)) {
         if (s.answering && Date.now() - s.progressAt > 150000) throw Error("无法识别 Gemini 当前回复，请在原聊天查看。");
         await activity(s, "waiting_user", "工作台未识别这条回复，请在 Gemini 网页查看。");
         return;
       }
       const now = performance.now();
-      if (s.candidate?.position !== position || s.candidate.text !== text) {
-        s.candidate = {position, text, since:now}; s.progressAt = Date.now();
+      const question = userText(user);
+      if (s.candidate?.position !== position || s.candidate.text !== text || s.candidate.wire !== wire ||
+          s.candidate.question !== question) {
+        s.candidate = {position, text, wire, question, since:now};
+        s.progressAt = Date.now();
         return;
       }
       if (now - s.candidate.since < 750) return;
-      if (toolText) {
+      if (wire && !s.candidate.kind) {
+        s.candidate.kind = await classify(s, wire);
+        // Re-read the bound position, completion state and wire on the next tick
+        // before submitting anything. The page can change while the RPC runs.
+        return;
+      }
+      const kind = s.candidate.kind;
+      if (kind === "request") {
         const id = crypto.randomUUID();
         s.processed = position;
         s.pending = {id, position, userText:userText(user), text};
         await rpc(s, "request", {id,text});
       } else {
-        await acceptAnswer(s, s.answering?.id || (s.id + ":reply:" + position), text, position);
+        const commandError = kind === "command_error";
+        await acceptAnswer(s, s.answering?.id || (s.id + ":reply:" + position),
+          commandError ? text : answerText(bodies), position, commandError);
       }
       return;
     }
@@ -508,7 +526,7 @@
       const latest = last(userSelector);
       return !!latest && turnPosition(s, latest) === position && userText(latest) === original && !busy();
     };
-    if (await send(s, outbound.text, sameTurn)) {
+    if (await send(s, outbound.prompt ?? outbound.text, sameTurn)) {
       s.outgoing = {id:outbound.id, position};
       s.progressAt = Date.now();
     } else {

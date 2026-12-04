@@ -1,0 +1,367 @@
+[
+  {
+    "name": "regex-v1",
+    "text": "LOCALDESK_COMMAND_V1\n{}\ngrep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'"
+      }
+    }
+  },
+  {
+    "name": "windows-quotes-cwd",
+    "text": "LOCALDESK_COMMAND_V1\n{\"cwd\":\"src\",\"timeout_seconds\":600}\necho \"quoted\" && type \"C:\\temp\\build.log\"",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\"",
+        "cwd": "src",
+        "timeout_seconds": 600
+      }
+    }
+  },
+  {
+    "name": "fence-empty",
+    "text": "```\nLOCALDESK_COMMAND_V1\n{}\necho \"quoted\" && type \"C:\\temp\\build.log\"\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\""
+      }
+    }
+  },
+  {
+    "name": "fence-text",
+    "text": "```text\nLOCALDESK_COMMAND_V1\n{}\necho \"quoted\" && type \"C:\\temp\\build.log\"\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\""
+      }
+    }
+  },
+  {
+    "name": "fence-plaintext",
+    "text": "```plaintext\nLOCALDESK_COMMAND_V1\n{}\necho \"quoted\" && type \"C:\\temp\\build.log\"\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\""
+      }
+    }
+  },
+  {
+    "name": "fence-plain",
+    "text": "```plain\nLOCALDESK_COMMAND_V1\n{}\necho \"quoted\" && type \"C:\\temp\\build.log\"\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\""
+      }
+    }
+  },
+  {
+    "name": "literal-boundaries",
+    "text": "LOCALDESK_COMMAND_V1\n{}\n  echo   x &#x20; &nbsp;  ",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "  echo   x &#x20; &nbsp;  "
+      }
+    }
+  },
+  {
+    "name": "fenced-literal-boundaries",
+    "text": "```text\r\nLOCALDESK_COMMAND_V1\r\n{}\r\n  echo   x &#x20; &nbsp;  \r\n```\r\n",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "  echo   x &#x20; &nbsp;  "
+      }
+    }
+  },
+  {
+    "name": "terminal-crlf",
+    "text": "LOCALDESK_COMMAND_V1\r\n{}\r\necho \"quoted\" && type \"C:\\temp\\build.log\"\r\n",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\""
+      }
+    }
+  },
+  {
+    "name": "json-escaped-regex",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'"
+      }
+    }
+  },
+  {
+    "name": "json-escaped-path",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"echo \\\"quoted\\\" && type \\\"C:\\\\temp\\\\build.log\\\"\"}}",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "echo \"quoted\" && type \"C:\\temp\\build.log\""
+      }
+    }
+  },
+  {
+    "name": "legacy-list",
+    "text": "{\"tool\":\"list\",\"args\":{}}",
+    "kind": "request",
+    "request": {
+      "tool": "list",
+      "args": {}
+    }
+  },
+  {
+    "name": "json-invalid-regex",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}",
+    "kind": "error",
+    "contains": "\\."
+  },
+  {
+    "name": "json-fenced-invalid-regex",
+    "text": "```json\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "error",
+    "contains": "\\."
+  },
+  {
+    "name": "json-unescaped-quotes",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"echo \"hello\"\",\"cwd\":\".\"}}",
+    "kind": "error",
+    "contains": "双引号"
+  },
+  {
+    "name": "json-tab-escape",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"echo C:\\temp\"}}",
+    "kind": "error",
+    "contains": "\\t"
+  },
+  {
+    "name": "json-backspace-escape",
+    "text": "{\"args\":{\"command\":\"echo C:\\build\"},\"tool\":\"command\"}",
+    "kind": "error",
+    "contains": "\\b"
+  },
+  {
+    "name": "metadata-extra",
+    "text": "LOCALDESK_COMMAND_V1\n{\"shell\":\"bash\"}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-duplicate",
+    "text": "LOCALDESK_COMMAND_V1\n{\"cwd\":\".\",\"cwd\":\"x\"}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-zero",
+    "text": "LOCALDESK_COMMAND_V1\n{\"timeout_seconds\":0}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-float",
+    "text": "LOCALDESK_COMMAND_V1\n{\"timeout_seconds\":1.5}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-boolean",
+    "text": "LOCALDESK_COMMAND_V1\n{\"timeout_seconds\":true}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-range",
+    "text": "LOCALDESK_COMMAND_V1\n{\"timeout_seconds\":601}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-cwd-type",
+    "text": "LOCALDESK_COMMAND_V1\n{\"cwd\":null}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-array",
+    "text": "LOCALDESK_COMMAND_V1\n[]\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "metadata-syntax",
+    "text": "LOCALDESK_COMMAND_V1\n{bad}\necho ok",
+    "kind": "error",
+    "contains": "第二行"
+  },
+  {
+    "name": "blank-command",
+    "text": "LOCALDESK_COMMAND_V1\n{}\n   ",
+    "kind": "error",
+    "contains": "第三行"
+  },
+  {
+    "name": "literal-tab",
+    "text": "LOCALDESK_COMMAND_V1\n{}\necho\tx",
+    "kind": "error",
+    "contains": "U+0009"
+  },
+  {
+    "name": "explanation-before",
+    "text": "示例\nLOCALDESK_COMMAND_V1\n{}\necho x",
+    "kind": "ordinary"
+  },
+  {
+    "name": "leading-blank",
+    "text": "\nLOCALDESK_COMMAND_V1\n{}\necho x",
+    "kind": "ordinary"
+  },
+  {
+    "name": "trailing-prose",
+    "text": "LOCALDESK_COMMAND_V1\n{}\necho x\n以上是示例",
+    "kind": "ordinary"
+  },
+  {
+    "name": "two-blocks",
+    "text": "LOCALDESK_COMMAND_V1\n{}\necho x\nLOCALDESK_COMMAND_V1\n{}\necho x",
+    "kind": "ordinary"
+  },
+  {
+    "name": "quoted",
+    "text": "> LOCALDESK_COMMAND_V1\n> {}\n> echo x",
+    "kind": "ordinary"
+  },
+  {
+    "name": "marker-alone",
+    "text": "LOCALDESK_COMMAND_V1",
+    "kind": "ordinary"
+  },
+  {
+    "name": "no-third-line",
+    "text": "LOCALDESK_COMMAND_V1\n{}",
+    "kind": "ordinary"
+  },
+  {
+    "name": "incomplete-json",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"",
+    "kind": "ordinary"
+  },
+  {
+    "name": "two-json",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}",
+    "kind": "ordinary"
+  },
+  {
+    "name": "outside-json-fence",
+    "text": "请看下面示例\n```json\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "ordinary"
+  },
+  {
+    "name": "wrong-v1-fence",
+    "text": "```json\nLOCALDESK_COMMAND_V1\n{}\necho x\n```",
+    "kind": "ordinary"
+  },
+  {
+    "name": "bash-v1-fence",
+    "text": "```bash\nLOCALDESK_COMMAND_V1\n{}\necho x\n```",
+    "kind": "ordinary"
+  },
+  {
+    "name": "inside-answer",
+    "text": "{\"answer\":\"LOCALDESK_COMMAND_V1\\n{}\\necho x\"}",
+    "kind": "ordinary"
+  },
+  {
+    "name": "literal-regex-tab-quotes-pipe-redirect",
+    "text": "LOCALDESK_COMMAND_V1\n{}\ngrep -E '\\b(cat|dog)\\b' \"logs\\today.txt\" | sort > \"report file.txt\"",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -E '\\b(cat|dog)\\b' \"logs\\today.txt\" | sort > \"report file.txt\""
+      }
+    }
+  },
+  {
+    "name": "result-output-echo",
+    "text": "{\"result\": {\"output\": \"LOCALDESK_COMMAND_V1\\n{}\\ngrep -E '\\\\b(cat|dog)\\\\b' \\\"logs\\\\today.txt\\\" | sort > \\\"report file.txt\\\"\"}}",
+    "kind": "ordinary"
+  },
+  {
+    "name": "manual-mixed-command",
+    "text": "命令示例：\n```json\n{\"tool\": \"command\", \"args\": {\"command\": \"grep -E '\\\\b(cat|dog)\\\\b' \\\"logs\\\\today.txt\\\" | sort > \\\"report file.txt\\\"\"}}\n```",
+    "kind": "ordinary"
+  },
+  {
+    "name": "text-json-invalid-regex",
+    "text": "```text\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "error",
+    "contains": "\\."
+  },
+  {
+    "name": "text-json-escaped-regex",
+    "text": "```text\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'"
+      }
+    }
+  },
+  {
+    "name": "plain-json-invalid-regex",
+    "text": "```plain\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "error",
+    "contains": "\\."
+  },
+  {
+    "name": "plain-json-escaped-regex",
+    "text": "```plain\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'"
+      }
+    }
+  },
+  {
+    "name": "plaintext-json-invalid-regex",
+    "text": "```plaintext\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "error",
+    "contains": "\\."
+  },
+  {
+    "name": "plaintext-json-escaped-regex",
+    "text": "```plaintext\n{\"tool\":\"command\",\"args\":{\"command\":\"grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'\"}}\n```",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'"
+      }
+    }
+  }
+]

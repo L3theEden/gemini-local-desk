@@ -123,7 +123,9 @@ def main():
             asked = {"bridge": bridge, "id": "follow-up", "text": "文件在哪里？"}
             api("chat/send", asked)
             delivery = api("bridge/status", {"bridge": bridge})["outbound"]
-            assert delivery == {"id": asked["id"], "text": asked["text"]}
+            assert (delivery["id"], delivery["text"]) == (asked["id"], asked["text"])
+            assert "LOCALDESK_COMMAND_V1\n{}\n" in delivery["prompt"]
+            assert delivery["prompt"].endswith("\n\n" + asked["text"])
             api("bridge/delivered", {"bridge": bridge, "id": delivery["id"]})
             api("bridge/answer", {"bridge": bridge, "id": delivery["id"], "text": "在 docs/result.txt。"})
             history = api("chat/history", {})

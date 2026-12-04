@@ -109,7 +109,10 @@ class ChatTests(unittest.TestCase):
         with ThreadPoolExecutor(4) as pool:
             accepted = list(pool.map(lambda _: self.send("q1", "请总结"), range(4)))
         self.assertTrue(all(x == {"ok": True, "id": "q1"} for x in accepted))
-        self.assertEqual(self.call("status")["outbound"], {"id": "q1", "text": "请总结"})
+        outbound = self.call("status")["outbound"]
+        self.assertEqual((outbound["id"], outbound["text"]), ("q1", "请总结"))
+        self.assertIn("LOCALDESK_COMMAND_V1\n{}\n", outbound["prompt"])
+        self.assertTrue(outbound["prompt"].endswith("\n\n请总结"))
         self.assertEqual(self.history()["messages"][0]["state"], "queued")
         self.assertRaises(RequestError, self.send, "q2", "another")
         self.assertRaises(RequestError, self.send, "q1", "changed")
