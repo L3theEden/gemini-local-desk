@@ -296,6 +296,10 @@ async function run() {
     await questionForm.getByText("请将自定义回答缩短至 2,000 个字符以内。",{exact:true}).waitFor();
     assert(await advance.isDisabled(),"A selected option or other completed questions cannot override an invalid answer");
     await questionForm.getByRole("button",{name:"修改第 1 题"}).click();
+    await custom.fill("文本\u0007"); await advance.click(); await advance.click();
+    await questionForm.getByText("自定义回答含有无效字符，请删去控制字符或重新输入。",{exact:true}).waitFor();
+    assert(await advance.isDisabled());
+    await questionForm.getByRole("button",{name:"修改第 1 题"}).click();
     await questionForm.getByRole("radio",{name:"手册"}).press("Space"); await custom.fill("先做第一章");
     await advance.click(); await questionForm.getByRole("checkbox",{name:"表格"}).check();
     await questionForm.getByRole("checkbox",{name:"文本"}).check(); await custom.fill("附中文标题");

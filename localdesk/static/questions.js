@@ -17,9 +17,16 @@ const QuestionForm = (() => {
     return el;
   }
 
+  function textError(text) {
+    if ([...text].length > 2000) return "请将自定义回答缩短至 2,000 个字符以内。";
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u.test(text)) {
+      return "自定义回答含有无效字符，请删去控制字符或重新输入。";
+    }
+    return "";
+  }
   function answered(q) {
     const value = answers.get(q.id);
-    return (value.selected.length > 0 || !!value.text.trim()) && [...value.text].length <= 2000;
+    return (value.selected.length > 0 || !!value.text.trim()) && !textError(value.text);
   }
   function update() {
     if (!ticket) return;
@@ -49,7 +56,8 @@ const QuestionForm = (() => {
       for (const choice of item.selected) row.append(element("p",choice,"answer-choice"));
       if (item.text.trim()) row.append(element("p",item.text,"answer-custom"));
       if (!item.selected.length && !item.text.trim()) row.append(element("p","未回答","question-error"));
-      if (edit && [...item.text].length > 2000) row.append(element("p","请将自定义回答缩短至 2,000 个字符以内。","question-error"));
+      const error = edit && textError(item.text);
+      if (error) row.append(element("p",error,"question-error"));
       list.append(row);
     }
     return list;
@@ -80,14 +88,14 @@ const QuestionForm = (() => {
     const customLabel = element("label","自定义回答","question-text-label"), custom = element("textarea");
     custom.id = "question-custom"; custom.rows = 2; custom.maxLength = 4000; custom.dir = "auto"; custom.value = answer.text;
     custom.placeholder = "填写自己的回答，或补充所选项"; customLabel.htmlFor = custom.id;
-    const error = element("p","自定义回答最多可填写 2,000 个字符。","question-error");
+    const error = element("p",textError(answer.text),"question-error");
     error.id = "question-length-error"; error.setAttribute("role","status");
     custom.setAttribute("aria-describedby",error.id);
     custom.oninput = () => {
-      answer.text = custom.value; error.hidden = [...answer.text].length <= 2000;
+      answer.text = custom.value; error.textContent = textError(answer.text); error.hidden = !error.textContent;
       custom.setAttribute("aria-invalid",String(!error.hidden)); save(); update();
     };
-    error.hidden = [...answer.text].length <= 2000;
+    error.hidden = !error.textContent;
     body.append(options);
     if (!q.multiple && q.options.length) {
       const clear = element("button","清除选项","quiet clear-answer-choice"); clear.type = "button";
