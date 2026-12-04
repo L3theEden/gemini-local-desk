@@ -96,7 +96,7 @@ class DeskAllowlistTests(unittest.TestCase):
         self.call("allowlist/remove", entry="git --version")
         self.assertEqual(self.request("removed-preset")["state"], "pending")
 
-    def test_batch_help_matches_single_help_without_allowing_batched_commands(self):
+    def test_batch_help_matches_single_help_and_reviews_batched_commands(self):
         self.call("allowlist/add-preset", preset="git-inspect")
         self.call("policy", mode="all")
         help_item = {"tool": "tool_help", "args": {"tool": "command"}}
@@ -109,10 +109,15 @@ class DeskAllowlistTests(unittest.TestCase):
             batch = self.call("bridge/request", bridge=self.bridge, id="batch-help", text=json.dumps([help_item, help_item]))
             self.assertEqual([item["result"] for item in json.loads(batch["reply"])["results"]], [help_result] * 2)
             self.acknowledge("batch-help")
-            invalid = self.call("bridge/request", bridge=self.bridge, id="batch-command",
-                                text=json.dumps([help_item, json.loads(self.command())]))
-            self.assertIn("批量请求格式错误", json.loads(invalid["reply"])["result"]["error"])
+            mixed = self.call("bridge/request", bridge=self.bridge, id="batch-command",
+                              text=json.dumps([help_item, json.loads(self.command("echo not-authorized"))]))
+            # A JSON-form command is admissible in a batch; an unauthorized one
+            # still gets its own review card and runs nothing before approval.
+            self.assertEqual(mixed["state"], "pending")
+            self.assertEqual(mixed["preview"]["tool"], "command")
             execute.assert_not_called()
+            self.call("cancel", id=mixed["preview"]["id"])
+            self.acknowledge("batch-command")
 
     def test_preset_fails_entirely_if_previewed_program_changes(self):
         bind = self.server._bind_allowlist_rule

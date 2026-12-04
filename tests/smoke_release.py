@@ -117,6 +117,18 @@ def main():
             assert any(entry["name"] == "settings.py" for entry in results[1]["entries"])
             assert results[2].get("error")
             api("bridge/ack", {"bridge": bridge, "id": "batch-items"})
+            # A JSON-form command in a batch gets its own review card.
+            mixed = [{"tool": "command", "args": {"command": "echo locally-batched", "cwd": "."}},
+                     {"tool": "read", "args": {"path": "sample.txt"}}]
+            carded = api("bridge/request", {"bridge": bridge, "id": "batch-command", "text": json.dumps(mixed)})
+            assert carded["state"] == "pending" and carded["preview"]["tool"] == "command"
+            assert carded["preview"]["command"] == "echo locally-batched"
+            executed = api("execute", {"id": carded["preview"]["id"]})
+            assert executed["state"] == "done", executed
+            mixed_results = [element["result"] for element in json.loads(executed["reply"])["results"]]
+            assert mixed_results[0]["exit_code"] == 0 and mixed_results[0]["output"].strip() == "locally-batched"
+            assert mixed_results[1]["text"] == "standalone ✓"
+            api("bridge/ack", {"bridge": bridge, "id": "batch-command"})
             for tool, args in (("find", {"pattern": "*.py"}), ("grep", {"query": "SHIFTS"}), ("read_many", batch)):
                 removed = api("bridge/request", {"bridge": bridge, "id": tool,
                                                 "text": json.dumps({"tool": tool, "args": args})})

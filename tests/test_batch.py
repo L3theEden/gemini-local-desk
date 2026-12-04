@@ -28,7 +28,7 @@ class BatchWireTests(unittest.TestCase):
         cases = [
             batch(("read", {"path": "a"})),
             "[]",
-            batch(("search", {}), ("command", {"command": "ls"})),
+            batch(("search", {}), ("command", {"command": "ls", "surprise": 1})),
             batch(("search", {}), ("ask_user", {})),
             batch(("search", {}), ("edit", {"path": "a", "old_text": "x", "new_text": "y"})),
             batch(("search", {}), (["read"], {})),
@@ -170,14 +170,13 @@ class BatchServerTests(unittest.TestCase):
         self.assertTrue(all(row["state"] == "stopped" for row in rows), rows)
 
     def test_batch_format_error_feeds_back_like_other_tools(self):
-        reply = self.api("bridge/request", bridge=self.bridge, id="bad",
-                         text=batch(("search", {}), ("command", {"command": "ls"})))
+        bad = batch(("search", {}), ("ask_user", {}))
+        reply = self.api("bridge/request", bridge=self.bridge, id="bad", text=bad)
         self.assertEqual(reply["state"], "done")
         result = json.loads(reply["reply"])["result"]
         self.assertEqual((result["code"], result["executed"]), ("invalid_tool_request", False))
         self.assertIn("批量请求格式错误", result["error"])
-        self.assertEqual(self.api("bridge/classify", bridge=self.bridge,
-                                  text=batch(("search", {}), ("command", {"command": "ls"})))["kind"], "tool_error")
+        self.assertEqual(self.api("bridge/classify", bridge=self.bridge, text=bad)["kind"], "tool_error")
 
     def test_echoed_batch_results_are_recognized_as_answers(self):
         self.api("policy", mode="read")
@@ -187,6 +186,71 @@ class BatchServerTests(unittest.TestCase):
         echoed = json.dumps({"results": [{"result": {"tool": "read", "text": '{"tool":"read","args":{"path":"a.md"}}'}}]},
                             ensure_ascii=False)
         self.assertEqual(self.api("bridge/classify", bridge=self.bridge, text=echoed)["kind"], "answer")
+
+    def test_command_item_gets_its_own_review_card(self):
+        reply = self.api("bridge/request", bridge=self.bridge, id="cmd",
+                         text=batch(("read", {"path": "a.md"}), ("command", {"command": "echo p2-ok", "cwd": "."})))
+        reply = self.api("execute", id=reply["preview"]["id"])
+        self.assertEqual(reply["state"], "pending")
+        preview = reply["preview"]
+        self.assertEqual((preview["tool"], preview["index"]), ("command", 2))
+        self.assertEqual(preview["command"], "echo p2-ok")
+        self.assertIn("whitelistable", preview)
+        reply = self.api("execute", id=preview["id"])
+        self.assertEqual(reply["state"], "done")
+        alpha, command = self.results(reply)
+        self.assertEqual(alpha["text"], "alpha content")
+        self.assertEqual(command["tool"], "command")
+        self.assertEqual(command["exit_code"], 0)
+        self.assertIn("p2-ok", command["output"])
+        self.assertIsNone(self.desk.active_command)
+        self.api("bridge/ack", bridge=self.bridge, id="cmd")
+
+    def test_allowlisted_literal_command_runs_directly_in_batch(self):
+        self.api("policy", mode="all")
+        self.api("allowlist/add", entry="git --version")
+        reply = self.api("bridge/request", bridge=self.bridge, id="auto",
+                         text=batch(("read", {"path": "a.md"}), ("command", {"command": "git --version"})))
+        self.assertEqual(reply["state"], "done")
+        alpha, command = self.results(reply)
+        self.assertEqual(alpha["text"], "alpha content")
+        self.assertEqual(command["exit_code"], 0)
+        self.assertEqual(command["authorization"], "allowlist")
+        self.assertIsNone(self.desk.active_command)
+        self.assertFalse(self.desk.pending)
+        self.api("bridge/ack", bridge=self.bridge, id="auto")
+
+    def test_remembered_batch_command_joins_the_allowlist(self):
+        self.api("policy", mode="all")
+        reply = self.api("bridge/request", bridge=self.bridge, id="remember",
+                         text=batch(("command", {"command": "git --version"}),
+                                    ("read", {"path": "a.md"})))
+        self.assertEqual(reply["state"], "pending")
+        self.assertEqual(reply["preview"]["tool"], "command")
+        self.assertTrue(reply["preview"]["whitelistable"])
+        reply = self.api("execute", id=reply["preview"]["id"], remember=True)
+        self.assertEqual(reply["state"], "done")
+        command, alpha = self.results(reply)
+        self.assertEqual(command["exit_code"], 0)
+        self.assertTrue(command["allowlist_saved"])
+        self.assertEqual(alpha["text"], "alpha content")
+        entries = self.api("allowlist/remove", entry="git --version")["allowlist"]
+        self.assertEqual(entries, [])
+        self.api("bridge/ack", bridge=self.bridge, id="remember")
+
+    def test_denied_command_item_continues_the_batch(self):
+        reply = self.api("bridge/request", bridge=self.bridge, id="deny-cmd",
+                         text=batch(("command", {"command": "echo nope"}), ("read", {"path": "a.md"})))
+        self.assertEqual(reply["preview"]["tool"], "command")
+        reply = self.api("cancel", id=reply["preview"]["id"])
+        self.assertEqual(reply["state"], "pending")
+        self.assertEqual(reply["preview"]["tool"], "read")
+        reply = self.api("execute", id=reply["preview"]["id"])
+        self.assertEqual(reply["state"], "done")
+        command, alpha = self.results(reply)
+        self.assertTrue(command.get("cancelled"))
+        self.assertEqual(alpha["text"], "alpha content")
+        self.api("bridge/ack", bridge=self.bridge, id="deny-cmd")
 
 
 if __name__ == "__main__":

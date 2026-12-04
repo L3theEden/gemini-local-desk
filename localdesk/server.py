@@ -565,11 +565,33 @@ class DeskServer(ThreadingHTTPServer):
                     self._complete_batch(turn, bridge)
                     return self._batch_finished(bridge, started)
                 item = turn.items[index]
-                if item["tool"] != "tool_help" and item["tool"] not in POLICIES[self.mode]:
+                prepared = None
+                if item["tool"] == "command":
+                    # Reuse the single-command gate: allowlisted literals run
+                    # directly, everything else gets a per-item review card.
+                    try:
+                        prepared = self._prepare(item, bridge, batch=(turn, index))
+                    except (ValueError, OSError) as exc:
+                        bridge.finish_batch_item(index, _item_title(item),
+                                                 {"tool": "command", "error": str(exc), "executed": False}, "error")
+                        turn.cursor = index + 1
+                        continue
+                    except RequestError:
+                        self._fail_remaining_batch(turn, bridge, index)
+                        return turn.snapshot()
+                    if isinstance(prepared, dict):
+                        turn.preview = {**prepared, "index": index + 1, "total": len(turn.items)}
+                        bridge.chat.tool(turn.entries[index], "pending", preview_id=prepared["id"])
+                        return turn.snapshot()
+                elif item["tool"] != "tool_help" and item["tool"] not in POLICIES[self.mode]:
                     snapshot = self._mint_batch_ticket(turn, bridge, index, item)
                     if snapshot is not None:
                         return snapshot
                     continue
+            if isinstance(prepared, Operation):
+                # An allowlisted literal command: _perform executes it and the
+                # continuation carries the batch onward in this worker.
+                return self._perform(prepared, reply_to_transport)
             if item["tool"] == "tool_help":
                 try:
                     result = self._tool_help(item["args"])
@@ -624,12 +646,7 @@ class DeskServer(ThreadingHTTPServer):
             turn.cursor = index + 1
             return None
         if len(self.pending) >= self.max_pending:
-            for late in range(index, len(turn.items)):
-                bridge.finish_batch_item(late, _item_title(turn.items[late]),
-                                         {"tool": turn.items[late]["tool"], "error": "待处理请求过多，请重新提交批量。",
-                                          "executed": False}, "error")
-            turn.cursor = len(turn.items)
-            bridge.finish_batch("error")
+            self._fail_remaining_batch(turn, bridge, index)
             return turn.snapshot()
         op = Operation(state, item["tool"], bridge, batch_turn=turn, batch_index=index)
         key = secrets.token_urlsafe(24)
@@ -640,8 +657,8 @@ class DeskServer(ThreadingHTTPServer):
         return turn.snapshot()
 
     def _execute_batch_item(self, op, reply_to_transport):
-        # An approved batch item runs like a single operation, then the driver
-        # continues with the rest of the batch in this same worker.
+        # An approved read item runs lean: batch-level diagnostics plus
+        # anomalies only. _perform continues the batch after this returns.
         turn, bridge, index = op.batch_turn, op.bridge, op.batch_index
         title = _item_title(turn.items[index])
         with self.execution_lock:
@@ -652,10 +669,24 @@ class DeskServer(ThreadingHTTPServer):
                 reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具执行失败。"
                 result, outcome = {"tool": op.tool, "error": reason}, "error"
         with self.work_lock:
-            if self._batch_item_live(bridge, turn, index):
+            if bridge.stopped or bridge is not self.bridge:
+                turn.results[index] = result
+                turn.cursor = index + 1
+            elif self._batch_item_live(bridge, turn, index):
                 bridge.finish_batch_item(index, title, result, outcome)
                 turn.cursor = index + 1
-        return self._run_batch(Operation(turn, "batch", bridge), reply_to_transport)
+        return {"ok": True}
+
+    def _fail_remaining_batch(self, turn, bridge, index):
+        # Caller holds work_lock. The queue is saturated: fail everything that
+        # has not started so the model gets one complete reply.
+        for late in range(index, len(turn.items)):
+            item = turn.items[late]
+            bridge.finish_batch_item(late, _item_title(item),
+                                     {"tool": item["tool"], "error": "待处理请求过多，请重新提交批量。",
+                                      "executed": False}, "error")
+        turn.cursor = len(turn.items)
+        bridge.finish_batch("error")
 
     def _complete_batch(self, turn, bridge):
         # Caller holds work_lock. One reply message for the whole batch, kept
@@ -758,7 +789,7 @@ class DeskServer(ThreadingHTTPServer):
         self.allowlist_revision += 1
         return self._allowlist_overview(entries)
 
-    def _prepare(self, request, bridge=None, *, always_review=False):
+    def _prepare(self, request, bridge=None, *, always_review=False, batch=None):
         tool = request["tool"]
         if tool == "ask_user":
             state = questions.prepare(request["args"])
@@ -766,9 +797,13 @@ class DeskServer(ThreadingHTTPServer):
         else:
             public, state = self.engine.preview(request)
         op = Operation(state, tool, bridge)
+        if batch is not None:
+            op.batch_turn, op.batch_index = batch
         if bridge:
-            bridge.turn.title = public["title"]
-            bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
+            row = bridge.turn.entries[batch[1]] if batch is not None else bridge.turn.entry
+            if batch is None:
+                bridge.turn.title = public["title"]
+            bridge.chat.tool(row, "running", title=public["title"], detail=public["detail"])
         if not always_review and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
         if tool == "command":
@@ -922,23 +957,28 @@ class DeskServer(ThreadingHTTPServer):
 
     def _perform(self, op, reply_to_transport):
         if op.cancel_event is None:
-            return self._execute(op, reply_to_transport)
-        result = None
-        try:
             response = self._execute(op, reply_to_transport)
-            # A bridged turn returns its snapshot instead of {"result": ...};
-            # only the manual receipt below needs the raw result.
-            result = response.get("result") if isinstance(response, dict) else None
-            return response
-        finally:
+        else:
+            result = None
             try:
-                with self.work_lock:
-                    if result is not None and not op.bridge:
-                        self.last_manual_command = (self.active_command[0], result)
-                    self.active_command = None
+                response = self._execute(op, reply_to_transport)
+                # A bridged turn returns its snapshot instead of {"result": ...};
+                # only the manual receipt below needs the raw result.
+                result = response.get("result") if isinstance(response, dict) else None
             finally:
-                if op.automatic:
-                    self.execution_lock.release()
+                try:
+                    with self.work_lock:
+                        if result is not None and not op.bridge:
+                            self.last_manual_command = (self.active_command[0], result)
+                        self.active_command = None
+                finally:
+                    if op.automatic:
+                        self.execution_lock.release()
+        if op.batch_turn is not None and isinstance(response, dict) and response.get("ok"):
+            # Every per-item lock is released here, so the rest of the batch
+            # continues in this worker, including further command items.
+            return self._run_batch(Operation(op.batch_turn, "batch", op.bridge), reply_to_transport)
+        return response
 
     def _remember_command(self, op, outcome):
         # Caller holds work_lock. Both authorization and the exact preview-time
@@ -958,7 +998,9 @@ class DeskServer(ThreadingHTTPServer):
     def _execute(self, op, reply_to_transport):
         if op.tool == "batch":
             return self._run_batch(op, reply_to_transport)
-        if op.batch_turn is not None:
+        if op.batch_turn is not None and op.tool != "command":
+            # Read items run lean. Command items keep the full single-command
+            # machinery: the allowlist reservation, cancel events and receipts.
             return self._execute_batch_item(op, reply_to_transport)
         # Keep commands in order without blocking stop, status, or the policy controls.
         # Operations waiting behind another command must recheck their bridge before starting.
@@ -968,8 +1010,13 @@ class DeskServer(ThreadingHTTPServer):
             authorized = True
             if op.bridge:
                 with self.work_lock:
-                    self._match(op.bridge.id)
-                    turn = op.bridge.turn
+                    if op.batch_turn is None:
+                        self._match(op.bridge.id)
+                        turn = op.bridge.turn
+                    else:
+                        # A batch turn object survives even a stopped bridge,
+                        # so the item result is never lost.
+                        turn = op.batch_turn
                     if op.automatic:
                         rule = self.engine.command_rule(op.state)
                         authorized = (not self.closing and self.mode == "all"
@@ -1004,11 +1051,31 @@ class DeskServer(ThreadingHTTPServer):
                 code = outcome
                 if outcome == "error":
                     code = "timed_out" if result.get("timed_out") else "execution_error"
-                self.diagnostics.record("tool", code, tool=op.tool, bridge=bridge_kind,
-                                        duration_ms=int((time.monotonic() - started) * 1000))
+                if op.batch_turn is None or outcome != "executed":
+                    # Batch items keep the timeline to anomalies plus the
+                    # batch-level summary event.
+                    self.diagnostics.record("tool", code, tool=op.tool, bridge=bridge_kind,
+                                            duration_ms=int((time.monotonic() - started) * 1000))
             if op.automatic and authorized:
                 result["authorization"] = "allowlist"
             receipt = {"result": result}
+            if op.remember_revision is not None:
+                with self.work_lock:
+                    result = {**result, **self._remember_command(op, outcome)}
+                receipt = {"result": result}
+            if op.bridge and op.batch_turn is not None:
+                with self.work_lock:
+                    if op.bridge.stopped or op.bridge is not self.bridge:
+                        # Rows are already stop-marked; keep the result with the
+                        # batch turn for a transcript that may still be viewed.
+                        turn.results[op.batch_index] = result
+                        turn.cursor = op.batch_index + 1
+                        return {"ok": True}
+                    if self._batch_item_live(op.bridge, turn, op.batch_index):
+                        title = turn.entries[op.batch_index]["title"]
+                        op.bridge.finish_batch_item(op.batch_index, title, result, outcome)
+                        turn.cursor = op.batch_index + 1
+                return {"ok": True}
             if op.bridge or op.remember_revision is not None:
                 with self.work_lock:
                     if op.bridge:
@@ -1021,8 +1088,6 @@ class DeskServer(ThreadingHTTPServer):
                         op.bridge.finish(result, outcome)
                         if reply_to_transport:
                             return op.bridge.turn.snapshot()
-                    if op.remember_revision is not None:
-                        receipt["result"] = {**result, **self._remember_command(op, outcome)}
         return receipt
 
     def server_close(self):
