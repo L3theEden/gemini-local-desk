@@ -369,7 +369,47 @@ const ChatView = (() => {
     (choices[id] ??= {})[key] = !details.open;
     try { sessionStorage.setItem(preferenceKey,JSON.stringify({bridge:scope,choices})); } catch { /* Memory still works. */ }
   });
-  function render(messages, bridge) {
+  function assistantRow(el, message, bridge, loadSource) {
+    const text = typeof message.text === "string" ? message.text : "";
+    const label = node("div","author"), body = node("div","answer-body");
+    label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
+    const note = node("p","history-note"), actions = node("div","answer-actions");
+    note.setAttribute("role","status");
+    const toggle = node("button","quiet"), save = node("button","quiet","保存为 .md");
+    toggle.type = save.type = "button"; save.dataset.saveMarkdown = message.id; save.prepend(icon("file"));
+    let raw = false, full = null, loading = null;
+    const path = message.text_truncated ? null : pathOnlyValue(text);
+    const rawBlock = value => node("pre","answer-raw",value);
+    function show(wantRaw) {
+      raw = wantRaw;
+      note.textContent = message.text_truncated && (!raw || full === null) ? "此回复仅显示部分内容。" : "";
+      try {
+        body.replaceChildren(raw ? rawBlock(full ?? text) :
+          path !== null && text.trim().startsWith("{") ? node("pre","output",text) : prose(text));
+      } catch {
+        raw = true; body.replaceChildren(rawBlock(full ?? text));
+        note.textContent = "这条回复的排版暂不可用，已显示原文。";
+      }
+      toggle.textContent = raw ? "显示排版" : "查看原文";
+      if (raw && message.text_truncated && full === null && !loading) {
+        note.textContent = "正在读取完整原文…";
+        loading = loadSource(bridge.id,message.id).then(reply => {
+          full = reply.text;
+          if (raw) {body.replaceChildren(rawBlock(full)); note.textContent = "";}
+        }).catch(error => {
+          if (raw) note.textContent = "这里只能显示已保留的原文片段。" + error.message;
+        }).finally(() => {loading = null;});
+      }
+    }
+    toggle.onclick = () => show(!raw);
+    show(false); el.append(label,body);
+    if (path !== null) el.append(node("p","directory-hint","这条回复只包含路径。"),directoryRecovery(path));
+    if (bridge?.kind === "mac" && /^\s*\[(?:非文本内容|表格)\]\s*$/m.test(text)) {
+      el.append(node("p","history-note","这条回复含有只能在 Gemini Mac App 中查看的内容。回到原聊天查看后，可在工作台继续提问。"));
+    }
+    actions.append(toggle,save,googleDocsGuide(bridge?.kind)); el.append(note,actions);
+  }
+  function render(messages, bridge, loadSource) {
     const container = document.getElementById("messages");
     if (scope !== bridge?.id) { cache.clear(); container.replaceChildren(); scope = bridge?.id; choices = loadChoices(scope); }
     const currentIds = new Set();
@@ -396,18 +436,17 @@ const ChatView = (() => {
           el.append(status);
         }
       } else if (m.role === "assistant") {
-        const label = node("div","author");
-        label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
-        const path = m.text_truncated ? null : pathOnlyValue(m.text);
-        const content = path !== null && m.text.trim().startsWith("{") ? node("pre","output",m.text) : prose(m.text);
-        el.append(label,content);
-        if (path !== null) el.append(node("p","directory-hint","这条回复只包含路径。"),directoryRecovery(path));
-        if (m.text_truncated) el.append(node("p","history-note","此回复仅显示部分内容。"));
-        const actions = node("div","answer-actions"), save = node("button","quiet","保存为 .md");
-        save.type = "button"; save.dataset.saveMarkdown = m.id;
-        save.prepend(icon("file")); actions.append(save,googleDocsGuide(bridge?.kind)); el.append(actions);
+        try {assistantRow(el,m,bridge,loadSource);}
+        catch {
+          el.replaceChildren(node("pre","answer-raw",m.text),node("p","history-note","这条回复的排版暂不可用，已显示原文。"));
+        }
       } else if (m.role === "tool") {
-        const card = toolCard(m);
+        let card;
+        try {card = toolCard(m);}
+        catch {
+          card = node("details","tool-card");
+          card.append(node("summary","tool-name","工具回执 · 查看原文"),node("pre","output",m.result || m.detail || m.text));
+        }
         const previous = cached?.el.querySelector(".tool-card");
         const listed = !!card.dataset.directory;
         card.open = choices[m.id]?.card ?? (listed && !previous?.dataset.directory ? true : !!previous?.open);

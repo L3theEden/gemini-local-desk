@@ -48,11 +48,18 @@ def _rows(pane):
             yield from transcript_rows(scroll)
 
 
-def _check_composer(pane, labels, *, empty):
+def _check_composer(pane, labels, *, empty, require_idle=False, stop_labels=()):
     """Ignore past turns while checking the composer, current mode and upload chips."""
     containers = {"AXGroup", "AXScrollArea", "AXList", "AXRadioGroup", "AXTabGroup", "AXToolbar"}
     for node in _descendants(pane, containers):
         ident = node.text("AXIdentifier").lower()
+        if require_idle and node.text("AXRole") == "AXProgressIndicator":
+            raise ValueError("Gemini 仍在加载，请等回答完整显示后重试。")
+        if require_idle and node.text("AXRole") == "AXButton" and node.get("AXEnabled") is not False:
+            if ident in {"stop_button", "stop-response", "stop_response_button", "stop_generation_button"} or any(
+                    node.text(key).casefold() in stop_labels
+                    for key in ("AXDescription", "AXTitle", "AXHelp")):
+                raise ValueError("Gemini 仍在生成回答，请等回答完成后重试。")
         if ident == "chat-input-mode-assign" and (node.get("AXSelected") or node.get("AXValue") == 1):
             raise ValueError("请在 Gemini 切换到普通聊天后重新连接。")
         if (empty and ident == "send_button" and node.get("AXEnabled") is not False) or any(word in ident for word in
@@ -88,10 +95,28 @@ def _table_text(table):
     return "\n".join("| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in values)
 
 
-def _turns(pane):
+def _passive_tail(row, footer_labels):
+    """Only the native blank cell and known disclaimer are idle after a completed reply."""
+    children = row.children
+    if len(children) != 1 or children[0].text("AXRole") != "AXCell":
+        return False
+    cell = children[0]
+    if not cell.children:
+        return not any(cell.text(key) for key in ("AXDescription", "AXValue", "AXTitle"))
+    node = cell
+    for _ in range(2):
+        children = node.children
+        if len(children) != 1 or children[0].text("AXRole") != "AXGroup":
+            return False
+        node = children[0]
+    return not node.children and (node.text("AXDescription") or node.text("AXValue")) in footer_labels
+
+
+def _turns(pane, *, verify_first=None, footer_labels=()):
     """Read the conversation in table order, without visiting sidebar history."""
     turns = []
     fragments = []
+    unconfirmed_tail = False
     for row in _rows(pane):
         parts, headings = [], []
         complete = model_content = False
@@ -130,17 +155,29 @@ def _turns(pane):
 
         visit(row)
         if complete:
-            turns.append(("assistant", "\n".join(fragments + parts)))
+            text = "\n".join(fragments + parts)
+            turns.append(("assistant", text if text.strip() else "[非文本内容]"))
             fragments.clear()
+            unconfirmed_tail = False
         elif headings and not model_content:
             # A native user bubble exposes its question as a heading. Additional
             # unrecognised items (e.g. attachments) are not proof of a model reply.
             turns.append(("user", "\n".join(headings)))
             fragments.clear()
+            unconfirmed_tail = False
         elif turns and turns[-1][0] == "user":
             # Some views split one answer into content rows and an action row.
             # Keep content provisional until the action bar has actually appeared.
             fragments.extend(parts)
+        elif verify_first and turns and not _passive_tail(row, footer_labels):
+            unconfirmed_tail = True
+        elif verify_first and not turns and not _passive_tail(row, footer_labels):
+            raise ValueError("无法确认原聊天的首条消息，请打开原聊天并等待内容加载后重试。")
+        if verify_first and len(turns) == 1:
+            # Stop before visiting the rest of a mistakenly selected conversation.
+            verify_first(turns)
+    if verify_first and unconfirmed_tail:
+        raise ValueError("原聊天末尾还有未确认的内容，请等回答完整显示后重试。")
     return turns
 
 
@@ -162,7 +199,7 @@ class MacChat:
         self.awaiting_reply = False
         self.since = 0.0
 
-    def _view(self):
+    def _view(self, *, require_idle=False):
         if not self.window:
             raise ValueError("Mac App 会话尚未连接。")
         current = self.ax.app.get("AXMainWindow")
@@ -171,11 +208,13 @@ class MacChat:
         if current.get("AXSheets"):
             raise ValueError("Gemini 有待处理的弹窗，请关闭后重新连接。")
         editor, pane = _composer(current)
+        if require_idle:
+            return editor, pane, _turns(pane, verify_first=self._bound, footer_labels=self.ax.footer_labels)
         return editor, pane, _turns(pane)
 
     def _bound(self, turns):
         if not turns or turns[0][0] != "user" or not turns[0][1].startswith(self.marker + "\n"):
-            raise ValueError("无法识别绑定的 Gemini 聊天或可见历史已改变。请在新空白聊天中重新连接。")
+            raise ValueError("无法识别绑定的 Gemini 聊天或可见历史已改变，请打开上次连接的原聊天后重试。")
 
     def _post(self, text, baseline, *, initial):
         # Check both the pre-fill snapshot and the snapshot immediately before pressing Send.
@@ -218,15 +257,18 @@ class MacChat:
                 raise ValueError("未能确认 Gemini 收到消息。请核对聊天记录，再从新聊天重新连接。")
             time.sleep(0.15)
 
-    def start(self, prompt):
-        self.stop()
+    def _open_window(self, target):
         if sys.platform != "darwin":
             raise ValueError("Mac App 自动连接需要 macOS。")
         self.ax = MacAX()
+        self.window = self.ax.app.get("AXMainWindow")
+        if self.window is None or self.window.text("AXRole") != "AXWindow":
+            raise ValueError(f"未找到可操作的 Gemini 主窗口。请解锁 Mac，并在 Gemini App 主窗口打开{target}后重试。")
+
+    def start(self, prompt):
+        self.stop()
         try:
-            self.window = self.ax.app.get("AXMainWindow")
-            if self.window is None or self.window.text("AXRole") != "AXWindow":
-                raise ValueError("未找到可操作的 Gemini 主窗口。请解锁 Mac，并在 Gemini App 主窗口打开可见的空白聊天后重试。")
+            self._open_window("可见的空白聊天")
             editor, pane, turns = self._view()
             if turns or any(_rows(pane)) or editor.get("AXValue") != "":
                 raise ValueError("请在 Gemini 主窗口新建空白聊天后连接，当前聊天或草稿会保留。")
@@ -235,6 +277,32 @@ class MacChat:
             # compare the draft and the posted AX heading against the exact payload.
             prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
             self._post(self.marker + "\n" + prompt, [], initial=True)
+        except Exception:
+            self.stop()
+            raise
+
+    def resume(self, marker):
+        """Resume at a stable completed turn, leaving the editor and all old tools alone."""
+        self.stop()
+        if not isinstance(marker, str) or not re.fullmatch(r"\[Local Desk [0-9a-f]{20}\]", marker):
+            raise ValueError("没有有效的原聊天标记，请重新建立连接。")
+        try:
+            self._open_window("上次连接的原聊天")
+            self.marker = marker
+
+            def baseline():
+                _, pane, turns = self._view(require_idle=True)
+                self._bound(turns)
+                if len(turns) < 2 or turns[-2][0] != "user" or turns[-1][0] != "assistant":
+                    raise ValueError("无法确认原聊天的最后一组问答，请等回答完成后重试。")
+                _check_composer(pane, self.ax.attachment_labels, empty=False, require_idle=True, stop_labels=self.ax.stop_labels)
+                return turns
+
+            observed = baseline()
+            time.sleep(self.settle_seconds)
+            if observed != baseline():
+                raise ValueError("原聊天仍在变化，请等回答稳定后重试。")
+            self.last = _signature(observed)
         except Exception:
             self.stop()
             raise

@@ -9,6 +9,107 @@ const {createInterface} = require("node:readline");
 const {setTimeout: delay} = require("node:timers/promises");
 const {chromium} = require("playwright");
 
+// Simulate the Mac transport boundary only. The real packaged page handles
+// source selection, progress, errors, history and resuming after a lost reply.
+async function checkMacResume(browser,python,archive,project) {
+  const fixture = String.raw`
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from localdesk.engine import Engine
+from localdesk.server import DeskServer
+
+root = Path(sys.argv[2])
+server = DeskServer(Engine(root, {}), root, {})
+server._mac_available = lambda: True
+server.on_bridge_start = lambda *args: None
+server.on_bridge_can_resume = lambda key: True
+attempts = []
+def resume(old, new):
+    attempts.append((old, new))
+    if len(attempts) == 1:
+        raise ValueError("请先回到原聊天并等候生成结束。")
+server.on_bridge_resume = resume
+opening = server.dispatch("/api/bridge/start", {"kind": "mac", "question": "原聊天中的问题"})
+server.dispatch("/api/bridge/answer", {"bridge": opening["id"], "id": opening["question_id"],
+                                      "text": "示例的第二部分\n[表格]\n[非文本内容]"})
+server.fail_bridge(opening["id"], "测试会话已离开原窗口。")
+print(server.origin + "/#" + server.token, flush=True)
+server.serve_forever()
+`;
+  const service = spawn(python,["-I","-c",fixture,archive,project],{cwd:project});
+  const page = await browser.newPage({viewport:{width:1280,height:800}});
+  const resumes = [], sends = [], unexpected = [], original = "原聊天中的问题";
+  const legacyResult = '{"result":{"path":".","entries":[null]}}';
+  let release, initialId, resumedId;
+  page.on("request",r=>{
+    const action = new URL(r.url()).pathname;
+    if (action === "/api/chat/send") sends.push(r.postDataJSON());
+    if (["/api/bridge/start","/api/bridge/request","/api/execute"].includes(action)) unexpected.push(action);
+  });
+  await page.route("**/api/chat/history",async route=>{
+    const history = await (await route.fetch()).json();
+    if (history.messages) history.messages.splice(1,0,{id:"legacy-list",role:"tool",state:"executed",tool:"list",text:"旧目录回执",result:legacyResult});
+    return route.fulfill({json:history});
+  });
+  await page.route("**/api/bridge/resume",async route=>{
+    resumes.push(route.request().postDataJSON());
+    if (resumes.length === 1) {initialId = resumes[0].bridge; return route.continue();}
+    if (resumes.length === 2) {
+      await new Promise(resolve=>{release = resolve;});
+      const response = await route.fetch(); assert(response.ok());
+      resumedId = (await response.json()).id;
+      return route.fulfill({response});
+    }
+    const response = await route.fetch(); assert(response.ok());
+    return route.abort("failed");  // The real server accepted this last resume.
+  });
+  try {
+    let address;
+    for await (const line of createInterface({input:service.stdout})) {
+      if (line.startsWith("http://127.")) {address = line; break;}
+    }
+    assert(address,"Packaged Mac transport fixture should announce its address");
+    await page.goto(address);
+    const banner = page.locator("#bridge-error"), panel = page.locator("#mac-resume-panel"), input = page.locator("#opening-question");
+    const fromBanner = banner.getByRole("button",{name:"接回原聊天"}), fromPanel = panel.getByRole("button",{name:"接回原聊天"});
+    await page.locator("#messages").getByText(original,{exact:true}).waitFor();
+    const legacy = page.locator('[data-message-id="legacy-list"]');
+    await legacy.getByText("工具回执 · 查看原文",{exact:true}).click();
+    assert.equal(await legacy.locator("pre").textContent(),legacyResult);
+    assert.equal(await page.locator("#connection").getAttribute("data-state"),"ok");
+    await page.getByText(/这条回复含有只能在 Gemini Mac App 中查看的内容/).waitFor();
+    await fromPanel.waitFor(); await fromBanner.waitFor();
+    await input.fill("保留我的追问"); await input.press("Enter");
+    assert(await page.locator("#send-message").isDisabled());
+    assert.deepEqual(resumes,[]); assert.deepEqual(sends,[]);
+    await fromBanner.click(); await page.locator("#notice-text").getByText("请先回到原聊天并等候生成结束。").waitFor();
+    assert.deepEqual(resumes,[{bridge:initialId}]); assert.equal(await input.inputValue(),"保留我的追问");
+    const submitted = page.waitForRequest("**/api/bridge/resume"); await fromPanel.click(); await submitted;
+    assert(await fromPanel.isDisabled()); assert(await fromBanner.isDisabled());
+    await page.evaluate(()=>{document.getElementById("mac-resume").click();document.getElementById("error-resume").click();});
+    assert.equal(resumes.length,2); release();
+    await page.locator("#bridge-stop").waitFor(); await banner.waitFor({state:"hidden"}); assert.deepEqual(sends,[]);
+    assert.equal(await input.inputValue(),"保留我的追问");
+    await page.locator("#send-message").click();
+    await page.locator("#messages").getByText("保留我的追问",{exact:true}).waitFor();
+    assert.notEqual(resumedId,initialId); assert.equal(sends.length,1); assert.equal(sends[0].bridge,resumedId);
+    await page.locator("#bridge-stop").click(); await fromPanel.waitFor(); assert(!await banner.isVisible());
+    await page.reload(); await fromPanel.waitFor(); assert.equal(resumes.length,2);
+    await fromPanel.click(); await page.locator("#bridge-stop").waitFor();
+    await page.locator("#notice").waitFor({state:"hidden"});
+    await page.locator("#messages").getByText(original,{exact:true}).waitFor();
+    assert.deepEqual(resumes,[{bridge:initialId},{bridge:initialId},{bridge:resumedId}]); assert.equal(sends.length,1);
+    assert.deepEqual(unexpected,[],"Resuming never starts another chat, resends a prompt or replays a tool");
+  } finally {
+    if (release) release();
+    await page.close();
+    const ended = service.exitCode !== null || service.signalCode !== null ? Promise.resolve() :
+      new Promise(resolve=>service.once("exit",resolve));
+    service.kill(); await ended;
+  }
+}
+
 async function run() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-local-ui-"));
   const project = path.join(directory, "星图计划");
@@ -291,10 +392,26 @@ async function run() {
       "", "普通段落可以包含 A | B。", "表头数量不一致 | 保持原样", "| --- | --- | --- |", "",
       "    | 缩进 | 示例 |", "    | --- | --- |", "", "保留末尾两个空格  ", ""
     ].join("\r\n");
-    const tableRound = await ask("列一张仪表读数表"); await peer("answer",{id:tableRound,text:markdown});
-    const report = feed.locator('[data-role="assistant"]').filter({has:page.getByRole("heading",{name:"仪表读数"})});
+    const tableRound = await ask("列一张仪表读数表");
+    await page.evaluate(()=>{
+      const original = HTMLTableElement.prototype.createTHead;
+      HTMLTableElement.prototype.createTHead = function() {
+        HTMLTableElement.prototype.createTHead = original;
+        throw Error("Simulated formatter error");
+      };
+    });
+    await peer("answer",{id:tableRound,text:markdown});
+    const report = feed.locator('[data-role="assistant"]').filter({hasText:"普通段落可以包含 A | B。"});
+    await report.getByText("这条回复的排版暂不可用，已显示原文。").waitFor();
+    assert.equal(await report.locator(".answer-raw").textContent(),markdown);
+    assert.equal(await page.locator("#connection").getAttribute("data-state"),"ok");
+    await report.getByRole("button",{name:"显示排版"}).click();
     const table = report.getByRole("table");
     await table.waitFor(); assert.equal(await table.count(),1);
+    await report.getByRole("button",{name:"查看原文"}).click();
+    assert.equal(await report.locator(".answer-raw").textContent(),markdown);
+    assert.equal(await report.locator(".answer-body img, .answer-body table").count(),0);
+    await report.getByRole("button",{name:"显示排版"}).click(); await table.waitFor();
     assert.deepEqual(await table.getByRole("columnheader").allTextContents(),["指标","中值","读数","状态","备注"]);
     assert.equal(await table.getByRole("columnheader",{name:"中值"}).evaluate(cell=>getComputedStyle(cell).textAlign),"center");
     assert.equal(await table.getByRole("cell",{name:"28",exact:true}).evaluate(cell=>getComputedStyle(cell).textAlign),"right");
@@ -375,6 +492,10 @@ async function run() {
     const longRound = await ask("给出长答复"); await peer("answer",{id:longRound,text:longReply});
     const longRow = feed.locator('[data-role="assistant"]').filter({hasText:"完整答复开头"});
     await longRow.getByText("此回复仅显示部分内容。").waitFor();
+    await longRow.getByRole("button",{name:"查看原文"}).click();
+    await longRow.locator(".answer-raw").filter({hasText:"完整答复结尾"}).waitFor();
+    assert.equal(await longRow.locator(".answer-raw").textContent(),longReply);
+    await longRow.getByRole("button",{name:"显示排版"}).click();
     const longDocs = longRow.locator(".docs-guide"); await longDocs.locator("summary").click();
     await longDocs.getByRole("button",{name:"复制回答（含表格）"}).click();
     await longDocs.getByRole("status").filter({hasText:"已复制回答。"}).waitFor();
@@ -535,6 +656,7 @@ async function run() {
     await sameTab.waitForFunction(() => !location.hash && !!document.querySelector("#desk-prompt").textContent);
     assert.equal(await sameTab.locator("body").getAttribute("data-original"),null,"A new launch token opens the authenticated document");
     await sameTab.close();
+    await checkMacResume(browser,python,archive,project);
     assert.deepEqual(errors, []);
     console.log("Packaged chat UI passed desktop and mobile round trips, approvals, command denial, nonzero exit, timeout, truncated output, interruption and manual result recovery.");
   } finally {

@@ -11,11 +11,22 @@ class _Range(C.Structure):
 
 
 @lru_cache(maxsize=2)
-def _attachment_labels(bundle, languages):
-    """Use the running app's localized VoiceOver labels, including upload failures."""
-    labels = {"Remove attachment", "移除附件", "移除附件項目"}
-    keys = ("ATTACHMENT_CHIP_REMOVE", "CHAT_INPUT_REMOVE_ATTACHMENT", "FILE_ATTACHMENT_CHIP_RETRY",
-            "FILE_ATTACHMENT_CHIP_RETRY_TOOLTIP", "FILE_ATTACHMENT_CHIP_UPLOADING", "USER_SELECTION_CHIP_REMOVE")
+def _localized_labels(bundle, languages):
+    """Read labels from the running app's own language resources, with older-app defaults."""
+    attachments = {"Remove attachment", "移除附件", "移除附件項目"}
+    footers = {
+        "Gemini 是一款 AI 工具，其回答未必正确无误。", "Gemini 并非真人，其回答未必正确无误，请注意核查。",
+        "Gemini 是 AI，答覆可能會出錯。", "Gemini 並非真人，並可能會出錯，因此請查核答覆。",
+        "Gemini 是 AI，有時可能會出錯。", "Gemini 不是真人，難免會出錯，請查證回覆內容。",
+        "Gemini is AI and can make mistakes.", "Gemini isn’t human and can make mistakes, so double-check it.",
+    }
+    stops = {"停止回答", "停止答覆", "停止回覆", "stop response", "stop generating"}
+    groups = (
+        (attachments, ("ATTACHMENT_CHIP_REMOVE", "CHAT_INPUT_REMOVE_ATTACHMENT", "FILE_ATTACHMENT_CHIP_RETRY",
+                       "FILE_ATTACHMENT_CHIP_RETRY_TOOLTIP", "FILE_ATTACHMENT_CHIP_UPLOADING", "USER_SELECTION_CHIP_REMOVE")),
+        (footers, ("GENERAL_DISCLAIMER_MESSAGE_VIEW_MESSAGE_O18_DEFAULT", "GENERAL_DISCLAIMER_MESSAGE_VIEW_MESSAGE_U18_DEFAULT")),
+        (stops, ("CHAT_INPUT_STOP_RESPONSE",)),
+    )
     bases = {lang.replace("_", "-").split("-")[0].lower() for lang in (*languages, "en")}
     for path in (Path(bundle) / "Contents/Resources").glob("*.lproj/App.strings"):
         if path.parent.stem.replace("_", "-").split("-")[0].lower() not in bases:
@@ -25,8 +36,10 @@ def _attachment_labels(bundle, languages):
                 strings = plistlib.load(source)
         except (OSError, ValueError, plistlib.InvalidFileException):
             continue
-        labels.update(strings[key] for key in keys if isinstance(strings.get(key), str))
-    return labels
+        if isinstance(strings, dict):
+            for labels, keys in groups:
+                labels.update(strings[key] for key in keys if isinstance(strings.get(key), str) and strings[key].strip())
+    return frozenset(attachments), frozenset(footers), frozenset(label.casefold() for label in stops)
 
 
 class Element:
@@ -156,7 +169,7 @@ class MacAX:
                 languages += list(decode(override) or [])
             finally:
                 self.release(override)
-        self.attachment_labels = _attachment_labels(bundle_path, tuple(languages))
+        self.attachment_labels, self.footer_labels, self.stop_labels = _localized_labels(bundle_path, tuple(languages))
         self.app = Element(self, bind(ax, "AXUIElementCreateApplication", p, C.c_int)(pid))
         bind(ax, "AXUIElementSetMessagingTimeout", C.c_int, p, C.c_float)(self.app.address, 2.0)
 

@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ class ChatDouble:
         self.draft = ""
         self.closed = threading.Event()
         self.prompt = None
+        self.marker = None
         self.fail_send = False
         self.awaiting_reply = False
         self.stale_tool = False
@@ -30,7 +32,11 @@ class ChatDouble:
             raise ValueError("原聊天轮次已改变")
 
     def start(self, prompt):
+        self.marker = "[Local Desk 01234567890123456789]"
         self.prompt = prompt
+
+    def resume(self, marker):
+        self.marker = marker
 
     def poll(self):
         try:
@@ -50,6 +56,7 @@ class ChatDouble:
         return True
 
     def stop(self):
+        self.marker = None
         self.closed.set()
 
     def ask(self, tool, **args):
@@ -80,6 +87,136 @@ class DesktopBridgeTests(unittest.TestCase):
 
     def status(self):
         return self.server.dispatch("/api/bridge/status", {"bridge":self.bridge})
+
+    def resume_into(self, next_chat):
+        self.desktop.factory = lambda: next_chat
+        with patch.object(sys, "platform", "darwin"):
+            return self.server.dispatch("/api/bridge/resume", {"bridge": self.bridge})["id"]
+
+    def test_resume_preserves_marker_without_reposting_or_reviving_approval(self):
+        marker = self.chat.marker
+        self.chat.ask("write", path="stale.txt", content="old")
+        self.wait_for(lambda: self.status().get("preview"))
+        ticket = self.status()["preview"]["id"]
+        self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+        self.assertTrue(self.chat.closed.wait(4))
+        self.assertTrue(self.desktop.can_resume(self.bridge))
+
+        fresh = ChatDouble()
+        resumed = self.resume_into(fresh)
+        self.assertNotEqual(resumed, self.bridge)
+        self.assertEqual(fresh.marker, marker)
+        self.assertIsNone(fresh.prompt)
+        self.assertTrue(fresh.questions.empty())
+        self.assertTrue(fresh.results.empty())
+        with self.assertRaises(ValueError):
+            self.server.dispatch("/api/execute", {"id": ticket})
+        self.assertFalse((self.root / "stale.txt").exists())
+        self.server.dispatch("/api/chat/send", {"bridge": resumed, "id": "next", "text": "继续校准"})
+        self.assertEqual(fresh.questions.get(timeout=4).split("\n\n", 1)[1], "继续校准")
+        fresh.messages.put("校准已完成。")
+        self.wait_for(lambda: self.server.dispatch("/api/chat/history", {})["messages"][-1]["text"] == "校准已完成。")
+        self.server.dispatch("/api/bridge/stop", {"bridge": resumed})
+        self.assertTrue(self.desktop.can_resume(resumed))
+        self.assertFalse(self.desktop.can_resume(self.bridge))
+        self.desktop.close()
+        self.assertFalse(self.desktop.can_resume(resumed))
+
+    def test_failed_rebind_after_transport_error_retains_the_last_good_bookmark(self):
+        marker = self.chat.marker
+        self.chat.fail_send = True
+        self.server.dispatch("/api/policy", {"mode": "read"})
+        self.chat.ask("list", path=".")
+        self.assertTrue(self.chat.closed.wait(4))
+        wrong = ChatDouble()
+        with patch.object(wrong, "resume", side_effect=ValueError("请打开原聊天")) as bind:
+            with self.assertRaisesRegex(ValueError, "原聊天"):
+                self.resume_into(wrong)
+            bind.assert_called_once_with(marker)
+        self.assertTrue(wrong.closed.is_set())
+        self.assertTrue(self.desktop.can_resume(self.bridge))
+        fresh = ChatDouble()
+        resumed = self.resume_into(fresh)
+        self.assertEqual(fresh.marker, marker)
+        self.assertIsNone(fresh.prompt)
+        self.assertEqual(self.server.dispatch("/api/bridge/status", {"bridge": resumed})["state"], "idle")
+
+    def test_failed_new_chat_start_cannot_replace_the_previous_marker(self):
+        self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+        wrong = ChatDouble()
+        self.desktop.factory = lambda: wrong
+        with patch.object(wrong, "start", side_effect=ValueError("当前聊天非空")):
+            with patch.object(sys, "platform", "darwin"), self.assertRaisesRegex(ValueError, "非空"):
+                self.server.dispatch("/api/bridge/start", {"kind": "mac"})
+        self.assertTrue(wrong.closed.is_set())
+        self.assertTrue(self.desktop.can_resume(self.bridge))
+
+    def test_workbench_remains_readable_while_native_resume_verifies_the_window(self):
+        self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+        fresh = ChatDouble()
+        entered, finish_binding = threading.Event(), threading.Event()
+        attached, publish, premature = threading.Event(), threading.Event(), threading.Event()
+        bind, dispatch = self.server.on_bridge_resume, self.server.dispatch
+
+        def verify(marker):
+            entered.set()
+            self.assertTrue(finish_binding.wait(4))
+            fresh.marker = marker
+
+        def before_publish(old, new):
+            bind(old, new)
+            attached.set()
+            self.assertTrue(publish.wait(4))
+
+        def observe(route, body):
+            if route == "/api/bridge/status" and body["bridge"] != self.bridge and not publish.is_set():
+                premature.set()
+            return dispatch(route, body)
+
+        fresh.resume = verify
+        self.server.on_bridge_resume = before_publish
+        self.server.dispatch = observe
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            restore = pool.submit(self.resume_into, fresh)
+            try:
+                self.assertTrue(entered.wait(4))
+                overview = pool.submit(dispatch, "/api/overview", {}).result(timeout=2)
+                self.assertIsNone(overview["bridge"])
+                finish_binding.set()
+                self.assertTrue(attached.wait(4))
+                self.assertFalse(premature.wait(0.05))
+            finally:
+                finish_binding.set()
+                publish.set()
+            resumed = restore.result(timeout=4)
+            fresh.messages.put("新轮次")
+            self.wait_for(lambda: any(m["text"] == "新轮次" for m in dispatch("/api/chat/history", {})["messages"]))
+            self.assertEqual(dispatch("/api/overview", {})["bridge"]["id"], resumed)
+
+    def test_old_poll_finishing_after_resume_cannot_dispatch_to_new_worker(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def late_poll():
+            entered.set()
+            release.wait(4)
+            return '{"tool":"write","args":{"path":"stale.txt","content":"old"}}'
+
+        self.chat.poll = late_poll
+        self.server.dispatch("/api/policy", {"mode": "all"})
+        self.assertTrue(entered.wait(4))
+        try:
+            self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+            fresh = ChatDouble()
+            resumed = self.resume_into(fresh)
+        finally:
+            release.set()
+        self.assertTrue(self.chat.closed.wait(4))
+        self.desktop.stop("mac", self.bridge)
+        fresh.ask("write", path="new.txt", content="fresh")
+        self.assertEqual(fresh.results.get(timeout=4)["bytes_written"], 5)
+        self.assertFalse((self.root / "stale.txt").exists())
+        self.assertEqual((self.root / "new.txt").read_text(), "fresh")
+        self.assertEqual(self.server.dispatch("/api/overview", {})["bridge"]["id"], resumed)
 
     def test_workbench_questions_native_answers_and_draft_recovery(self):
         def history():

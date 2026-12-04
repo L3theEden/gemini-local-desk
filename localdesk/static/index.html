@@ -36,6 +36,10 @@
           <button type="button" id="source-web" data-source="web" aria-pressed="false" data-icon="globe">网页版</button>
         </div>
         <div id="bridge-setup">
+          <div id="mac-resume-panel" hidden>
+            <p class="side-hint" id="mac-resume-help">先回到 Gemini Mac App 的原聊天，等本轮生成结束再接回。已有记录会保留，中断期间的轮次会跳过。</p>
+            <button type="button" id="mac-resume" class="secondary side-connect" aria-describedby="mac-resume-help">接回原聊天</button>
+          </div>
           <p id="source-help" class="side-hint"></p>
           <button type="button" id="mac-start" class="secondary side-connect" hidden>连接 Mac App</button>
           <button type="button" id="web-connect" class="secondary side-connect" hidden>连接 Gemini 网页</button>
@@ -128,7 +132,12 @@
     <div class="composer-dock">
       <div class="page-width">
         <section id="command-active" aria-label="临时命令进度" hidden><span data-icon="terminal"></span><span id="command-progress" role="status"></span><button type="button" id="command-stop" class="secondary">中止本次命令</button></section>
-        <div id="bridge-error" class="notice" role="alert" hidden></div>
+        <div id="bridge-error" class="notice" role="alert" hidden>
+          <span id="bridge-reason"></span>
+          <span id="resume-banner-help" hidden>请回到原 App 聊天，等生成结束再接回。已有记录保留，中断期间的轮次会跳过。</span>
+          <button type="button" id="error-resume" class="secondary" aria-describedby="resume-banner-help" hidden>接回原聊天</button>
+          <button type="button" id="view-connection" class="quiet">查看连接</button>
+        </div>
         <form id="composer" autocomplete="off">
           <label class="sr-only" for="opening-question">发送给 Gemini 的消息</label>
           <textarea id="opening-question" rows="1" placeholder="询问这个项目，或描述想完成的任务…" disabled></textarea>

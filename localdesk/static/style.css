@@ -146,6 +146,8 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .code-block pre {padding:12px;overflow:auto;font-size:13px;line-height:1.6}
 .history-note,.system-message,.message-state {color:var(--muted);font-size:12px}
 .history-note {margin-top:16px}
+.history-note:empty {display:none}
+.answer-raw {max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--well);padding:12px;border-radius:9px;font-size:13px;line-height:1.65}
 .message-state {text-align:right;margin-top:4px}
 .tool-card {border:1px solid var(--line);background:var(--paper);border-radius:14px;overflow:hidden}
 .tool-card>summary {display:flex;align-items:center;gap:10px;min-height:53px;padding:10px 15px}

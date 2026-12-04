@@ -47,6 +47,7 @@ class Bridge:
     seen: set = field(default_factory=set)
     last: Optional[dict] = None
     chat: Chat = field(default_factory=Chat)
+    resumed_from: Optional[str] = None
     max_turns = 1024
 
     def start_turn(self, message_id, text):

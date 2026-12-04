@@ -370,6 +370,54 @@ class RelayTests(unittest.TestCase):
             self.assertRaises(RequestError, self.api, "execute", id=old)
             self.assertEqual(stops[-1], ("mac", live))
 
+    def test_resume_preserves_history_and_never_revives_old_requests(self):
+        self.desk.on_bridge_start = lambda *_: None
+        with patch.object(sys, "platform", "darwin"):
+            opening = self.api("bridge/start", kind="mac", question="总结")
+        old = opening["id"]
+        self.api("bridge/answer", bridge=old, id=opening["question_id"], text="第一条总结")
+        row = self.api("chat/history")["messages"][-1]["id"]
+        pending = self.send(old, "obsolete", "write", path="old.txt", content="过期")["preview"]
+        self.desk.fail_bridge(old, "无法辨认下一轮")
+        self.desk.on_bridge_can_resume = lambda key: key == old
+        callbacks = []
+        self.desk.on_bridge_resume = lambda previous, current: callbacks.append((previous, current))
+        self.assertEqual(self.api("session")["resumable_mac"], {"id": old})
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.api("bridge/resume", bridge=old), range(2)))
+        new = results[0]["id"]
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(callbacks, [(old, new)])
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.api("exports/source", bridge=new, id=row)["text"], "第一条总结")
+        self.assertEqual(self.api("chat/history")["state"], "ready")
+        self.assertIsNone(self.api("overview")["resumable_mac"])
+        self.assertIsNone(self.api("overview")["bridge_error"])
+        self.assertRaises(RequestError, self.api, "execute", id=pending["id"])
+        self.assertRaises(RequestError, self.api, "bridge/answer", bridge=old, id="late", text="迟到的回复")
+        self.assertFalse((self.root / "old.txt").exists())
+        self.api("chat/send", bridge=new, id="fresh", text="继续")
+        self.assertEqual(self.api("bridge/status", bridge=new)["outbound"]["text"], "继续")
+
+    def test_failed_resume_or_new_mac_connection_keeps_original_available(self):
+        self.desk.on_bridge_start = lambda *_: None
+        with patch.object(sys, "platform", "darwin"):
+            old = self.api("bridge/start", kind="mac", question="原问题")["id"]
+        self.desk.on_bridge_can_resume = lambda key: key == old
+        def unavailable(*_):
+            raise ValueError("请打开原聊天")
+        self.desk.on_bridge_resume = self.desk.on_bridge_start = unavailable
+        self.api("bridge/stop", bridge=old)
+        with self.assertRaisesRegex(RequestError, "原聊天"):
+            self.api("bridge/resume", bridge=old)
+        with patch.object(sys, "platform", "darwin"), self.assertRaisesRegex(RequestError, "原聊天"):
+            self.api("bridge/start", kind="mac")
+        self.assertEqual(self.api("overview")["resumable_mac"], {"id": old})
+        self.assertEqual(self.api("chat/history")["messages"][0]["text"], "原问题")
+        self.assertRaises(RequestError, self.api, "bridge/resume", bridge="different")
+        self.desk.on_bridge_resume = lambda *_: None
+        self.assertNotEqual(self.api("bridge/resume", bridge=old)["id"], old)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ const sourceNames = {mac:"Gemini Mac App",web:"Gemini 网页"};
 const media = matchMedia("(max-width:760px)");
 let ready = false, task = "", changingPolicy = false, localOffline = false;
 let mode = "ask", source = null, macAvailable = false, paired = false, bridge = null;
+let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
 let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, again = false, generation = 0;
@@ -94,7 +95,7 @@ function feedback(text) {
 function connection(state,text) { $("connection").dataset.state = state; $("connection-label").textContent = text; }
 function report(error, prefix="", action="", commandId=null) {
   if ([401,403].includes(error.status)) {
-    ready = false; bridge = null; activeCommand = null; lastError = "";
+    ready = false; bridge = null; resumableMac = null; activeCommand = null; lastError = "";
     rememberManualCommand(null);
     rememberManualQuestion(null);
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
@@ -120,6 +121,7 @@ function closeDrawer() { if (media.matches) updateDrawer(false,$("toggle-menu"))
 $("toggle-menu").onclick = () => updateDrawer($("toggle-menu").getAttribute("aria-expanded") !== "true",media.matches ? $("close-menu") : null);
 $("close-menu").onclick = closeDrawer; $("drawer-backdrop").onclick = closeDrawer;
 $("model-chip").onclick = openConnection; $("fix-connection").onclick = openConnection;
+$("view-connection").onclick = openConnection;
 $("workspace-chip").onclick = () => { updateDrawer(true); $("path-details").open = true; $("path-details").querySelector("summary").focus(); };
 $("chat-nav").onclick = () => { closeDrawer(); field.focus(); };
 media.addEventListener("change",() => updateDrawer(!media.matches));
@@ -142,33 +144,36 @@ function controls() {
   const current = bridge?.kind || source || "web";
   const active = !!bridge, phase = historyData.state;
   const input = field.value.trim(), locked = !ready || localOffline;
-  const updating = task === "connect" || task === "stop";
+  const updating = ["connect","stop","resume"].includes(task), continueMac = !active && resumableMac && current === "mac";
   const busy = !!task || changingPolicy;
   field.disabled = !ready;
   field.setCustomValidity(!active && [...input].length > 2000 ? "第一个问题最多可写 2,000 个字符。"
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
-  $("send-message").disabled = locked || busy || !input || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart);
-  $("send-message").title = active ? "发送消息" : "连接并发送";
+  $("send-message").disabled = locked || busy || !input || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
+  $("send-message").title = active ? "发送消息" : continueMac ? "请先接回原聊天" : "连接并发送";
   const phaseLabel = phase === "approval" && ticket?.tool === "ask_user" ? "等待回答" : stateNames[phase];
-  $("compose-status").textContent = updating ? "连接处理中…" : active && !historyData.can_send ? phaseLabel || "" : "";
+  $("compose-status").textContent = updating ? "连接处理中…" : continueMac ? "先接回原聊天，再发送消息" : active && !historyData.can_send ? phaseLabel || "" : "";
   const badge = active ? sourceNames[current] : "Gemini";
   $("model-label").textContent = badge;
   $("composer-source").textContent = active ? badge + " · 普通聊天" : "通过" + sourceNames[current] + "发送";
   $("bridge-state").textContent = active ? phaseLabel || "已连接" : updating ? "连接处理中…" : "尚未连接";
   $("bridge-setup").hidden = active;
   $("bridge-live").hidden = !active;
+  $("mac-resume-panel").hidden = !continueMac;
+  $("resume-banner-help").hidden = $("error-resume").hidden = active || !resumableMac;
+  $("error-resume").disabled = $("mac-resume").disabled = locked || busy || !!ticket;
   for (const el of document.querySelectorAll("[data-source]")) {
     el.setAttribute("aria-pressed",String(current === el.dataset.source));
     el.disabled = locked || active || busy || (el.dataset.source === "mac" && !macAvailable);
     el.title = el.dataset.source === "mac" && !macAvailable ? "本机未检测到可用的 Gemini Mac App" : "";
   }
-  $("source-help").textContent = current === "mac" ? "在 Gemini App 中准备一条空白普通聊天。"
+  $("source-help").textContent = continueMac ? "如要从头开始，请在 App 中打开空白聊天。" : current === "mac" ? "在 Gemini App 中准备一条空白普通聊天。"
     : paired ? "已配对 Gemini 标签页。请打开一条空白聊天。" : "在浏览器扩展中依次配对工作台与 Gemini 标签页。";
   $("mac-start").hidden = current !== "mac"; $("web-connect").hidden = current !== "web";
   $("pair-check").hidden = current !== "web"; $("pair-check").disabled = locked || busy;
   const start = $(current === "mac" ? "mac-start" : "web-connect");
   start.disabled = locked || busy || !!ticket || uncertainStart;
-  start.textContent = (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
+  start.textContent = continueMac ? (input ? "在新的空白聊天中发送草稿" : "连接新的空白聊天") : (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
   $("policy-options").disabled = locked || changingPolicy;
   $("question-help").textContent = mode === "ask" ? "每次批准后才读取、修改项目或运行命令。" : mode === "read" ? "自动读取目录和 README，修改或运行命令前询问。" : mode === "write" ? "自动读写文件，命名任务与临时命令执行前询问。连接时可读取 README。" : "自动执行文件操作及已登记的命名任务。临时命令仍需逐条批准。连接时可读取 README。";
@@ -244,6 +249,10 @@ function applyOverview(data) {
   }
   activeCommand = data.command || null;
   bridge = data.bridge;
+  resumableMac = data.resumable_mac?.id || null;
+  // A successful resume rotates the transport ID. The overview is the source
+  // of truth when the original HTTP reply was lost.
+  if (bridge && uncertainResume) {uncertainResume = null; notice();}
   if (!changingPolicy && data.mode) mode = data.mode;
   macAvailable = !!data.mac_available;
   source ??= macAvailable ? "mac" : "web";
@@ -266,7 +275,7 @@ function renderChat(redraw=true) {
   if (redraw || e.dataset.reason !== err) {
     const last = h.messages.at(-1);
     const inBanner = err && last?.role === "system" && last.state === "error" && last.text === err;
-    ChatView.render(inBanner ? h.messages.slice(0,-1) : h.messages,h.bridge);
+    ChatView.render(inBanner ? h.messages.slice(0,-1) : h.messages,h.bridge,(bridge,id)=>api("exports/source",{bridge,id}));
   }
   mountReview();
   $("history-truncated").hidden = !h.truncated;
@@ -285,12 +294,7 @@ function renderChat(redraw=true) {
   activity.dataset.state = h.state;
   e.hidden = !err;
   if (e.dataset.reason !== err) {
-    e.dataset.reason = err; e.replaceChildren();
-    if (err) {
-      const reason = document.createElement("span"); reason.textContent = err;
-      const button = document.createElement("button"); button.className = "quiet"; button.textContent = "查看连接"; button.onclick = openConnection;
-      e.append(reason,button);
-    }
+    e.dataset.reason = err; $("bridge-reason").textContent = err;
   }
   controls();
 }
@@ -412,6 +416,19 @@ async function stop() {
   catch (err) { report(err,"","connection"); }
   finally {if (ownTask) task = ""; ++generation; await refresh(); controls();}
 }
+async function resumeMac() {
+  if (!ready || localOffline || !resumableMac || bridge || task || ticket || changingPolicy) return;
+  const id = resumableMac;
+  task = "resume"; uncertainResume = null; ++generation; notice(); controls();
+  try {
+    await api("bridge/resume",{bridge:id});
+    resumableMac = null; source = "mac"; closeDrawer();
+  } catch (err) {
+    if (!err.status) uncertainResume = id;
+    report(err,err.status ? "" : "接回状态尚未确认，请核对连接状态。");
+  } finally {++generation; await refresh(); task = ""; controls();}
+}
+$("mac-resume").onclick = $("error-resume").onclick = resumeMac;
 $("mac-start").onclick = start; $("web-connect").onclick = start; $("bridge-stop").onclick = stop; $("activity-stop").onclick = stop;
 async function send() {
   if ($("send-message").disabled || !field.reportValidity()) return;

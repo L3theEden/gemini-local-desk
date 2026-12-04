@@ -32,28 +32,52 @@ class DesktopBridge:
         self.interval = interval
         self.lock = threading.Lock()
         self.active = None
+        self.bookmark = None
         server.on_bridge_start = self.start
         server.on_bridge_stop = self.stop
+        server.on_bridge_resume = self.resume
+        server.on_bridge_can_resume = self.can_resume
 
     def start(self, kind, bridge, prompt):
-        if kind != "mac":
-            return
-        # Startup is synchronous so an empty-chat or OS permission error is shown immediately.
-        chat = self.factory()
+        if kind == "mac":
+            self._connect(bridge, prompt=prompt)
+
+    def can_resume(self, bridge):
+        with self.lock:
+            return self.active is None and self.bookmark is not None and self.bookmark[0] == bridge
+
+    def resume(self, old_bridge, new_bridge):
+        self._connect(new_bridge, previous=old_bridge)
+
+    def _connect(self, bridge, *, prompt=None, previous=None):
+        # Bind synchronously; a failed attempt leaves the last good marker usable.
         stopped = threading.Event()
+        with self.lock:
+            if self.active:
+                raise ValueError("请先断开当前 Gemini Mac App 连接。")
+            if previous is not None and (not self.bookmark or self.bookmark[0] != previous):
+                raise ValueError("找不到这次连接的聊天标记，请连接新的空白聊天。")
+            marker = self.bookmark[1] if previous is not None else None
+            self.active = (bridge, stopped)
+        chat = None
         try:
-            chat.start(prompt)
-            with self.lock:
-                self.active = (bridge, stopped)
-            thread = threading.Thread(target=self.follow, args=(bridge, chat, stopped),
+            chat = self.factory()
+            if previous is None:
+                chat.start(prompt)
+                marker = chat.marker
+            else:
+                chat.resume(marker)
+            worker = threading.Thread(target=self.follow, args=(bridge, chat, stopped),
                                       name="localdesk-mac-chat", daemon=True)
-            thread.start()
-        except Exception:
-            stopped.set()
             with self.lock:
-                if self.active and self.active[0] == bridge:
-                    self.active = None
-            chat.stop()
+                if stopped.is_set():
+                    raise ValueError("Gemini Mac App 连接已停止。")
+                worker.start()
+                self.bookmark = (bridge, marker)
+        except Exception:
+            self.stop("mac", bridge)
+            if chat is not None:
+                chat.stop()
             raise
 
     def stop(self, kind, bridge):
@@ -66,6 +90,7 @@ class DesktopBridge:
 
     def close(self):
         with self.lock:
+            self.bookmark = None
             if self.active:
                 self.active[1].set()
                 self.active = None
@@ -78,6 +103,9 @@ class DesktopBridge:
         waiting_since = None
         delay_reported = False
         try:
+            # Start and resume publish their server state before this worker's first RPC.
+            with self.server.lifecycle_lock:
+                pass
             while not stopped.wait(self.interval):
                 state = call("status")
                 if state["state"] == "stopped":

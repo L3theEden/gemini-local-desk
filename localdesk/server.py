@@ -34,6 +34,8 @@ class DeskServer(ThreadingHTTPServer):
         self.bridge_error = None
         self.on_bridge_start = None
         self.on_bridge_stop = None
+        self.on_bridge_can_resume = None
+        self.on_bridge_resume = None
         self.work_lock = threading.Lock()
         self.execution_lock = threading.Lock()
         self.lifecycle_lock = threading.RLock()
@@ -60,7 +62,7 @@ class DeskServer(ThreadingHTTPServer):
                   "/api/execute": {"id"}, "/api/cancel": {"id"},
                   "/api/questions/pending": {"id"}, "/api/questions/submit": {"id", "answers"},
                   "/api/command/stop": {"id"}, "/api/command/result": {"id"},
-                  "/api/bridge/start": {"kind"}, "/api/bridge/status": {"bridge"},
+                  "/api/bridge/start": {"kind"}, "/api/bridge/resume": {"bridge"}, "/api/bridge/status": {"bridge"},
                   "/api/bridge/request": {"bridge", "id", "text"},
                   "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
                   "/api/bridge/delivered": {"bridge", "id"},
@@ -73,6 +75,8 @@ class DeskServer(ThreadingHTTPServer):
             raise RequestError(400, "请求字段不正确。")
         if route == "/api/bridge/start":
             return self._start_bridge(body["kind"], body.get("question", ""))
+        if route == "/api/bridge/resume":
+            return self._resume_bridge(body["bridge"])
         if route == "/api/bridge/stop":
             reason = body.get("reason")
             if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
@@ -99,6 +103,7 @@ class DeskServer(ThreadingHTTPServer):
                     key, op = self.active_command
                     command = {"id": key, "stopping": op.cancel_event.is_set()}
                 overview = {"mode": self.mode, "bridge": meta,
+                            "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
                 if route == "/api/session":
@@ -166,6 +171,32 @@ class DeskServer(ThreadingHTTPServer):
     def _mac_available(self):
         return sys.platform == "darwin" and self.on_bridge_start is not None
 
+    def _can_resume(self, bridge):
+        return (bridge is not None and bridge.kind == "mac" and bridge.stopped
+                and self.on_bridge_resume is not None and self.on_bridge_can_resume is not None
+                and self.on_bridge_can_resume(bridge.id))
+
+    def _resume_bridge(self, key):
+        # The worker waits for lifecycle_lock before polling. Keep ordinary
+        # history, approvals and other HTTP requests available during AX checks.
+        with self.lifecycle_lock:
+            with self.work_lock:
+                old = self.bridge
+                if old and not old.stopped and old.resumed_from is not None and old.resumed_from == key:
+                    return {"id": old.id, "kind": old.kind}
+                if old is None or old.id != key or not self._can_resume(old):
+                    raise RequestError(409, "当前工作台没有可接回的 Mac 原聊天。")
+                new = Bridge("mac", chat=old.chat, resumed_from=old.id)
+            try:
+                self.on_bridge_resume(old.id, new.id)
+            except Exception as exc:
+                raise RequestError(409, str(exc) or "未能核对原聊天，请回到 Gemini App 后重试。") from exc
+            with self.work_lock:
+                new.chat.resume()
+                self.bridge = new
+                self.bridge_error = None
+            return {"id": new.id, "kind": new.kind}
+
     def _match(self, key, allow_stopped=False):
         bridge = self.bridge
         if not bridge or key != bridge.id or (bridge.stopped and not allow_stopped):
@@ -185,6 +216,7 @@ class DeskServer(ThreadingHTTPServer):
                 if kind == "mac" and not self._mac_available():
                     self.bridge_error = "当前工作台不支持连接 macOS 桌面 App。"
                     raise RequestError(400, self.bridge_error)
+                previous = self.bridge
                 bridge = self.bridge = Bridge(kind)
                 bridge.chat.start(question.strip())
                 opening = {"question_id": bridge.chat.question_id, "handshake": bridge.chat.handshake}
@@ -206,6 +238,9 @@ class DeskServer(ThreadingHTTPServer):
             except Exception as exc:
                 reason = str(exc) or "无法启动聊天连接。"
                 self.fail_bridge(bridge.id, reason)
+                with self.work_lock:
+                    if self._can_resume(previous):
+                        self.bridge = previous
                 raise RequestError(400, reason) from exc
             return {"id": bridge.id, "kind": kind, "prompt": prompt, **opening}
 
