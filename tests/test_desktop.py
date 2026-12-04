@@ -91,6 +91,25 @@ class DesktopBridgeTests(unittest.TestCase):
     def status(self):
         return self.server.dispatch("/api/bridge/status", {"bridge":self.bridge})
 
+    def pause_native_checks(self, *numbers):
+        """Pause numbered observations without changing which thread owns the chat."""
+        gates = {n: (threading.Event(), threading.Event()) for n in numbers}
+        original = self.chat.check_tool_turn
+        count = 0
+        def check():
+            nonlocal count
+            count += 1
+            if count in gates:
+                entered, proceed = gates[count]
+                entered.set()
+                if not proceed.wait(4):
+                    raise ValueError("测试核验未释放")
+            original()
+        self.chat.check_tool_turn = check
+        for _, proceed in gates.values():
+            self.addCleanup(proceed.set)
+        return [gates[n] for n in numbers]
+
     def resume_into(self, next_chat):
         self.desktop.factory = lambda: next_chat
         with patch.object(sys, "platform", "darwin"):
@@ -335,6 +354,101 @@ class DesktopBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.server.dispatch("/api/execute", {"id": ticket})
         self.assertFalse((self.root / "note.txt").exists())
+
+    def test_approval_requires_an_observation_started_after_the_click(self):
+        (background, release), (fresh, confirm) = self.pause_native_checks(2, 3)
+        self.chat.ask("command", command="echo checked > sample.log")
+        self.assertTrue(background.wait(3))
+        ticket = self.status()["preview"]["id"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            approved = pool.submit(self.server.dispatch, "/api/execute", {"id": ticket})
+            self.wait_for(lambda: self.desktop.approval is not None)
+            with self.assertRaisesRegex(ValueError, "正在核对"):
+                pool.submit(self.server.dispatch, "/api/execute", {"id": ticket}).result(timeout=1)
+            self.assertIsNone(self.server.dispatch("/api/overview", {})["command"])
+            release.set()
+            self.assertTrue(fresh.wait(3))
+            self.assertFalse(approved.done())
+            self.assertFalse((self.root / "sample.log").exists())
+            confirm.set()
+            self.assertEqual(approved.result(timeout=3)["result"]["exit_code"], 0)
+        self.assertEqual((self.root / "sample.log").read_text().strip(), "checked")
+        self.assertEqual(self.chat.results.get(timeout=3)["tool"], "command")
+        with self.assertRaises(ValueError):
+            self.server.dispatch("/api/execute", {"id": ticket})
+
+    def test_native_turn_failure_wakes_waiting_approval_without_execution(self):
+        (entered, release), = self.pause_native_checks(2)
+        self.chat.ask("write", path="note.txt", content="stale")
+        self.assertTrue(entered.wait(3))
+        ticket = self.status()["preview"]["id"]
+        with ThreadPoolExecutor() as pool:
+            approved = pool.submit(self.server.dispatch, "/api/execute", {"id": ticket})
+            self.wait_for(lambda: self.desktop.approval is not None)
+            self.chat.stale_tool = True
+            release.set()
+            with self.assertRaisesRegex(ValueError, "原聊天轮次已改变"):
+                approved.result(timeout=2)
+        self.assertTrue(self.chat.closed.wait(2))
+        self.assertFalse((self.root / "note.txt").exists())
+
+    def assert_ticket_withdrawn_during_verification(self, withdraw, *, wakes_approval=True):
+        (background, release), (fresh, confirm) = self.pause_native_checks(2, 3)
+        self.chat.ask("write", path="note.txt", content="stale")
+        self.assertTrue(background.wait(3))
+        ticket = self.status()["preview"]["id"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            approved = pool.submit(self.server.dispatch, "/api/execute", {"id": ticket})
+            self.wait_for(lambda: self.desktop.approval is not None)
+            release.set()
+            self.assertTrue(fresh.wait(3))
+            pool.submit(withdraw, ticket).result(timeout=1)
+            if not wakes_approval:
+                confirm.set()
+            with self.assertRaises(ValueError):
+                approved.result(timeout=2)
+            confirm.set()
+        self.assertFalse((self.root / "note.txt").exists())
+
+    def test_reject_during_approval_cannot_revive_ticket(self):
+        self.assert_ticket_withdrawn_during_verification(lambda ticket: self.server.dispatch("/api/cancel", {"id": ticket}))
+        self.assertTrue(self.chat.results.get(timeout=3)["cancelled"])
+
+    def test_disconnect_during_approval_cannot_revive_ticket(self):
+        self.assert_ticket_withdrawn_during_verification(lambda ticket: self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge}))
+
+    def test_expiry_during_approval_cannot_revive_ticket(self):
+        def expire(ticket):
+            with self.server.work_lock:
+                self.server.pending[ticket].expires = 0
+        self.assert_ticket_withdrawn_during_verification(expire, wakes_approval=False)
+        self.assertIn("过期", self.chat.results.get(timeout=3)["error"])
+
+    def test_late_positive_check_after_the_ticket_deadline_cannot_authorize_execution(self):
+        (background, release), (fresh, confirm) = self.pause_native_checks(2, 3)
+        self.server.ttl = 0.4
+        self.chat.ask("write", path="note.txt", content="once")
+        self.assertTrue(background.wait(3))
+        ticket = self.status()["preview"]["id"]
+        with ThreadPoolExecutor() as pool:
+            expired = pool.submit(self.server.dispatch, "/api/execute", {"id": ticket})
+            self.wait_for(lambda: self.desktop.approval is not None)
+            release.set()
+            self.assertTrue(fresh.wait(3))
+            with self.assertRaisesRegex(ValueError, "过期"):
+                expired.result(timeout=2)
+            self.assertNotIn(ticket, self.server.pending)
+            self.assertFalse((self.root / "note.txt").exists())
+            confirm.set()
+        self.assertIn("过期", self.chat.results.get(timeout=3)["error"])
+        self.wait_for(lambda: self.status()["state"] == "idle")
+        self.server.ttl = 300
+        self.chat.ask("write", path="note.txt", content="new")
+        self.wait_for(lambda: self.status().get("preview"))
+        fresh_ticket = self.status()["preview"]["id"]
+        self.assertNotEqual(fresh_ticket, ticket)
+        self.assertEqual(self.server.dispatch("/api/execute", {"id": fresh_ticket})["result"]["bytes_written"], 3)
+        self.assertEqual((self.root / "note.txt").read_text(), "new")
 
     def test_questionnaire_waits_for_one_complete_answer_in_the_bound_mac_chat(self):
         self.server.dispatch("/api/policy", {"mode": "all"})

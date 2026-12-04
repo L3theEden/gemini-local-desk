@@ -38,6 +38,8 @@ class DeskServer(ThreadingHTTPServer):
         self.on_bridge_can_resume = None
         self.on_bridge_resume = None
         self.on_bridge_pair = None
+        self.on_bridge_verify = None
+        self.on_bridge_withdraw = None
         self.pairing = None
         self.work_lock = threading.Lock()
         self.execution_lock = threading.Lock()
@@ -92,6 +94,8 @@ class DeskServer(ThreadingHTTPServer):
             if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
                 raise RequestError(400, "连接中断原因应为 2000 字以内的文本。")
             return self._stop_bridge(body["bridge"], reason)
+        if route == "/api/execute":
+            return self._approve(body["id"])
         with self.work_lock:
             self._expire_tickets()
             if route == "/api/chat/history":
@@ -157,8 +161,10 @@ class DeskServer(ThreadingHTTPServer):
                                          always_review=True)
             elif route == "/api/preview":
                 response = self._prepare(parse_request(body["text"]))
-            elif route in ("/api/execute", "/api/cancel"):
-                response = self._consume(body["id"], route == "/api/cancel")
+            elif route == "/api/cancel":
+                key = body["id"]
+                ticket = self.pending.get(key) if isinstance(key, str) else None
+                response = self._consume(key, True)
             else:
                 bridge = self._match(body["bridge"], allow_stopped=route == "/api/bridge/status")
                 if route == "/api/bridge/status":
@@ -174,6 +180,10 @@ class DeskServer(ThreadingHTTPServer):
                 if route == "/api/bridge/activity":
                     return bridge.chat.set_activity(body["state"], body.get("id"), body.get("text"), bridge)
                 response = self._accept(bridge, body["id"], body["text"])
+        if route == "/api/cancel" and self.on_bridge_withdraw and ticket:
+            bridge = ticket.operation.bridge
+            if bridge and bridge.kind == "mac":
+                self.on_bridge_withdraw(bridge.id, key)
         if isinstance(response, Operation):
             return self._perform(response, reply_to_transport=route == "/api/bridge/request")
         return response
@@ -400,6 +410,31 @@ class DeskServer(ThreadingHTTPServer):
         ttl = self.question_ttl if tool == "ask_user" else self.ttl
         self.pending[key] = Ticket(time.monotonic() + ttl, op)
         return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
+
+    def _approve(self, key):
+        with self.work_lock:
+            self._expire_tickets()
+            ticket = self.pending.get(key) if isinstance(key, str) else None
+            bridge = ticket.operation.bridge if ticket else None
+            verify = self.on_bridge_verify if bridge and bridge.kind == "mac" and ticket.operation.tool != "ask_user" else None
+            if not verify:
+                op = self._consume(key, False)
+        if verify:
+            # Keep the original ticket cancellable while the Mac worker checks
+            # the bound native turn. Only consume it if it is still live.
+            try:
+                verify(bridge.id, key, ticket.expires)
+            except ValueError as error:
+                with self.work_lock:
+                    self._expire_tickets()
+                raise RequestError(409, str(error)) from error
+            with self.work_lock:
+                self._expire_tickets()
+                self._match(bridge.id)
+                if self.closing or self.pending.get(key) is not ticket:
+                    raise RequestError(409, "本次批准已失效，请核对当前操作。")
+                op = self._consume(key, False)
+        return self._perform(op, reply_to_transport=False)
 
     def _consume(self, key, cancel):
         if not isinstance(key, str) or key not in self.pending:

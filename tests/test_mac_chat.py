@@ -670,6 +670,141 @@ class MacChatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "无法唯一核对"):
             chat.check_tool_turn()
 
+    def _received_followup_tool(self):
+        """The first tool's result was posted and the following request was received once."""
+        window, chat = ChatWindow(), MacChat()
+        chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk receipt]"
+        window.user(chat.marker + "\n连接")
+        window.model("已连接")
+        window.user("先找记录，再读记录")
+        window.model('{"tool":"list","args":{"path":"notes"}}')
+        pane = window.editor.get("AXParent").get("AXParent")
+        chat.last = _signature(_turns(pane))
+        button = next(n for n in pane.children if n.text("AXIdentifier") == "send_button")
+        button.press = Mock(wraps=button.press)
+        receipt = json.dumps({"result": {"path": "notes", "entries": [{"name": "sample.txt", "type": "file"}]}})
+        with patch("localdesk.mac_chat.time.sleep"):
+            self.assertTrue(chat.send(receipt))
+        read = '{"tool":"read","args":{"path":"notes/sample.txt"}}'
+        window.model(read)
+        chat.settle_seconds = 0
+        self.assertIsNone(chat.poll())
+        self.assertEqual(chat.poll(), read)
+        button.press.assert_called_once_with()
+        return window, chat, button
+
+    def test_repeated_question_and_request_need_one_complete_post_receipt(self):
+        posted = '{"result":{"entries":[]}}'
+        request = '{"tool":"list","args":{}}'
+        next_request = '{"tool":"list","args":{"path":"notes"}}'
+        for earlier in ('{"result":{"entries":[{"name":"a"}]}}', posted):
+            with self.subTest(repeated_receipt=earlier == posted):
+                window, chat = ChatWindow(), MacChat()
+                chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk repeat]"
+                window.user(chat.marker + "\n连接")
+                window.model("已连接")
+                window.user("列出目录")
+                window.model(request)
+                window.user(earlier)
+                window.model("第一次完成")
+                window.user("列出目录")
+                window.model(request)
+                pane = window.editor.get("AXParent").get("AXParent")
+                chat.last = _signature(_turns(pane))
+                button = next(n for n in pane.children if n.text("AXIdentifier") == "send_button")
+                button.press = Mock(wraps=button.press)
+                with patch("localdesk.mac_chat.time.sleep"):
+                    if earlier == posted:
+                        with self.assertRaisesRegex(ValueError, "无法唯一核对"):
+                            chat.send(posted)
+                        self.assertIsNone(chat.posted_user)
+                        self.assertIsNone(chat.receipt_rows)
+                    else:
+                        self.assertTrue(chat.send(posted))
+                        del window.rows.children[2:6]  # Earlier exchange collapses after posting.
+                        window.model(next_request)
+                        chat.settle_seconds = 0
+                        self.assertIsNone(chat.poll())
+                        self.assertEqual(chat.poll(), next_request)
+                        chat.check_tool_turn()
+                        self.assertIsNone(chat.poll())
+                button.press.assert_called_once_with()
+
+    def test_preapproval_refuses_duplicate_receipt_or_switch_immediately(self):
+        for variant in ("two full matches", "another chat", "another window"):
+            with self.subTest(variant=variant):
+                window, chat, button = self._received_followup_tool()
+                rows = window.rows.children
+                if variant == "two full matches":
+                    rows.extend(rows[2:])
+                elif variant == "another chat":
+                    rows[0].children[0].children[0].attrs["AXDescription"] = "[Another Desk]\n连接"
+                else:
+                    window.api.app.attrs["AXMainWindow"] = Node("AXWindow")
+                window.editor.set_text("我在写的草稿")
+                with patch("localdesk.mac_chat.time.sleep") as wait, self.assertRaises(ValueError):
+                    chat.check_tool_turn()
+                wait.assert_not_called()
+                self.assertEqual(window.editor.text("AXValue"), "我在写的草稿")
+                button.press.assert_called_once_with()
+
+    def test_preapproval_requires_complete_receipt_before_and_after_a_redraw(self):
+        window, chat, button = self._received_followup_tool()
+        rows = window.rows.children
+        complete = rows.copy()
+        wire = complete[-2].children[0].children[0].text("AXDescription")
+        partial = Node("AXRow", Node("AXHeading", AXDescription=wire[:-8]))
+        frames = iter([complete[:-2] + [partial, complete[-1]], complete])
+        del rows[-2]  # The new tool remains visible throughout.
+        def redraw(_):
+            rows[:] = next(frames)
+        with patch("localdesk.mac_chat.time.sleep", side_effect=redraw) as wait:
+            chat.check_tool_turn()
+        self.assertEqual(wait.call_count, 2)
+        self.assertIsNone(chat.poll(), "A reappearing receipt must not emit its old request again")
+        button.press.assert_called_once_with()
+
+    def test_preapproval_never_accepts_incomplete_or_replaced_receipt(self):
+        for variant in ("missing row", "truncated result", "assistant placeholder", "changed result", "changed request"):
+            with self.subTest(variant=variant):
+                window, chat, button = self._received_followup_tool()
+                rows = window.rows.children
+                delivered = rows[-2].children[0].children[0]
+                if variant == "missing row":
+                    del rows[-2]
+                elif variant == "truncated result":
+                    delivered.attrs["AXDescription"] = delivered.text("AXDescription")[:-8]
+                elif variant == "assistant placeholder":
+                    rows[-1] = code_response()
+                elif variant == "changed result":
+                    delivered.attrs["AXDescription"] = '{"result":{"path":"other","entries":[]}}'
+                else:
+                    rows[-1] = code_response('{"tool":"read","args":{"path":"different.txt"}}')
+                incomplete = variant in ("missing row", "truncated result", "assistant placeholder")
+                failure = self.assertRaisesRegex(ValueError, "无法唯一核对") if incomplete else self.assertRaises(ValueError)
+                clock = (n / 10 for n in range(60))
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=clock), \
+                        patch("localdesk.mac_chat.time.sleep") as wait, failure:
+                    chat.check_tool_turn()
+                if incomplete:
+                    self.assertTrue(wait.called, "A temporary redraw should get time to recover")
+                button.press.assert_called_once_with()
+
+    def test_poll_missing_receipt_times_out_across_observations(self):
+        window, chat, button = self._received_followup_tool()
+        rows = window.rows.children
+        wire = rows.pop(-2).children[0].children[0].text("AXDescription")
+        with patch("localdesk.mac_chat.time.monotonic", return_value=10.0) as clock:
+            self.assertIsNone(chat.poll())
+            rows.insert(-1, Node("AXRow", Node("AXHeading", AXDescription=wire[:-8])))
+            clock.return_value = 10.0 + chat.receipt_timeout / 2
+            self.assertIsNone(chat.poll())
+            del rows[-2]
+            clock.return_value = 10.0 + chat.receipt_timeout + 0.1
+            with self.assertRaisesRegex(ValueError, "无法唯一核对"):
+                chat.poll()
+        button.press.assert_called_once_with()
+
     def test_switch_and_existing_draft(self):
         self.chat.last = _signature(self.turns)
         self.editor.set_text("unsent user text")

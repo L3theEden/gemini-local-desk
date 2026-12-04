@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 
 from .protocol import COMMAND_GUIDE, DISCOVERY_GUIDE, parse_bridge_request
 
@@ -34,11 +35,15 @@ class DesktopBridge:
         self.lock = threading.Lock()
         self.active = None
         self.bookmark = None
+        self.approval_lock = threading.Lock()
+        self.approval = None
         server.on_bridge_start = self.start
         server.on_bridge_stop = self.stop
         server.on_bridge_resume = self.resume
         server.on_bridge_can_resume = self.can_resume
         server.on_bridge_pair = self.pair
+        server.on_bridge_verify = self.verify_approval
+        server.on_bridge_withdraw = self.withdraw_approval
 
     def start(self, kind, bridge, prompt):
         if kind == "mac":
@@ -53,6 +58,41 @@ class DesktopBridge:
 
     def resume(self, old_bridge, new_bridge):
         self._connect(new_bridge, previous=old_bridge)
+
+    def verify_approval(self, bridge, ticket, expires):
+        # Only the transport worker touches MacChat. Request a fresh observation
+        # that starts after the user's click, bound to this exact preview.
+        observation = Future()
+        with self.lock:
+            if not self.active or self.active[0] != bridge:
+                raise ValueError("Gemini Mac App 连接已更换，请核对当前操作。")
+            with self.approval_lock:
+                if self.approval is not None:
+                    raise ValueError("上一条批准正在核对，请稍候。")
+                self.approval = (bridge, ticket, observation)
+        try:
+            error = observation.result(timeout=max(0, expires - time.monotonic()))
+            if error:
+                raise ValueError(error)
+        except FutureTimeout:
+            raise ValueError("本机预览在核对原聊天期间已过期，本次批准未执行。") from None
+        finally:
+            with self.approval_lock:
+                if self.approval and self.approval[2] is observation:
+                    self.approval = None
+
+    def withdraw_approval(self, bridge, ticket):
+        self._resolve_approval(bridge, "这次操作已拒绝，本次批准已失效。", ticket=ticket)
+
+    def _resolve_approval(self, bridge, reason=None, *, ticket=None, observation=None):
+        # This short lock never spans AX calls, so rejecting a ticket does not
+        # wait behind a result send. A late check cannot authorize a later click.
+        with self.approval_lock:
+            pending = self.approval
+            if (pending and pending[0] == bridge and (ticket is None or ticket == pending[1])
+                    and (observation is None or observation is pending[2])):
+                self.approval = None
+                pending[2].set_result(reason)
 
     def _connect(self, bridge, bind=None, *, previous=None):
         # Bind synchronously; a failed attempt leaves the last good marker usable.
@@ -92,12 +132,14 @@ class DesktopBridge:
             if self.active and self.active[0] == bridge:
                 self.active[1].set()
                 self.active = None
+                self._resolve_approval(bridge, "Gemini Mac App 连接已停止，本次批准已失效。")
 
     def close(self):
         with self.lock:
             self.bookmark = None
             if self.active:
                 self.active[1].set()
+                self._resolve_approval(self.active[0], "工作台已关闭，本次批准已失效。")
                 self.active = None
 
     def follow(self, bridge, chat, stopped):
@@ -118,9 +160,19 @@ class DesktopBridge:
                 outbound = state.get("outbound")
                 if state["state"] != "idle" or outbound:
                     waiting_since, delay_reported = None, False
+                observation = None
+                with self.approval_lock:
+                    pending = self.approval
+                if pending and pending[0] == bridge:
+                    if state.get("preview", {}).get("id") == pending[1]:
+                        observation = pending[2]
+                    else:
+                        self._resolve_approval(bridge, "原审批已失效，请核对当前操作。", observation=pending[2])
                 if state["state"] == "pending":
                     # Withdraw approval if the native user moves on or changes chats.
                     chat.check_tool_turn()
+                    if observation is not None:
+                        self._resolve_approval(bridge, observation=observation)
                 if state["state"] == "done" or outbound:
                     tool_reply = state["state"] == "done"
                     payload = state["reply"] if tool_reply else workspace_followup(outbound["text"])
@@ -168,6 +220,8 @@ class DesktopBridge:
                     call("request", id=uuid.uuid4().hex, text=text)
         except Exception as error:
             if not stopped.is_set():
-                self.server.fail_bridge(bridge, str(error) or "与 Gemini Mac App 的连接已中断。")
+                reason = str(error) or "与 Gemini Mac App 的连接已中断。"
+                self._resolve_approval(bridge, reason)
+                self.server.fail_bridge(bridge, reason)
         finally:
             chat.stop()

@@ -28,7 +28,7 @@ class _ComposerUnavailable(ValueError):
 
 
 class _ContentUnavailable(ValueError):
-    """The only candidate for a verified exchange contains an unreadable AX code widget."""
+    """The bound window does not currently expose the full acknowledged exchange."""
 
 
 def _composer(window):
@@ -278,21 +278,26 @@ def _pair_marker(prompt, reply):
     return "pair:" + hashlib.sha256(repr((prompt, reply.strip())).encode("utf-8")).hexdigest()
 
 
-def _unique_end(turns, rows, *, allow_placeholder=False):
-    """Locate a unique sequence of turn keys. Never choose between repeated requests."""
+def _matching_ends(turns, rows):
     def matches(turn, key):
-        if allow_placeholder and turn[0] == key[0] == "assistant" and _object_placeholder(turn[1]):
-            return True
         return turn == key or (turn[0] == key[0] and key[1].startswith("{") and _turn_key(turn) == key)
 
-    ends = (start + len(rows) for start in range(len(turns) - len(rows) + 1)
+    return (start + len(rows) for start in range(len(turns) - len(rows) + 1)
             if all(matches(turns[start + i], key) for i, key in enumerate(rows)))
+
+
+def _unique_end(turns, rows):
+    """A missing receipt may reappear. Two complete receipts are already ambiguous."""
+    ends = _matching_ends(turns, rows)
     first = next(ends, None)
-    return first if next(ends, None) is None else None
+    if next(ends, None) is not None:
+        raise ValueError("无法唯一核对原聊天中已发送的问答：发现重复的完整记录，请核对后重新连接。")
+    return first
 
 
 class MacChat:
     settle_seconds = 0.8
+    receipt_timeout = 2.0
 
     def __init__(self):
         self.ax = self.window = None
@@ -300,6 +305,7 @@ class MacChat:
         self.last = self.candidate = None
         self.posted_user = None
         self.receipt_rows = None
+        self.receipt_deadline = None
         self.awaiting_reply = False
         self.since = 0.0
 
@@ -337,7 +343,7 @@ class MacChat:
         # receipt. SwiftUI can temporarily collapse or redraw much older rows.
         anchor = [_turn_key(row) for row in baseline[-2:]]
         outgoing = _turn_key(("user", text))
-        unique = bool(anchor) and _unique_end(baseline, anchor) == len(baseline)
+        unique = bool(anchor) and next(_matching_ends(baseline, anchor), None) == len(baseline)
 
         def boundary(turns):
             if initial:
@@ -389,12 +395,15 @@ class MacChat:
                     # A unique matching exchange can move to another index as
                     # older rows collapse between two consecutive observations.
                     if seen:
+                        receipt = anchor + [outgoing]
                         if not initial:
+                            if _unique_end(turns, receipt) != end + 1:
+                                raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
                             self.last = _signature(turns, end)
                         self.posted_user = _signature(turns, end + 1)
                         self.awaiting_reply = True
-                        receipt = anchor + [outgoing]
-                        self.receipt_rows = receipt if unique and _unique_end(turns, receipt) == end + 1 else None
+                        self.receipt_rows = None if initial else receipt
+                        self.receipt_deadline = None
                         return
                     seen = True
                 elif turns[end][0] == "user":
@@ -474,9 +483,15 @@ class MacChat:
         if self.receipt_rows is not None:
             end = _unique_end(turns, self.receipt_rows)
             if end is None:
-                if _unique_end(turns, self.receipt_rows, allow_placeholder=True) is not None:
-                    raise _ContentUnavailable("Gemini 尚未显示先前回答的完整内容。")
-                raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
+                # AX can omit a whole user row or truncate a long posted result.
+                # Keep the previous cursor untouched until every row matches again.
+                now = time.monotonic()
+                if self.receipt_deadline is None:
+                    self.receipt_deadline = now + self.receipt_timeout
+                if now >= self.receipt_deadline:
+                    raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
+                raise _ContentUnavailable("Gemini 尚未显示完整的已发送问答。")
+            self.receipt_deadline = None
             if self.posted_user is not None:
                 self.posted_user = _signature(turns, end)
                 end -= 1
@@ -496,9 +511,9 @@ class MacChat:
                 if turns[-1][0] != "assistant" or not _object_placeholder(turns[-1][1]):
                     return editor, pane, turns
             if deadline is None:
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + self.receipt_timeout
             if time.monotonic() >= deadline:
-                raise ValueError("Gemini 尚未显示可核对的完整回答。请等待原聊天内容加载后重新连接。")
+                raise ValueError("无法唯一核对原聊天中的完整问答。请等待内容加载后重新连接。")
             time.sleep(0.1)
 
     def poll(self):
@@ -579,4 +594,5 @@ class MacChat:
         self.ax = self.window = self.marker = self.last = self.candidate = None
         self.posted_user = None
         self.receipt_rows = None
+        self.receipt_deadline = None
         self.awaiting_reply = False
