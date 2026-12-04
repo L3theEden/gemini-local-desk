@@ -398,6 +398,15 @@ async function run() {
     await page.reload();
     await page.locator("#notice-text").filter({hasText:"未能恢复这次手动命令的结果"}).waitFor();
     assert.equal(await page.locator("#result-panel").isVisible(),false);
+    const sameTab = await browser.newPage();
+    await sameTab.goto(url.origin + "/");
+    await sameTab.evaluate(() => { document.body.dataset.original = "yes"; location.hash = "opening-question"; });
+    await sameTab.waitForURL("**/#opening-question");
+    assert.equal(await sameTab.locator("body").getAttribute("data-original"),"yes","In-page navigation preserves the document");
+    await sameTab.goto(url.href);
+    await sameTab.waitForFunction(() => !location.hash && !!document.querySelector("#desk-prompt").textContent);
+    assert.equal(await sameTab.locator("body").getAttribute("data-original"),null,"A new launch token opens the authenticated document");
+    await sameTab.close();
     assert.deepEqual(errors, []);
     console.log("Packaged chat UI passed desktop and mobile round trips, approvals, command denial, nonzero exit, timeout, truncated output, interruption and manual result recovery.");
   } finally {

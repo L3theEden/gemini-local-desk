@@ -18,10 +18,11 @@ let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, agai
 let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
 let submittedManualDraft = null, noticeCommandId = null;
 
+const tokenFragment = /^[A-Za-z0-9_-]{43}$/; // secrets.token_urlsafe(32)
 function takeSessionToken() {
   const key = "gemini-local-desk.token";
   const fragment = location.hash.slice(1);
-  if (fragment) {
+  if (tokenFragment.test(fragment)) {
     history.replaceState(null,"",location.pathname + location.search);
     try {
       if (sessionStorage.getItem(key) !== fragment) {
@@ -35,6 +36,12 @@ function takeSessionToken() {
   try { return sessionStorage.getItem(key); } catch { return null; }
 }
 const token = takeSessionToken();
+window.addEventListener("hashchange",() => {
+  const incoming = location.hash.slice(1);
+  if (!tokenFragment.test(incoming)) return;
+  if (incoming !== token) location.reload();
+  else history.replaceState(null,"",location.pathname + location.search);
+});
 const manualQuestionKey = "gemini-local-desk.manual-question";
 let manualQuestionId, shownQuestionResult = null, checkingQuestion = false, nextQuestionCheck = 0;
 let uncertainQuestionId = null, questionInput = null;
