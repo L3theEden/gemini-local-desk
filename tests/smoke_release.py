@@ -1,5 +1,6 @@
 """Run the downloaded-file workflow from a directory outside the source checkout."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,8 @@ def main():
         config.write_text(json.dumps({"check": [sys.executable, "-I", "-c", check]}))
         child = subprocess.Popen([sys.executable, "-I", str(archive), str(root),
                                   "--no-browser", "--tasks", str(config)],
-                                 cwd=tmp, stdout=subprocess.PIPE, encoding="utf-8")
+                                 cwd=tmp, stdout=subprocess.PIPE, encoding="utf-8",
+                                 env={**os.environ, "HOME": tmp, "USERPROFILE": tmp})
         try:
             link = next(line.strip() for line in child.stdout if line.startswith("http://127."))
             parsed = urlsplit(link)
@@ -49,6 +51,11 @@ def main():
             for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js"):
                 with urlopen(origin + resource, timeout=5) as response:
                     assert response.read(), resource
+            # First launch in a fresh home seeds the safe default allowlist.
+            seeded = api("session", {})["allowlist"]
+            assert "echo" in seeded and "git status" in seeded, seeded
+            remaining = [entry for entry in seeded if entry != "echo"]
+            assert api("allowlist/remove", {"entry": "echo"})["allowlist"] == remaining
             request = {"tool": "read", "args": {"path": "sample.txt"}}
             preview = api("preview", {"text": json.dumps(request)})
             result = api("execute", {"id": preview["id"]})
@@ -121,6 +128,12 @@ def main():
             assert command["exit_code"] == 0 and command["output"].strip() == "locally-approved"
             assert command["timeout_seconds"] == 45
             assert not command["cancelled"] and not command["timed_out"]
+            assert api("allowlist/add", {"entry": "echo"})["allowlist"] == remaining + ["echo"]
+            allowed = turn("command", {"command": "echo locally-allowed", "cwd": "."}, message="allowed")
+            assert allowed["exit_code"] == 0 and allowed["output"].strip() == "locally-allowed"
+            assert api("allowlist/remove", {"entry": "echo"})["allowlist"] == remaining
+            spliced = turn("command", {"command": "echo spliced; echo second"}, approval=True, message="spliced")
+            assert spliced["exit_code"] == 0
             questions = [{"id": "format", "question": "如何呈现结果？", "options": ["摘要", "表格"]}]
             asked = api("bridge/request", {"bridge": bridge, "id": "format-choice",
                         "text": json.dumps({"tool": "ask_user", "args": {"questions": questions}})})

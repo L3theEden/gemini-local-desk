@@ -208,7 +208,8 @@ async function run() {
   const tasks = path.join(directory, "tasks.json");
   fs.writeFileSync(tasks, JSON.stringify({check:[python, "-c", "print('calibration missing'); raise SystemExit(3)"]}));
   const archive = path.resolve(__dirname, "../dist/gemini-local-desk.pyz");
-  const service = spawn(python, [archive, project, "--tasks", tasks, "--no-browser"], {cwd:directory});
+  const service = spawn(python, [archive, project, "--tasks", tasks, "--no-browser"],
+                        {cwd:directory, env:{...process.env, HOME:directory, USERPROFILE:directory}});
   let browser;
   try {
     let url;

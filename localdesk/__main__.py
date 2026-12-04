@@ -7,7 +7,26 @@ from . import __version__
 from .desktop import DesktopBridge
 from .engine import Engine
 from .protocol import decode
+from .relay import DEFAULT_ALLOWLIST, save_allowlist
 from .server import DeskServer
+
+
+def seed_default_allowlist(path):
+    """Create the user-level allowlist with safe defaults on first launch.
+
+    An existing file is never touched, so deleting entries keeps them deleted;
+    deleting the whole file restores the defaults on the next launch.
+    """
+    if path.exists():
+        return False
+    try:
+        save_allowlist(path, list(DEFAULT_ALLOWLIST))
+    except OSError as exc:
+        # A read-only home should not block the workbench; runtime list
+        # mutations will surface the same error when attempted.
+        print(f"命令白名单默认文件写入失败：{exc}", file=sys.stderr)
+        return False
+    return True
 
 
 def main():
@@ -36,8 +55,10 @@ def main():
             tasks = decode(data.decode("utf-8-sig"))
             if not isinstance(tasks, dict):
                 raise ValueError("任务配置必须是任务名到参数数组的 JSON 对象")
+        allowlist_path = Path.home() / ".gemini-local-desk" / "allowlist.json"
+        seed_default_allowlist(allowlist_path)
         engine = Engine(root, tasks)
-        server = DeskServer(engine, root, tasks, args.port)
+        server = DeskServer(engine, root, tasks, args.port, allowlist_path=allowlist_path)
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(2, f"启动失败：{exc}\n")
     desktop = DesktopBridge(server)

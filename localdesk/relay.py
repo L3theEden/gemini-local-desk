@@ -2,13 +2,15 @@
 
 import hashlib
 import json
+import os
 import secrets
 import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
 from .chat import Chat, RequestError, request_bytes
-from .protocol import classify_bridge_message, tool_fingerprint, result_tool_fingerprints
+from .engine import MAX_COMMAND, first_invisible_character
+from .protocol import classify_bridge_message, decode, tool_fingerprint, result_tool_fingerprints
 
 
 READ_TOOLS = frozenset({"context", "list", "search", "read"})
@@ -19,6 +21,100 @@ POLICIES = {
     "write": FILE_TOOLS,
     "all": FILE_TOOLS | {"run"},
 }
+
+ALLOWLIST_MODES = frozenset({"read", "write", "all"})
+MAX_ALLOWLIST_ENTRIES = 64
+MAX_ALLOWLIST_BYTES = 64 * 1024
+# Seeded into the user-level file on first launch. Read-only inspection
+# commands only: no content readers (cat/head run as the system user outside
+# the project sandbox) and no mutating subcommands (git branch -D et al.).
+DEFAULT_ALLOWLIST = ("date", "echo", "git diff", "git log", "git show", "git status", "pwd")
+# Shell control syntax shared by POSIX sh and cmd.exe. A command containing
+# any of these can splice in a second statement and never auto-executes.
+_GUARD_CHARACTERS = frozenset(";|&<>^%`")
+
+
+def command_has_guard_symbols(text):
+    """True when shell control syntax (sh and cmd.exe) can never auto-execute."""
+    return any(char in _GUARD_CHARACTERS for char in text) or "$(" in text
+
+
+def allowlist_blocked(command):
+    return command_has_guard_symbols(command)
+
+
+def allowlist_matches(entries, command):
+    """Whitespace-token prefix match.
+
+    Entry tokens must equal the command's leading tokens: entry "git status"
+    matches "git status --short", not "git push" and not "git statusx".
+    Guarded commands never match.
+    """
+    if allowlist_blocked(command):
+        return False
+    tokens = command.split()
+    if not tokens:
+        return False
+    for entry in entries:
+        wanted = entry.split()
+        if wanted and len(wanted) <= len(tokens) and tokens[:len(wanted)] == wanted:
+            return True
+    return False
+
+
+def validate_allowlist_entry(value):
+    if not isinstance(value, str):
+        raise ValueError("白名单条目必须是字符串。")
+    char = first_invisible_character(value)
+    if char is not None:
+        raise ValueError(f"白名单条目含有控制字符、不可见格式字符或换行（U+{ord(char):04X}）。")
+    value = value.strip()
+    if not value or len(value.encode("utf-8")) > MAX_COMMAND:
+        raise ValueError("白名单条目必须是 4 KiB 以内的非空单行命令。")
+    if command_has_guard_symbols(value):
+        raise ValueError("白名单条目不能包含 ; | & < > ^ % 反引号或 $( ，这类命令永远不会自动执行。")
+    return value
+
+
+def load_allowlist(path):
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    if len(data) > MAX_ALLOWLIST_BYTES:
+        raise ValueError("命令白名单文件超过 64 KiB。")
+    entries = decode(data.decode("utf-8-sig"))
+    if not isinstance(entries, list) or any(not isinstance(entry, str) for entry in entries):
+        raise ValueError("命令白名单文件必须是字符串数组。")
+    cleaned = []
+    for entry in entries:
+        entry = validate_allowlist_entry(entry)
+        if entry not in cleaned:
+            cleaned.append(entry)
+    if len(cleaned) > MAX_ALLOWLIST_ENTRIES:
+        raise ValueError(f"命令白名单最多 {MAX_ALLOWLIST_ENTRIES} 条。")
+    return cleaned
+
+
+def save_allowlist(path, entries):
+    payload = (json.dumps(entries, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(payload) > MAX_ALLOWLIST_BYTES:
+        raise ValueError("命令白名单超过 64 KiB。")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 
 
 @dataclass

@@ -64,6 +64,16 @@
         </fieldset>
         <p id="question-help" class="side-hint"></p>
       </section>
+      <details class="setting" id="allowlist-settings">
+        <summary data-icon="terminal">命令白名单 <span class="disclose" data-icon="chevron"></span></summary>
+        <p id="allowlist-help" class="side-hint">条目按空格拆分后与命令开头的词完全一致才命中（git status 命中 git status --short，不命中 git push）。含 ; | &amp; &lt; &gt; ^ % 反引号或 $( 的命令永远不会自动执行。仅在只读批准、读写批准、全部允许模式生效。保存在本机 ~/.gemini-local-desk/allowlist.json，所有项目共用，最多 64 条。</p>
+        <div id="allowlist-list" class="task-list">尚未添加白名单命令</div>
+        <div class="allowlist-add">
+          <input id="allowlist-entry" type="text" maxlength="4096" autocomplete="off" spellcheck="false" dir="auto" placeholder="例如 git status" aria-label="新增白名单命令">
+          <button type="button" id="allowlist-add" class="secondary">添加</button>
+        </div>
+        <p id="allowlist-status" class="recovery-status" role="status"></p>
+      </details>
       <details class="setting" id="task-settings">
         <summary data-icon="terminal">命名任务 <span class="disclose" data-icon="chevron"></span></summary>
         <div id="task-list" class="task-list">未配置</div>
@@ -121,6 +131,7 @@
             <strong id="review-title"></strong>
             <p id="command-review-note" hidden>请核对整条命令、工作目录和时限。批准后将以当前系统用户的权限执行。</p>
             <pre id="review-detail" class="output" dir="auto"></pre>
+            <label id="command-allow-row" class="command-allow" hidden><input type="checkbox" id="allow-on-execute"> 同时加入命令白名单，今后自动执行</label>
             <div class="approval-actions" id="tool-actions"><button id="cancel" class="secondary">拒绝</button><button id="execute" class="primary">确认执行</button></div>
             <fieldset id="question-form" aria-labelledby="question-title" hidden>
               <div id="question-step"></div>

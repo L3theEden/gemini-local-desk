@@ -8,11 +8,14 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
+from pathlib import Path
 
 from . import __version__, questions
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
 from .protocol import decode, followup, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
-from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
+from .relay import (ALLOWLIST_MODES, MAX_ALLOWLIST_ENTRIES, Bridge, MacPairing, Operation, POLICIES,
+                    QuestionReceipt, RequestError, Ticket, Turn, allowlist_blocked, allowlist_matches,
+                    load_allowlist, save_allowlist, validate_allowlist_entry)
 
 
 class DeskServer(ThreadingHTTPServer):
@@ -24,7 +27,7 @@ class DeskServer(ThreadingHTTPServer):
     max_question_receipts = 32
     max_pending = 12
 
-    def __init__(self, engine, root, tasks, port=0):
+    def __init__(self, engine, root, tasks, port=0, allowlist_path=None):
         self.engine = engine
         self.diagnostics = Diagnostics()
         self.token = secrets.token_urlsafe(32)
@@ -33,6 +36,10 @@ class DeskServer(ThreadingHTTPServer):
         self.pending = {}
         self.question_receipts = {}
         self.mode = "ask"
+        # None keeps the allowlist in memory only; the CLI entry point passes
+        # the user-level file so direct construction (tests) stays hermetic.
+        self.allowlist_path = Path(allowlist_path) if allowlist_path is not None else None
+        self.allowlist = load_allowlist(self.allowlist_path) if self.allowlist_path is not None else []
         self.bridge = None
         self.bridge_error = None
         self.on_bridge_start = None
@@ -66,6 +73,7 @@ class DeskServer(ThreadingHTTPServer):
         if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
             return self._diagnostics_request(route, body)
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
+                  "/api/allowlist/add": {"entry"}, "/api/allowlist/remove": {"entry"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/exports/markdown": {"bridge", "id", "path"},
                   "/api/exports/source": {"bridge", "id"},
@@ -120,7 +128,7 @@ class DeskServer(ThreadingHTTPServer):
                 if self.active_command:
                     key, op = self.active_command
                     command = {"id": key, "stopping": op.cancel_event.is_set()}
-                overview = {"mode": self.mode, "bridge": meta,
+                overview = {"mode": self.mode, "allowlist": list(self.allowlist), "bridge": meta,
                             "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
@@ -137,6 +145,8 @@ class DeskServer(ThreadingHTTPServer):
                     raise RequestError(400, "未知审批模式。")
                 self.mode = mode
                 return {"mode": mode}
+            if route in ("/api/allowlist/add", "/api/allowlist/remove"):
+                return self._mutate_allowlist(body["entry"], adding=route == "/api/allowlist/add")
             if route == "/api/command/stop":
                 if not self.active_command or body["id"] != self.active_command[0]:
                     raise RequestError(409, "这次命令已结束或已更换。")
@@ -470,6 +480,37 @@ class DeskServer(ThreadingHTTPServer):
         # Static protocol metadata does not read the project or consume an approval ticket.
         return {**tool_help(args, self.session_info["tasks"]), "tool": "tool_help"}
 
+    def _mutate_allowlist(self, value, *, adding):
+        # Caller holds work_lock.
+        try:
+            entry = validate_allowlist_entry(value)
+        except ValueError as exc:
+            raise RequestError(400, str(exc)) from exc
+        entries = list(self.allowlist)
+        if adding:
+            if entry not in entries:
+                if len(entries) >= MAX_ALLOWLIST_ENTRIES:
+                    raise RequestError(400, f"命令白名单最多 {MAX_ALLOWLIST_ENTRIES} 条。")
+                entries.append(entry)
+                self._save_allowlist(entries)
+        elif entry in entries:
+            entries.remove(entry)
+            self._save_allowlist(entries)
+        return {"allowlist": list(self.allowlist)}
+
+    def _save_allowlist(self, entries):
+        # Caller holds work_lock. Persist first; only then swap the in-memory list.
+        if self.allowlist_path is None:
+            self.allowlist = entries
+            return
+        try:
+            save_allowlist(self.allowlist_path, entries)
+        except OSError as exc:
+            raise RequestError(400, f"无法保存命令白名单文件：{exc}") from exc
+        except ValueError as exc:
+            raise RequestError(400, str(exc)) from exc
+        self.allowlist = entries
+
     def _prepare(self, request, bridge=None, *, always_review=False):
         tool = request["tool"]
         if tool == "ask_user":
@@ -483,6 +524,20 @@ class DeskServer(ThreadingHTTPServer):
             bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
         if not always_review and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
+        if (tool == "command" and not always_review and self.mode in ALLOWLIST_MODES
+                and not self.active_command and not self.closing
+                and allowlist_matches(self.allowlist, state.content)):
+            # Register like a manually approved command so /api/command/stop,
+            # overview data.command and the progress banner keep working.
+            key = secrets.token_urlsafe(24)
+            op.cancel_event = threading.Event()
+            self.active_command = (key, op)
+            if not op.bridge:
+                self.last_manual_command = None
+            return op
+        if tool == "command":
+            public = {**public, "command": state.content,
+                      "whitelistable": self.mode in ALLOWLIST_MODES and not allowlist_blocked(state.content)}
         if len(self.pending) >= self.max_pending:
             raise RequestError(429, "待处理请求过多，请先处理已有请求。")
         key = secrets.token_urlsafe(24)
@@ -594,7 +649,9 @@ class DeskServer(ThreadingHTTPServer):
         result = None
         try:
             response = self._execute(op, reply_to_transport)
-            result = response["result"]
+            # A bridged turn returns its snapshot instead of {"result": ...};
+            # only the manual receipt below needs the raw result.
+            result = response.get("result") if isinstance(response, dict) else None
             return response
         finally:
             with self.work_lock:

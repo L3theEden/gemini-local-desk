@@ -352,13 +352,21 @@ def _preview_read(path, args, base, fd, name):
     return {"title": f"读取文件 · {path}", "detail": detail}, plan
 
 
+def first_invisible_character(value):
+    """Return the first control, format, surrogate or line-separator character."""
+    for char in value:
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
+            return char
+    return None
+
+
 def validate_command_text(value):
     if not isinstance(value, str) or len(value) > MAX_COMMAND:
         raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
-    for char in value:
-        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
-            escaped = json.dumps(char, ensure_ascii=True)[1:-1]
-            raise ValueError(f"命令中含有控制字符、不可见格式字符或换行 {escaped}（U+{ord(char):04X}）。")
+    char = first_invisible_character(value)
+    if char is not None:
+        escaped = json.dumps(char, ensure_ascii=True)[1:-1]
+        raise ValueError(f"命令中含有控制字符、不可见格式字符或换行 {escaped}（U+{ord(char):04X}）。")
     if not value.strip() or len(value.encode("utf-8")) > MAX_COMMAND:
         raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
     return value

@@ -12,6 +12,7 @@ const sourceNames = {mac:"Gemini Mac App",web:"Gemini 网页"};
 const media = matchMedia("(max-width:760px)");
 let ready = false, task = "", changingPolicy = false, localOffline = false;
 let mode = "ask", source = null, macAvailable = false, paired = false, bridge = null;
+let allowlist = [], allowlistBusy = false;
 let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
@@ -290,7 +291,11 @@ function controls() {
   start.textContent = continueMac ? (input ? "在新的空白聊天中发送草稿" : "连接新的空白聊天") : (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
   $("policy-options").disabled = locked || changingPolicy;
-  $("question-help").textContent = mode === "ask" ? "每次批准后才读取、修改项目或运行命令。" : mode === "read" ? "自动读取目录和 README，修改或运行命令前询问。" : mode === "write" ? "自动读写文件，命名任务与临时命令执行前询问。连接时可读取 README。" : "自动执行文件操作及已登记的命名任务。临时命令仍需逐条批准。连接时可读取 README。";
+  const allowlistLocked = locked || allowlistBusy;
+  $("allowlist-entry").disabled = allowlistLocked;
+  $("allowlist-add").disabled = allowlistLocked || !$("allowlist-entry").value.trim();
+  for (const button of $("allowlist-list").querySelectorAll("button")) button.disabled = allowlistLocked;
+  $("question-help").textContent = mode === "ask" ? "每次批准后才读取、修改项目或运行命令。" : mode === "read" ? "自动读取目录和 README，修改或运行命令前询问；命中命令白名单的临时命令会自动执行。" : mode === "write" ? "自动读写文件，命名任务与临时命令执行前询问；命中命令白名单的临时命令会自动执行。连接时可读取 README。" : "自动执行文件操作及已登记的命名任务。临时命令命中命令白名单时自动执行，其余逐条批准。连接时可读取 README。";
   if (!changingPolicy) {
     for (const radio of document.querySelectorAll("input[name=policy]")) radio.checked = mode === radio.value;
   }
@@ -339,12 +344,14 @@ function setTicket(next,origin) {
     $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "允许执行这条临时命令？" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
+    $("command-allow-row").hidden = !(next.tool === "command" && next.whitelistable);
+    $("allow-on-execute").checked = false;
     $("review-title").textContent = ChatView.reviewText(next.title);
     $("tool-label").textContent = next.tool;
     if (questionnaire && origin === "manual" && manualQuestionId !== next.id) rememberManualQuestion(next.id);
     if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail);
     if (origin === "bridge") notifyApproval();
-  } else { lastNotification?.close(); lastNotification = null; }
+  } else { lastNotification?.close(); lastNotification = null; $("command-allow-row").hidden = true; }
 }
 function mountReview() {
   const target = ticket && ticketSource === "bridge" && [...$("messages").children].find(el => el.dataset.previewId === ticket.id);
@@ -368,6 +375,11 @@ function applyOverview(data) {
   // of truth when the original HTTP reply was lost.
   if (bridge) {uncertainResume = null; $("resume-banner-status").textContent = $("resume-panel-status").textContent = "";}
   if (!changingPolicy && data.mode) mode = data.mode;
+  // Rebuild rows only when the list actually changed so the 1.2 s poll
+  // never steals focus from the add form.
+  if (Array.isArray(data.allowlist) && JSON.stringify(data.allowlist) !== JSON.stringify(allowlist)) {
+    allowlist = data.allowlist; renderAllowlist();
+  }
   macAvailable = !!data.mac_available;
   source ??= macAvailable ? "mac" : "web";
   if (bridge) source = bridge.kind;
@@ -383,6 +395,36 @@ function applyOverview(data) {
   lastError = data.bridge_error || "";
   document.title = (pending?.tool === "ask_user" ? "待回答 · " : pending ? "待批准 · " : "") + "Gemini Local Desk · 项目对话";
 }
+function renderAllowlist() {
+  const box = $("allowlist-list");
+  box.replaceChildren();
+  if (!allowlist.length) {box.textContent = "尚未添加白名单命令"; return;}
+  for (const entry of allowlist) {
+    const row = document.createElement("div"); row.className = "allowlist-row";
+    const code = document.createElement("code"); code.textContent = entry; row.append(code);
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "quiet"; remove.textContent = "移除";
+    remove.setAttribute("aria-label","移除白名单命令 " + entry);
+    remove.onclick = () => {void mutateAllowlist("remove",entry);};
+    row.append(remove); box.append(row);
+  }
+}
+async function mutateAllowlist(action,entry) {
+  if (allowlistBusy || !ready) return;
+  allowlistBusy = true; $("allowlist-status").textContent = ""; controls();
+  try {
+    const reply = await api("allowlist/" + action,{entry});
+    allowlist = reply.allowlist; renderAllowlist();
+    if (action === "add") {$("allowlist-entry").value = ""; feedback("已加入命令白名单");}
+  } catch (err) {
+    $("allowlist-status").textContent = err.message || "白名单更新失败，请稍后重试。";
+  } finally {allowlistBusy = false; controls();}
+}
+$("allowlist-add").onclick = () => {const value = $("allowlist-entry").value.trim(); if (value) void mutateAllowlist("add",value);};
+$("allowlist-entry").addEventListener("input",controls);
+$("allowlist-entry").addEventListener("keydown",e => {
+  if (e.key === "Enter" && !e.isComposing && !$("allowlist-add").disabled) {e.preventDefault(); $("allowlist-add").click();}
+});
 function renderChat(redraw=true) {
   const h = historyData;
   const err = lastError || h.error || "", e = $("bridge-error");
@@ -945,12 +987,21 @@ $("prepare-intro").onclick = () => {if (!request.disabled && !request.value) {re
 async function resolveTicket(approve) {
   if (!ticket || task || ticket.tool === "ask_user") return;
   const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";
+  const saveAllowlist = approve && command && ticket.whitelistable && $("allow-on-execute").checked && !!ticket.command;
   task = approve ? "approve" : "deny"; ++generation; controls(); notice();
   if (manual && command && approve) {
     rememberManualCommand(id);
     submittedManualDraft = request.value;
   }
   try {
+    if (saveAllowlist) {
+      // Persist the entry before executing: even a lost execute call leaves
+      // the user's trust decision recorded.
+      try {
+        const reply = await api("allowlist/add",{entry:ticket.command});
+        allowlist = reply.allowlist; renderAllowlist();
+      } catch (err) {notice("命令将继续执行，但加入白名单未成功：" + (err.message || "请稍后在侧栏重试。"));}
+    }
     const response = await api(approve ? "execute" : "cancel",{id});
     if (manual && (approve || (command && response.result))) {
       if (!command || !approve || manualCommandId === id) {

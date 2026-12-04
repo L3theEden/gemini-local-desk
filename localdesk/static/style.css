@@ -84,6 +84,13 @@ input[type=radio],input[type=checkbox] {width:15px;height:15px;accent-color:var(
 .setting>summary svg {width:16px;height:16px}
 .task-list,.manual-area {margin:2px 5px 12px;color:var(--secondary);font-size:12px}
 .task-list code {display:block;overflow-wrap:anywhere}
+.allowlist-row {display:flex;align-items:center;gap:6px}
+.allowlist-row code {flex:1;min-width:0}
+.allowlist-row .quiet {flex:none}
+.allowlist-add {display:flex;gap:6px;margin-top:8px}
+#allowlist-entry {flex:1;min-width:0;resize:none;border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:7px 9px;font:12px/1.5 ui-monospace,monospace;color:inherit}
+#allowlist-entry:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.allowlist-add .secondary {font-size:11px;padding:6px 8px;flex:none}
 .manual-actions,.approval-actions,.section-head {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .manual-area label,.manual-area>details {display:block;margin:10px 0 5px}
 .manual-area .secondary {font-size:11px;padding:6px 8px}
@@ -331,6 +338,7 @@ dialog form {margin-top:9px;text-align:right}
 .tool-entry>.approval {border:0;border-top:1px solid var(--warn-edge);border-radius:0;margin:0}
 .tool-entry>.approval .approval-title {margin-bottom:5px}
 #command-review-note {margin:5px 0 9px;font-size:12px;color:var(--amber)}
+.command-allow {display:flex;align-items:center;gap:7px;margin:9px 0 0;font-size:12px;color:var(--amber);cursor:pointer}
 #command-active {display:flex;align-items:center;gap:9px;padding:9px 12px;margin-bottom:8px;border:1px solid var(--line);border-radius:13px;background:var(--well);font-size:13px;color:var(--secondary)}
 #command-active>span:first-child {display:inline-flex;color:var(--accent)}
 #command-stop {margin-left:auto;flex:none;font-size:12px;padding:6px 11px}
