@@ -12,7 +12,7 @@ from zipfile import ZipFile
 def main():
     archive = (Path(__file__).resolve().parents[1] / "dist/gemini-local-desk.pyz").resolve()
     with ZipFile(archive) as app:
-        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat"):
+        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics"):
             assert f"localdesk/{module}.py" in app.namelist(), module
     with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
         manifest = json.loads(ext.read("manifest.json"))
@@ -53,6 +53,10 @@ def main():
             preview = api("preview", {"text": json.dumps(request)})
             result = api("execute", {"id": preview["id"]})
             assert result["result"]["text"] == "standalone ✓"
+            report = api("diagnostics/export", {})
+            assert report["schema_version"] == 1 and report["scope"] == "session"
+            assert any(event["code"] == "executed" and event.get("tool") == "read" for event in report["events"])
+            assert str(root) not in json.dumps(report, ensure_ascii=False) and parsed.fragment not in json.dumps(report)
             assert api("overview", {})["mode"] == "ask"
             api("policy", {"mode": "read"})
             question = "介绍下这个项目是做什么的？"

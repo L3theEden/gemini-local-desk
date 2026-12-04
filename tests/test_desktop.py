@@ -7,10 +7,11 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from localdesk.desktop import DesktopBridge
 from localdesk.engine import Engine
+from localdesk.mac_ax import MacBridgeError
 from localdesk.server import DeskServer
 
 
@@ -336,6 +337,7 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertTrue(self.chat.closed.wait(4))
 
     def test_uncertain_native_send_stops_without_reexecuting(self):
+        self.server.diagnostics = Mock()
         self.server.dispatch("/api/policy", {"mode":"all"})
         self.chat.fail_send = True
         self.chat.ask("write", path="note.txt", content="once")
@@ -344,6 +346,43 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertIsNone(overview["bridge"])
         self.assertEqual(overview["bridge_error"], "聊天已经切换")
         self.assertEqual((self.root / "note.txt").read_text(), "once")
+        self.assertEqual([entry for entry in self.server.diagnostics.record.call_args_list if entry.args[0] == "mac"],
+                         [call("mac", "reply_received"), call("mac", "send_started"),
+                          call("mac", "send_failed"), call("mac", "disconnected")])
+
+    def test_native_diagnostics_record_access_and_receipt_codes_without_error_text(self):
+        self.server.diagnostics = Mock()
+        with patch.object(self.chat, "send", side_effect=MacBridgeError("send_receipt_timeout", "PRIVATE tool output")):
+            self.server.dispatch("/api/policy", {"mode": "read"})
+            self.chat.ask("list", path=".")
+            self.assertTrue(self.chat.closed.wait(4))
+            self.server.diagnostics.record.assert_any_call("mac", "send_receipt_timeout")
+        wrong = ChatDouble()
+        with patch.object(wrong, "resume", side_effect=MacBridgeError("accessibility_denied", "PRIVATE local username")):
+            with self.assertRaises(ValueError):
+                self.resume_into(wrong)
+            self.server.diagnostics.record.assert_any_call("mac", "accessibility_denied")
+        native_events = [entry for entry in self.server.diagnostics.record.call_args_list if entry.args[0] == "mac"]
+        self.assertTrue(all(len(entry.args) == 2 and not entry.kwargs for entry in native_events))
+        self.assertNotIn("PRIVATE", repr(native_events))
+
+    def test_stalled_native_reply_is_only_recorded_once_per_turn(self):
+        self.server.diagnostics = Mock()
+        self.desktop.reply_hint_after = 0
+        self.wait_for(lambda: call("mac", "reply_delayed") in self.server.diagnostics.record.call_args_list)
+        previous = self.server.diagnostics.record.call_args_list.count(call("mac", "reply_delayed"))
+        polled = threading.Event()
+        count = 0
+        original = self.chat.poll
+        def poll():
+            nonlocal count
+            count += 1
+            if count >= 8:
+                polled.set()
+            return original()
+        with patch.object(self.chat, "poll", side_effect=poll):
+            self.assertTrue(polled.wait(3))
+        self.assertEqual(self.server.diagnostics.record.call_args_list.count(call("mac", "reply_delayed")), previous)
 
     def test_live_native_turn_change_revokes_pending_approval(self):
         self.chat.ask("write", path="note.txt", content="stale")

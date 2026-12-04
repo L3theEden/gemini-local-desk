@@ -288,11 +288,20 @@ async function smoke() {
     const { id } = await cdp.send("Extensions.loadUnpacked", { path: path.join(repo, "extension") });
     const action = async (page, name, feedback, question) => (await openAction(cdp, id, page))(name, feedback, question);
     const desk = context.pages()[0];
-    const starts = [], toolRequests = [], answerPosts = [];
+    const location = new URL(url);
+    async function diagnosticsReport() {
+      const response = await desk.request.post(location.origin + "/api/diagnostics/export", {
+        headers:{Origin:location.origin, "X-Desk-Token":location.hash.slice(1)}, data:{}
+      });
+      assert(response.ok());
+      return response.json();
+    }
+    const starts = [], toolRequests = [], answerPosts = [], diagnostics = [];
     desk.on("request", request => {
       if (request.url().endsWith("/api/bridge/answer")) answerPosts.push(request.postDataJSON());
       if (request.url().endsWith("/api/bridge/start")) starts.push(request.postDataJSON());
       if (request.url().endsWith("/api/bridge/request")) toolRequests.push(request.postDataJSON().text);
+      if (request.url().endsWith("/api/diagnostics/event")) diagnostics.push(request.postDataJSON());
     });
     await desk.goto(url);
     await desk.waitForFunction(() => document.querySelector("#desk-prompt")?.textContent);
@@ -358,8 +367,11 @@ async function smoke() {
     assert.equal(await desk.locator("#desk-request").inputValue(), selectionWire.text);
     assert((await desk.locator("#review-detail").textContent()).includes(selectionWire.request.args.command));
     await desk.locator("#cancel").click();
+    const blockedDraftEvent = desk.waitForRequest(req => req.url().endsWith("/api/diagnostics/event") &&
+      req.postDataJSON().code === "web_draft_blocked");
     const refuseDraft = await action(chat, "start", "输入框已有草稿");
     await refuseDraft();
+    assert.deepEqual((await blockedDraftEvent).postDataJSON(), {code:"web_draft_blocked"});
     await editor.fill("");
     await chat.evaluate(() => window.showInvitation());
     const blockedStart = await action(chat, "start", "请先在 Gemini 页面处理弹窗");
@@ -372,6 +384,14 @@ async function smoke() {
     await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
     await (await action(chat, "pair-chat", "已配对此聊天"))();
     await desk.locator("#source-web").click();
+    // Optional diagnostics may be missing on an older Desk. The main RPC
+    // channel must still send the question and receive the answer.
+    const noDiagnostics = "**/api/diagnostics/event";
+    await desk.route(noDiagnostics, route => route.fulfill({
+      status:404, contentType:"application/json", body:JSON.stringify({error:"Unavailable"})
+    }));
+    const noEndpoint = desk.waitForResponse(response => response.url().endsWith("/api/diagnostics/event") &&
+      response.request().postDataJSON().code === "web_started");
     await desk.locator("#send-message").click();
     await chat.waitForFunction(() => window.sent.length === 1 && location.pathname === "/app/test-chat");
     assert.deepEqual(starts, [{kind:"web", question:openingQuestion}], "The paired workspace contributes the opening question");
@@ -380,6 +400,8 @@ async function smoke() {
     assert(firstMessage.includes(readmeFact), "Read authorization supplies actual README context in the first message");
     const answers = desk.locator('#messages > [data-role="assistant"]');
     await answers.filter({hasText:readmeFact}).waitFor();
+    assert.equal((await noEndpoint).status(),404);
+    await desk.unroute(noDiagnostics);
     assert(!await answers.filter({hasText:"thoughts"}).count(), "Hidden thought text is excluded");
     await delay(1300);
     assert.equal(await chat.evaluate(() => window.sent.length), 1, "Ignore all assistant turns before connect");
@@ -457,10 +479,16 @@ async function smoke() {
     const found = await chat.evaluate(() => window.sent.map(text => {try {return JSON.parse(text).result;} catch {return null;}})
       .find(result => result?.tool === "grep"));
     assert(!found.error && JSON.stringify(found).includes("sample.txt"), "grep returned the real match");
+    const previousModalEvents = diagnostics.filter(event => event.code === "web_modal_waiting").length;
+    const modalEvent = desk.waitForRequest(req => req.url().endsWith("/api/diagnostics/event") &&
+      req.postDataJSON().code === "web_modal_waiting");
     await chat.evaluate(() => window.showInvitation()); // This time the dialog appears before approval.
     const beforeModal = await chat.evaluate(() => window.sent.length);
     await confirm.click();
     await delay(1800);
+    assert.deepEqual((await modalEvent).postDataJSON(), {code:"web_modal_waiting"});
+    assert.equal(diagnostics.filter(event => event.code === "web_modal_waiting").length, previousModalEvents + 1,
+      "A blocked modal emits once, independently of polling");
     assert.equal(await editor.textContent(), "", "Do not insert results behind an open modal");
     assert.equal(await chat.evaluate(() => window.sent.length), beforeModal);
     await chat.getByRole("button", {name:"以后再说"}).click();
@@ -485,6 +513,8 @@ async function smoke() {
     const timeoutChat = await action(chat, "start", "自动往返已开启", "");
     await timeoutChat();
     await chat.evaluate(() => window.showInvitation());
+    const expiredModal = desk.waitForResponse(response => response.url().endsWith("/api/diagnostics/event") &&
+      response.request().postDataJSON().code === "web_modal_timeout");
     const serviceWorker = context.serviceWorkers().find(worker => worker.url().endsWith("/worker.js"));
     await serviceWorker.evaluate(async () => {
       const {active} = await chrome.storage.session.get("active");
@@ -505,6 +535,11 @@ async function smoke() {
     await desk.locator("#bridge-setup").waitFor();
     const reason = await serviceWorker.evaluate(async () => (await chrome.storage.session.get("lastStop")).lastStop);
     assert(reason.includes("超时"), "A late wake cannot resume an expired modal wait");
+    assert((await expiredModal).ok());
+    const recentEvents = (await diagnosticsReport()).events.filter(event => event.source === "extension");
+    for (const code of ["web_draft_blocked","web_modal_waiting","web_modal_timeout","web_route_changed"]) {
+      assert(recentEvents.some(event => event.code === code), code + " can be exported after disconnecting");
+    }
     // Pairing survives a Desk reload. Connect from Desk and keep all subsequent
     // interaction in its transcript, including draft holds and approval cards.
     await desk.reload();
@@ -719,9 +754,24 @@ async function smoke() {
     await form.getByRole("button",{name:"确认提交",exact:true}).click();
     await answers.filter({hasText:"按已提交的选择使用表格，同时列出版本号"}).waitFor();
     assert.equal(await countReceipts(),1);
+    const failureEvent = desk.waitForResponse(response => response.url().endsWith("/api/diagnostics/event") &&
+      response.request().postDataJSON().code === "web_response_error");
     await sendQuestion("模拟服务错误");
     const serviceError = desk.locator("#bridge-error").filter({hasText:"服务暂不可用"});
     await serviceError.getByRole("button",{name:"查看连接"}).waitFor();
+    const diagnosticResponse = await failureEvent;
+    assert(diagnosticResponse.ok(), "Store the safe extension error in the local report");
+    assert.deepEqual(diagnosticResponse.request().postDataJSON(), {code:"web_response_error"});
+    for (const diagnostic of diagnostics) {
+      assert.deepEqual(Object.keys(diagnostic), ["code"]);
+      assert.match(diagnostic.code, /^web_[a-z_]+$/);
+    }
+    const diagnosticReport = await diagnosticsReport();
+    assert(diagnosticReport.events.some(event => event.source === "extension" && event.code === "web_response_error"));
+    const reportText = JSON.stringify(diagnosticReport);
+    for (const sensitive of [workspace, readmeFact, "我的草稿", "服务暂不可用", "sample result", location.hash.slice(1)]) {
+      assert(!reportText.includes(sensitive), "Project, chat, vendor error and token strings stay out of the report");
+    }
     assert.equal(await chat.evaluate(() => window.sent.filter(text => window.followupText(text) === "模拟服务错误").length), 1,
       "Vendor errors are reported without retransmitting the question");
     console.log("Extension flow passed: local conversation, status, approvals, drafts, worker restart, modal resume/expiry, site errors and navigation guards.");

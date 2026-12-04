@@ -46,8 +46,10 @@ def main():
         print(f"Gemini Local Desk {__version__}\n工作区  {root}\n{url}\n按 Ctrl+C 结束会话。", flush=True)
         if not args.no_browser:
             try:
-                webbrowser.open(url)
+                if not webbrowser.open(url):
+                    server.diagnostics.record("server", "browser_open_failed")
             except webbrowser.Error:
+                server.diagnostics.record("server", "browser_open_failed")
                 print("请手动打开上面的完整地址。", file=sys.stderr)
         try:
             server.serve_forever()

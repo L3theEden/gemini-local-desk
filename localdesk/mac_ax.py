@@ -66,6 +66,14 @@ def _localized_labels(bundle, languages):
     return frozenset(attachments), frozenset(footers), frozenset(label.casefold() for label in stops)
 
 
+class MacBridgeError(ValueError):
+    """A native failure with a fixed code safe to include in a diagnostic report."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 class Element:
     def __init__(self, api, address):
         self.api = api
@@ -101,11 +109,11 @@ class Element:
         finally:
             self.api.release(value)
         if rc != 0:
-            raise ValueError(f"Gemini 输入框未接受文本（AX {rc}）。")
+            raise MacBridgeError("send_failed", f"Gemini 输入框未接受文本（AX {rc}）。")
 
     def press(self):
         if self.api.action(self.address, self.api.key("AXPress")) != 0:
-            raise ValueError("Gemini 发送按钮未响应。请检查聊天，再重新连接。")
+            raise MacBridgeError("send_failed", "Gemini 发送按钮未响应。请检查聊天，再重新连接。")
 
 
 class MacAX:
@@ -168,7 +176,8 @@ class MacAX:
         self.set_attr = bind(ax, "AXUIElementSetAttributeValue", C.c_int, p, p, p)
         self.action = bind(ax, "AXUIElementPerformAction", C.c_int, p, p)
         if not bind(ax, "AXIsProcessTrusted", C.c_bool)():
-            raise ValueError("请在系统设置 → 隐私与安全性 → 辅助功能中允许启动工作台的终端或应用，再重新连接。")
+            raise MacBridgeError("accessibility_denied",
+                                 "请在系统设置 → 隐私与安全性 → 辅助功能中允许启动工作台的终端或应用，再重新连接。")
 
         # NSRunningApplication returns all processes having this exact bundle ID.
         cls = bind(objc, "objc_getClass", p, string)
@@ -180,7 +189,7 @@ class MacAX:
         apps = apps_msg(cls(b"NSRunningApplication"), selector(b"runningApplicationsWithBundleIdentifier:"),
                         self.key("com.google.GeminiMacOS"))
         if not apps or count(apps) != 1:
-            raise ValueError("请打开官方 Gemini Mac App，在主窗口新建空白聊天。")
+            raise MacBridgeError("app_unavailable", "请打开官方 Gemini Mac App，在主窗口新建空白聊天。")
         instance = item(apps, 0)
         pid = pid_msg(instance, selector(b"processIdentifier"))
         bundle_url = getter(instance, selector(b"bundleURL"))

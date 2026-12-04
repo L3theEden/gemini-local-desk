@@ -6,6 +6,7 @@ import time
 import uuid
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
+from .mac_ax import MacBridgeError
 from .protocol import COMMAND_GUIDE, DISCOVERY_GUIDE
 
 
@@ -44,19 +45,24 @@ class DesktopBridge:
         server.on_bridge_verify = self.verify_approval
         server.on_bridge_withdraw = self.withdraw_approval
 
+    def _record(self, code, **metrics):
+        diagnostics = getattr(self.server, "diagnostics", None)
+        if diagnostics is not None:
+            diagnostics.record("mac", code, **metrics)
+
     def start(self, kind, bridge, prompt):
         if kind == "mac":
             self._connect(bridge, lambda chat: chat.start(prompt))
 
     def pair(self, bridge, prompt, expected_reply):
-        self._connect(bridge, lambda chat: chat.pair(prompt, expected_reply))
+        self._connect(bridge, lambda chat: chat.pair(prompt, expected_reply), connected_code="paired")
 
     def can_resume(self, bridge):
         with self.lock:
             return self.active is None and self.bookmark is not None and self.bookmark[0] == bridge
 
     def resume(self, old_bridge, new_bridge):
-        self._connect(new_bridge, previous=old_bridge)
+        self._connect(new_bridge, previous=old_bridge, connected_code="resumed")
 
     def verify_approval(self, bridge, ticket, expires):
         # Only the transport worker touches MacChat. Request a fresh observation
@@ -64,6 +70,7 @@ class DesktopBridge:
         observation = Future()
         with self.lock:
             if not self.active or self.active[0] != bridge:
+                self._record("approval_invalidated")
                 raise ValueError("Gemini Mac App 连接已更换，请核对当前操作。")
             with self.approval_lock:
                 if self.approval is not None:
@@ -74,6 +81,7 @@ class DesktopBridge:
             if error:
                 raise ValueError(error)
         except FutureTimeout:
+            self._record("approval_timeout")
             raise ValueError("本机预览在核对原聊天期间已过期，本次批准未执行。") from None
         finally:
             with self.approval_lock:
@@ -93,13 +101,15 @@ class DesktopBridge:
                 self.approval = None
                 pending[2].set_result(reason)
 
-    def _connect(self, bridge, bind=None, *, previous=None):
+    def _connect(self, bridge, bind=None, *, previous=None, connected_code="connected"):
         # Bind synchronously; a failed attempt leaves the last good marker usable.
         stopped = threading.Event()
         with self.lock:
             if self.active:
+                self._record("connect_failed")
                 raise ValueError("请先断开当前 Gemini Mac App 连接。")
             if bind is None and (not self.bookmark or self.bookmark[0] != previous):
+                self._record("connect_failed")
                 raise ValueError("找不到这次连接的聊天标记，请用配对码连接当前聊天。")
             marker = self.bookmark[1] if bind is None else None
             self.active = (bridge, stopped)
@@ -118,7 +128,9 @@ class DesktopBridge:
                     raise ValueError("Gemini Mac App 连接已停止。")
                 worker.start()
                 self.bookmark = (bridge, marker)
-        except Exception:
+                self._record(connected_code)
+        except Exception as error:
+            self._record(error.code if isinstance(error, MacBridgeError) else "connect_failed")
             self.stop("mac", bridge)
             if chat is not None:
                 chat.stop()
@@ -131,6 +143,8 @@ class DesktopBridge:
             if self.active and self.active[0] == bridge:
                 self.active[1].set()
                 self.active = None
+                if self.bookmark and self.bookmark[0] == bridge:
+                    self._record("disconnected")
                 self._resolve_approval(bridge, "Gemini Mac App 连接已停止，本次批准已失效。")
 
     def close(self):
@@ -148,6 +162,7 @@ class DesktopBridge:
         waiting_for_draft = False
         waiting_since = None
         delay_reported = False
+        failure_code = "transport_failed"
         try:
             # Wait for the verified connection to be published before the first RPC.
             with self.server.lifecycle_lock:
@@ -166,10 +181,13 @@ class DesktopBridge:
                     if state.get("preview", {}).get("id") == pending[1]:
                         observation = pending[2]
                     else:
+                        self._record("approval_invalidated")
                         self._resolve_approval(bridge, "原审批已失效，请核对当前操作。", observation=pending[2])
                 if state["state"] == "pending":
                     # Withdraw approval if the native user moves on or changes chats.
+                    failure_code = "approval_invalidated"
                     chat.check_tool_turn()
+                    failure_code = "transport_failed"
                     if observation is not None:
                         self._resolve_approval(bridge, observation=observation)
                 if state["state"] == "done" or outbound:
@@ -179,9 +197,15 @@ class DesktopBridge:
                     with self.lock:
                         if stopped.is_set():
                             return
+                        if not waiting_for_draft:
+                            self._record("send_started")
+                        started = time.monotonic()
+                        failure_code = "send_failed"
                         sent = chat.send(payload, wait_for_draft=True)
+                        failure_code = "transport_failed"
                     if not sent:
                         if not waiting_for_draft:
+                            self._record("draft_blocked")
                             call("activity", state="waiting_user", text="Gemini Mac App 的输入框已有草稿。请处理草稿，工作台会继续发送。")
                         waiting_for_draft = True
                         continue
@@ -190,8 +214,11 @@ class DesktopBridge:
                         call("ack", id=state["id"])
                     else:
                         call("delivered", id=outbound["id"])
+                    self._record("send_delivered", duration_ms=min(3600000, int((time.monotonic() - started) * 1000)))
                 elif state["state"] == "idle":
+                    failure_code = "reply_read_failed"
                     text = chat.poll()
+                    failure_code = "transport_failed"
                     if stopped.is_set():
                         return
                     if not text:
@@ -201,12 +228,14 @@ class DesktopBridge:
                             if waiting_since is None:
                                 waiting_since = time.monotonic()
                             elif not delay_reported and time.monotonic() - waiting_since >= self.reply_hint_after:
+                                self._record("reply_delayed")
                                 call("activity", state="waiting_user",
                                      text="Gemini Mac App 尚未返回完整回答。可查看原窗口的网络或登录提示，工作台仍在等待。")
                                 delay_reported = True
                         else:
                             waiting_since, delay_reported = None, False
                         continue
+                    self._record("reply_received")
                     waiting_since, delay_reported = None, False
                     classification = call("classify", text=text)
                     kind = classification["kind"]
@@ -218,10 +247,16 @@ class DesktopBridge:
                         if chat.awaiting_reply:
                             call("activity", state="generating")
                         continue
+                    failure_code = "approval_invalidated"
                     chat.check_tool_turn()
+                    failure_code = "transport_failed"
                     call("request", id=uuid.uuid4().hex, text=text)
         except Exception as error:
             if not stopped.is_set():
+                code = error.code if isinstance(error, MacBridgeError) else failure_code
+                if failure_code == "approval_invalidated" and code != failure_code:
+                    self._record(failure_code)
+                self._record(code)
                 reason = str(error) or "与 Gemini Mac App 的连接已中断。"
                 self._resolve_approval(bridge, reason)
                 self.server.fail_bridge(bridge, reason)

@@ -20,6 +20,8 @@
 
 扩展用点击工具栏授予的临时页面权限连接指定聊天和工作台。配对标识保存在浏览器会话存储中。后台 service worker 在有消息时唤醒，观察器随聊天文档运行。已发送的工具结果会进入当前 Gemini 对话。[Chrome activeTab 说明](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
 
+网页连接异常时，在本机工作台打开连接设置并选择 **导出诊断信息**。报告会显示弹窗等待、回复异常或聊天切换等事件。工作台可访问时，扩展会把事件编号交给工作台保存在本次会话中。
+
 ## 开发验证
 
 在能加载 Playwright 的 Node.js 环境中，从仓库根目录运行 `node tests/extension-smoke.cjs`。测试使用支持 CDP `Extensions.triggerAction` 的桌面 Chrome，在临时浏览器配置中加载真实扩展和工作台。聊天页面使用本地样例，覆盖本机首问和连续追问、回复和生成状态回传、项目资料、多轮工具执行与人工批准、草稿与弹窗、服务错误、停止、切换聊天及手动模式。可用 `PYTHON` 指定启动工作台的解释器。

@@ -9,6 +9,16 @@ const {createInterface} = require("node:readline");
 const {setTimeout: delay} = require("node:timers/promises");
 const {chromium} = require("playwright");
 
+async function downloadDiagnostics(page, button) {
+  const pending = page.waitForEvent("download");
+  await button.click();
+  const download = await pending;
+  assert.match(download.suggestedFilename(),/^gemini-local-desk-diagnostics-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.json$/);
+  const text = fs.readFileSync(await download.path(),"utf8");
+  await download.delete();
+  return {text, report:JSON.parse(text)};
+}
+
 // Simulate the Mac transport boundary only. The real packaged page handles
 // source selection, progress, errors, history and resuming after a lost reply.
 async function checkMacResume(browser,python,archive,project) {
@@ -100,6 +110,11 @@ server.serve_forever()
     assert.equal(await page.locator("#connection").getAttribute("data-state"),"ok");
     await page.getByText(/这条回复含有只能在 Gemini Mac App 中查看的内容/).waitFor();
     await fromPanel.waitFor(); await fromBanner.waitFor();
+    const afterFailure = await downloadDiagnostics(page,banner.getByRole("button",{name:"导出诊断信息"}));
+    assert.equal(afterFailure.report.scope,"session");
+    for (const secret of [original,"测试会话已离开原窗口。",new URL(address).hash.slice(1)]) {
+      assert(!afterFailure.text.includes(secret),"Diagnostics should not contain transcript, errors or local token values");
+    }
     await input.fill("保留我的追问"); await input.press("Enter");
     assert(await page.locator("#send-message").isDisabled());
     assert.deepEqual(resumes,[]); assert.deepEqual(sends,[]);
@@ -219,6 +234,53 @@ async function run() {
     page.on("request", r => { if (r.url().endsWith("/api/preview")) localPreviews.push(r.postDataJSON().text); });
     page.on("request", r => { if (r.url().endsWith("/api/questions/submit")) questionSubmits.push(r.postDataJSON()); });
     await page.goto(url.href);
+    await page.locator('#connection[data-state="ok"]').waitFor();
+    const diagnosticButton = page.locator("#export-diagnostics");
+    const fresh = await downloadDiagnostics(page,diagnosticButton);
+    assert.equal(fresh.report.schema_version,1);
+    assert.equal(fresh.report.scope,"session","Workbench can export without any Gemini connection");
+    assert(fresh.report.browser_events.some(event=>event.source === "workbench" && event.code === "page_opened"));
+    assert(!fresh.text.includes("星图计划"));
+    assert(!fresh.text.includes(url.hash.slice(1)));
+    await page.evaluate(() => {
+      for (let index = 0; index < 80; index++) {
+        window.dispatchEvent(new ErrorEvent("error",{message:"fixture-private-console-detail",filename:"file:///hidden"}));
+        window.dispatchEvent(new Event("unhandledrejection"));
+      }
+      window.dispatchEvent(new ErrorEvent("error",{message:"fixture-private-console-detail",
+        filename:location.origin+"/app.js?fixture-private-query#fixture-private-fragment",lineno:155,colno:9}));
+    });
+    const busy = await downloadDiagnostics(page,diagnosticButton);
+    assert.equal(busy.report.browser_events.length,48);
+    assert(busy.report.browser_events.some(event=>event.code === "javascript_error"));
+    assert(busy.report.browser_events.some(event=>event.code === "javascript_error" &&
+      event.script === "app.js" && event.line === 155 && event.column === 9));
+    assert(busy.report.browser_events.some(event=>event.code === "unhandled_rejection"));
+    assert(!busy.text.includes("fixture-private-") && !busy.text.includes("file:///hidden"));
+    const offlineRoutes = "**/api/{overview,chat/history,diagnostics/export}";
+    let releaseExport;
+    const heldExport = new Promise(resolve=>{releaseExport = resolve;});
+    await page.route(offlineRoutes,async route=>{
+      if (route.request().url().endsWith("/api/diagnostics/export")) await heldExport;
+      await route.abort().catch(()=>{});
+    });
+    const networkNotice = page.locator("#notice-diagnostics");
+    let offline;
+    try {
+      await networkNotice.waitFor();
+      offline = await downloadDiagnostics(page,networkNotice);
+    } finally {
+      releaseExport();
+      await page.unroute(offlineRoutes);
+    }
+    assert.equal(offline.report.scope,"browser_only");
+    assert.equal(offline.report.browser_events.length,48);
+    assert(offline.report.browser_events.some(event=>event.code === "local_unreachable"));
+    assert(offline.report.browser_events.some(event=>event.code === "api_network_error" && event.operation === "diagnostics/export"));
+    assert(offline.report.browser_events.some(event=>event.code === "report_export_failed"));
+    assert(!offline.text.includes(url.origin) && !offline.text.includes(url.hash.slice(1)));
+    await page.locator("#feedback").getByText(/已下载浏览器诊断报告/).waitFor();
+    await networkNotice.waitFor({state:"hidden"});
     const bridge = (await api("bridge/start", {kind:"web"})).id;
     const peer = (route, fields={}) => api("bridge/" + route, {bridge, ...fields});
     async function completedTool(id, timeout=8000) {

@@ -19,6 +19,49 @@ let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, agai
 let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
 let submittedManualDraft = null, noticeCommandId = null;
 
+const browserEventLimit = 48;
+const browserEvents = [];
+const apiOperations = new Set([
+  "session","overview","preview","execute","cancel","policy","chat/history","chat/send",
+  "bridge/start","bridge/stop","bridge/resume","bridge/pair/begin","bridge/pair/finish",
+  "bridge/classify","bridge/request","bridge/status","bridge/ack","bridge/delivered",
+  "bridge/answer","bridge/activity","command/result","command/stop","questions/pending",
+  "questions/submit","exports/source","exports/markdown","diagnostics/export","diagnostics/event"
+]);
+const workbenchScripts = new Set(["/app.js","/chat.js","/pairing.js","/questions.js"]);
+let workbenchVersion = null, extensionReady = null;
+
+function browserEvent(code, operation, status, position) {
+  const now = performance.now();
+  const last = browserEvents.at(-1);
+  if (last?.code === code && last.operation === operation && last.status === status &&
+      last.script === position?.script && last.line === position?.line && last.column === position?.column &&
+      now - last.at < 1000) return;
+  const event = {source:"workbench",code,at:now,...position};
+  if (apiOperations.has(operation)) event.operation = operation;
+  if (Number.isInteger(status) && status >= 100 && status <= 599) event.status = status;
+  if (browserEvents.length === browserEventLimit) browserEvents.shift();
+  browserEvents.push(event);
+}
+function recentBrowserEvents() {
+  const now = performance.now();
+  return browserEvents.map(({at,...fields}) => ({...fields,age_ms:Math.min(86400000,Math.round(now - at))}));
+}
+browserEvent("page_opened");
+window.addEventListener("error",event => {
+  let spot;
+  const {filename,lineno,colno} = event;
+  if (typeof filename === "string" && filename.length <= 512 && filename.startsWith(window.location.origin + "/")) {
+    const path = new URL(filename).pathname;
+    if (workbenchScripts.has(path) && Number.isInteger(lineno) && lineno >= 1 && lineno <= 200000) {
+      spot = {script:path.slice(1),line:lineno};
+      if (Number.isInteger(colno) && colno >= 0 && colno <= 200000) spot.column = colno;
+    }
+  }
+  browserEvent("javascript_error",undefined,undefined,spot);
+});
+window.addEventListener("unhandledrejection",() => browserEvent("unhandled_rejection"));
+
 const tokenFragment = /^[A-Za-z0-9_-]{43}$/; // secrets.token_urlsafe(32)
 function takeSessionToken() {
   const key = "gemini-local-desk.token";
@@ -66,24 +109,79 @@ function rememberManualCommand(id) {
     else sessionStorage.removeItem(manualCommandKey);
   } catch { /* The current page can still receive the result. */ }
 }
-async function api(action, body={}) {
+async function api(action, body={}, signal) {
+  const recordError = !localOffline || !["overview","chat/history"].includes(action);
   let response;
   try {
     response = await fetch("/api/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Desk-Token":token},
-      credentials:"omit",cache:"no-store",redirect:"error",body:JSON.stringify(body)});
-  } catch { throw new Error("无法连接本机工作台，请检查启动终端。"); }
+      credentials:"omit",cache:"no-store",redirect:"error",body:JSON.stringify(body),signal});
+  } catch {
+    if (recordError) browserEvent("api_network_error",action);
+    throw new Error("无法连接本机工作台，请检查启动终端。");
+  }
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
+    if (recordError) browserEvent(response.ok ? "api_invalid_response" : "api_http_error",action,response.status);
     const e = new Error(data?.error || "工作台响应异常（HTTP " + response.status + "）。");
     e.status = response.status; throw e;
   }
   return data;
 }
+async function diagnosticsApi(action, body, deadline) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(),deadline);
+  try {return await api("diagnostics/"+action,body,controller.signal);}
+  finally {clearTimeout(timeout);}
+}
+
+const exportButtons = Array.from(document.querySelectorAll("[data-export-diagnostics]"));
+let diagnosticUrl = null, diagnosticUrlTimer;
+function downloadDiagnostics(report) {
+  if (diagnosticUrl) URL.revokeObjectURL(diagnosticUrl);
+  clearTimeout(diagnosticUrlTimer);
+  const file = new Blob([JSON.stringify(report,null,2) + "\n"],{type:"application/json"});
+  const link = document.createElement("a");
+  diagnosticUrl = link.href = URL.createObjectURL(file);
+  diagnosticUrlTimer = setTimeout(() => {
+    URL.revokeObjectURL(diagnosticUrl);
+    diagnosticUrl = null;
+  },1000);
+  link.download = "gemini-local-desk-diagnostics-" + new Date().toISOString().slice(0,19).replaceAll(":","-") + "Z.json";
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+async function exportDiagnostics() {
+  if (exportButtons.some(button=>button.disabled)) return;
+  exportButtons.forEach(button => {button.disabled = true;});
+  try {
+    let report;
+    try {
+      report = await diagnosticsApi("export",{events:recentBrowserEvents()},3500);
+      if (report.schema_version !== 1 || report.scope !== "session") throw new Error();
+    } catch {
+      browserEvent("report_export_failed");
+      report = {schema_version:1,scope:"browser_only",exported_at:new Date().toISOString(),
+        workbench:{version:workbenchVersion},limits:{browser_events:browserEventLimit},
+        browser_events:recentBrowserEvents()};
+    }
+    downloadDiagnostics(report);
+    feedback(report.scope === "session" ? "已下载诊断报告" : "本机记录暂不可用，已下载浏览器诊断报告");
+  } catch {
+    feedback("未能下载诊断报告，请检查浏览器的下载设置后重试");
+  } finally {
+    exportButtons.forEach(button => {button.disabled = false;});
+  }
+}
+for (const button of exportButtons) button.onclick = () => void exportDiagnostics();
+
 function notice(text="", action="", commandId=null) {
   noticeCommandId = commandId;
   $("notice-text").textContent = text;
   $("retry").hidden = action !== "retry";
   $("fix-connection").hidden = action !== "connection";
+  $("notice-diagnostics").hidden = action !== "retry";
   $("notice").hidden = !text;
   if (text) $("notice").scrollIntoView({block:"nearest"});
 }
@@ -332,7 +430,7 @@ async function refresh() {
     // bootstrap omits its preview, and manual tickets are recovered separately.
     QuestionForm.retain([overview.bridge?.status?.preview?.id,manualQuestionId]);
     if (!h.unchanged) historyData = h;
-    if (localOffline) {localOffline = false; notice();}
+    if (localOffline) {localOffline = false; browserEvent("local_recovered"); notice();}
     connection("ok","本机已连接");
     renderChat(!h.unchanged);
     void recoverManualCommand();
@@ -340,7 +438,7 @@ async function refresh() {
     if (follow && (previousCount !== historyData.messages.length || !h.unchanged && historyData.draft)) scroller.scrollTop = scroller.scrollHeight;
   } catch (err) {
     if (ready && !localOffline) {
-      localOffline = true; connection("error","连接中断"); report(err,"","retry"); controls();
+      localOffline = true; browserEvent("local_unreachable"); connection("error","连接中断"); report(err,"","retry"); controls();
     }
   } finally {
     fetching = false;
@@ -355,6 +453,7 @@ async function connect() {
     $("workspace").textContent = $("composer-project").textContent = name;
     $("workspace-path").textContent = data.workspace;
     $("version").textContent = "v" + data.version;
+    if (typeof data.version === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(data.version)) workbenchVersion = data.version;
     $("desk-prompt").textContent = data.prompt; $("prompt-details").hidden = false;
     $("task-list").replaceChildren(...data.tasks.map(t => { const c = document.createElement("code"); c.textContent = t; return c; }));
     if (!data.tasks.length) $("task-list").textContent = "未配置";
@@ -382,6 +481,10 @@ function controlExtension(action,extra={},timeout=900) {
 }
 async function availability(announce=false) {
   try {paired = !!(await controlExtension("availability")).paired;} catch {paired = false;}
+  if (extensionReady !== paired) {
+    extensionReady = paired;
+    browserEvent(paired ? "extension_ready" : "extension_unavailable");
+  }
   controls();
   if (announce) feedback(paired ? "已配对，可连接 Gemini 网页" : "请打开浏览器扩展，依次配对两个标签页");
   return paired;
@@ -397,11 +500,16 @@ document.addEventListener("localdesk-web-request",async event => {
   try {
     const r = JSON.parse(event.detail); nonce = r.nonce;
     if (typeof nonce !== "string" || !nonce || nonce.length > 128) return;
-    if (!ready || !["start","classify","request","status","stop","ack","delivered","answer","activity"].includes(r.action)) throw new Error("工作台未连接或操作无效。");
-    if (r.action === "start" && r.body?.kind !== "web") throw new Error("仅限网页聊天连接。");
-    response = {nonce,data:await api("bridge/"+r.action,r.body)};
-    if (r.action === "start" && r.body.question) clearFieldIf(r.body.question);
-    if (r.action !== "status" && r.action !== "classify") void refresh();
+    if (!ready) throw new Error("工作台未连接。");
+    if (r.action === "diagnostic") {
+      response = {nonce,data:await diagnosticsApi("event",{code:r.body?.code},1200)};
+    } else {
+      if (!["start","classify","request","status","stop","ack","delivered","answer","activity"].includes(r.action)) throw new Error("工作台操作无效。");
+      if (r.action === "start" && r.body?.kind !== "web") throw new Error("仅限网页聊天连接。");
+      response = {nonce,data:await api("bridge/"+r.action,r.body)};
+      if (r.action === "start" && r.body.question) clearFieldIf(r.body.question);
+      if (r.action !== "status" && r.action !== "classify") void refresh();
+    }
   } catch (error) { response = {nonce,error:error.message}; }
   document.dispatchEvent(new CustomEvent("localdesk-web-response",{detail:JSON.stringify(response)}));
 });

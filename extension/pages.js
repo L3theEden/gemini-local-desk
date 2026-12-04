@@ -112,7 +112,8 @@ export async function bridgePage(origin, action, body) {
       try { result = JSON.parse(event.detail); } catch { return; }
       if (result.nonce === nonce) finish(result.error ? {error: result.error} : {data: result.data});
     };
-    const timer = setTimeout(() => finish({error: "工作台响应超时，请检查工作台版本和运行状态。"}), 42000);
+    const deadline = action === "diagnostic" ? 1500 : 42000;
+    const timer = setTimeout(() => finish({error: "工作台响应超时，请检查工作台版本和运行状态。"}), deadline);
     document.addEventListener("localdesk-web-response", receive);
     document.dispatchEvent(new CustomEvent("localdesk-web-request", {detail: JSON.stringify({nonce, action, body})}));
   });

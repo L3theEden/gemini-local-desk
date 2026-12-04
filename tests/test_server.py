@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from localdesk.engine import Engine
 from localdesk.server import DeskServer
@@ -83,3 +84,60 @@ class DeskIntegrationTests(unittest.TestCase):
                        '{"tool":"run","args":{"task":"unconfigured"}}', "[]",
                        '```json\n{}\n```\n```json\n{}\n```'):
             self.assertEqual(self.post("preview", {"text": source})[0], 400)
+
+    def test_diagnostics_export_reports_recent_faults_without_session_data(self):
+        path = "do-not-export-private-path.txt"
+        prompt = "do-not-export-private-prompt"
+        note = "do-not-export-private-file-content"
+        (self.root / path).write_text(note, encoding="utf-8")
+        command = "echo do-not-export-private-command"
+        status, preview = self.post("preview", {"text": "LOCALDESK_COMMAND_V1\n{}\n" + command})
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(self.post("execute", {"id": preview["id"]})[0], 200)
+        opening = self.post("bridge/start", {"kind": "web", "question": prompt})[1]
+        key = opening["id"]
+        malformed = '{"tool":"read","args":{"path":"' + path + '",}}'
+        self.assertEqual(self.post("bridge/request", {"bridge": key, "id": "private-message-id", "text": malformed})[0], 200)
+        self.assertEqual(self.post("bridge/status", {"bridge": "wrong-bridge"})[0], 409)
+        self.assertEqual(self.post("diagnostics/event", {"code": "web_receipt_timeout"})[0], 200)
+        self.assertEqual(self.post("diagnostics/event", {"code": prompt})[0], 400)
+        self.assertEqual(self.post("bridge/stop", {"bridge": key, "reason": prompt})[0], 200)
+        browser = {"source": "workbench", "code": "api_network_error", "operation": "bridge/status", "age_ms": 900}
+        status, report = self.post("diagnostics/export", {"events": [browser]})
+        self.assertEqual(status, 200, report)
+        self.assertEqual(report["scope"], "session")
+        self.assertEqual((report["summary"]["bridge"], report["summary"]["state"]), ("web", "error"))
+        self.assertEqual(report["browser_events"], [browser])
+        self.assertTrue({"started", "bridge_started", "bridge_failed", "executed", "format_error", "request_failed",
+                         "web_receipt_timeout"}.issubset(e["code"] for e in report["events"]))
+        serialized = json.dumps(report)
+        for secret in (prompt, path, note, "do-not-export-private-command", key, self.server.token, str(self.root),
+                       "private-message-id", "wrong-bridge"):
+            self.assertNotIn(secret, serialized)
+
+    def test_export_is_authenticated_and_works_without_bridge_or_work_lock(self):
+        for overrides in ({"X-Desk-Token": ""}, {"Origin": "https://gemini.google.com"}, {"Host": "remote"}):
+            self.assertEqual(self.post("diagnostics/export", {}, **overrides)[0], 403)
+            self.assertEqual(self.post("diagnostics/event", {"code": "web_started"}, **overrides)[0], 403)
+        self.assertEqual(self.post("diagnostics/export", {"events": [{"text": "private"}]})[0], 400)
+        self.assertEqual(self.post("diagnostics/export", {"events": "a" * (16 * 1024)})[0], 413)
+        self.assertEqual(self.post("diagnostics/export", {"events": ["x" * 16384]})[0], 413)
+        with self.server.work_lock:
+            with patch.object(self.server.engine, "preview", side_effect=AssertionError("must not access project")):
+                status, report = self.post("diagnostics/export", {})
+        self.assertEqual(status, 200, report)
+        self.assertIsNone(report["summary"])
+        status, report = self.post("diagnostics/export", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(report["summary"]["state"], "disconnected")
+        self.assertEqual([event["code"] for event in report["events"]], ["started"])
+
+    def test_unexpected_fault_has_a_safe_error_category(self):
+        with patch.object(self.server.engine, "preview", side_effect=TypeError("private object contents")):
+            status, result = self.post("preview", {"text": '{"tool":"list","args":{}}'})
+        self.assertEqual(status, 500)
+        report = self.post("diagnostics/export", {})[1]
+        event = report["events"][-1]
+        self.assertEqual((event["operation"], event["code"], event["status"], event["category"]),
+                         ("preview", "internal_error", 500, "type_error"))
+        self.assertNotIn("private object contents", json.dumps([report, result]))

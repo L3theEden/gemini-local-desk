@@ -6,7 +6,7 @@ import secrets
 import sys
 import time
 
-from .mac_ax import MacAX
+from .mac_ax import MacAX, MacBridgeError
 from .protocol import (COMMAND_MARKER, _message_text, tool_fingerprint, decode,
                        parse_bridge_request, result_tool_fingerprints)
 
@@ -24,8 +24,11 @@ def _descendants(node, containers):
             yield from _descendants(child, containers)
 
 
-class _ComposerUnavailable(ValueError):
+class _ComposerUnavailable(MacBridgeError):
     """SwiftUI can temporarily detach the editor or its parent during a redraw."""
+
+    def __init__(self, message):
+        super().__init__("composer_unavailable", message)
 
 
 class _ContentUnavailable(ValueError):
@@ -39,7 +42,7 @@ def _composer(window):
     if not editors:
         raise _ComposerUnavailable("未找到 Gemini 聊天输入区域。请在主窗口打开普通聊天后重试。")
     if len(editors) > 1:
-        raise ValueError("请在 Gemini 的标准主窗口打开普通聊天，关闭弹窗和迷你对话，再连接。")
+        raise MacBridgeError("composer_unavailable", "请在 Gemini 的标准主窗口打开普通聊天，关闭弹窗和迷你对话，再连接。")
     editor = editors[0]
     scroll = editor.get("AXParent")
     pane = scroll.get("AXParent") if scroll else None
@@ -305,7 +308,7 @@ def _unique_end(turns, rows):
     ends = _matching_ends(turns, rows)
     first = next(ends, None)
     if next(ends, None) is not None:
-        raise ValueError("无法唯一核对原聊天中已发送的问答：发现重复的完整记录，请核对后重新连接。")
+        raise MacBridgeError("chat_receipt_unavailable", "无法唯一核对原聊天中已发送的问答：发现重复的完整记录，请核对后重新连接。")
     return first
 
 
@@ -325,12 +328,12 @@ class MacChat:
 
     def _view(self, *, require_idle=False):
         if not self.window:
-            raise ValueError("Mac App 会话尚未连接。")
+            raise MacBridgeError("window_unavailable", "Mac App 会话尚未连接。")
         current = self.ax.app.get("AXMainWindow")
         if not self.window.same(current) or self.window.get("AXMinimized") is True:
-            raise ValueError("已绑定的 Gemini 主窗口已更换、关闭或最小化，请恢复后重新连接。")
+            raise MacBridgeError("window_changed", "已绑定的 Gemini 主窗口已更换、关闭或最小化，请恢复后重新连接。")
         if current.get("AXSheets"):
-            raise ValueError("Gemini 有待处理的弹窗，请关闭后重新连接。")
+            raise MacBridgeError("window_unavailable", "Gemini 有待处理的弹窗，请关闭后重新连接。")
         editor, pane = _composer(current)
         if require_idle:
             first = None if self.marker.startswith("pair:") else self._bound
@@ -343,13 +346,13 @@ class MacChat:
                       if turns[i][0] == "user" and turns[i + 1][0] == "assistant"
                       and _pair_marker(turns[i][1], turns[i + 1][1]) == self.marker]
             if len(starts) != 1:
-                raise ValueError("无法唯一核对配对问答。请打开原聊天，让配对问答可见，或重新配对。")
+                raise MacBridgeError("turn_changed", "无法唯一核对配对问答。请打开原聊天，让配对问答可见，或重新配对。")
             # Ax may virtualize or restore arbitrary old messages above this exchange.
             scoped = turns[starts[0]:]
             scoped[1] = ("assistant", scoped[1][1].strip())
             return scoped
         if not turns or turns[0][0] != "user" or not turns[0][1].startswith(self.marker + "\n"):
-            raise ValueError("无法识别绑定的 Gemini 聊天或可见历史已改变，请打开上次连接的原聊天后重试。")
+            raise MacBridgeError("turn_changed", "无法识别绑定的 Gemini 聊天或可见历史已改变，请打开上次连接的原聊天后重试。")
         return turns
 
     def _post(self, text, baseline, *, initial):
@@ -372,7 +375,7 @@ class MacChat:
         if initial and any(_rows(pane)):
             raise ValueError("请先在 Gemini 主窗口新建空白聊天。")
         if boundary(turns) != len(turns) or editor.get("AXValue") != "":
-            raise ValueError("聊天记录已变化或输入框已有草稿，请检查 Gemini 后重新连接。")
+            raise MacBridgeError("send_failed", "聊天记录已变化或输入框已有草稿，请检查 Gemini 后重新连接。")
         _check_composer(pane, self.ax.attachment_labels, empty=True)
         editor.set_text(text)
         deadline = time.monotonic() + 2
@@ -380,14 +383,14 @@ class MacChat:
             checked, pane, turns = view()
             if (not checked.same(editor) or checked.get("AXValue") != text or boundary(turns) != len(turns)
                     or (initial and any(_rows(pane)))):
-                raise ValueError("聊天或草稿在发送前发生变化，已暂停。请检查 Gemini 草稿。")
+                raise MacBridgeError("send_failed", "聊天或草稿在发送前发生变化，已暂停。请检查 Gemini 草稿。")
             _check_composer(pane, self.ax.attachment_labels, empty=False)
             send = [b for b in pane.children if b.text("AXIdentifier") == "send_button"]
             if len(send) == 1 and send[0].get("AXEnabled") is True:
                 send[0].press()
                 break
             if time.monotonic() >= deadline:
-                raise ValueError("未找到可用的发送按钮，请在 Gemini 检查草稿后重新连接。")
+                raise MacBridgeError("send_failed", "未找到可用的发送按钮，请在 Gemini 检查草稿后重新连接。")
             time.sleep(0.1)
 
         deadline = time.monotonic() + 8
@@ -412,7 +415,7 @@ class MacChat:
                         receipt = anchor + [outgoing]
                         if not initial:
                             if _unique_end(turns, receipt) != end + 1:
-                                raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
+                                raise MacBridgeError("chat_receipt_unavailable", "无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
                             self.last = _signature(turns, end)
                         self.posted_user = _signature(turns, end + 1)
                         self.awaiting_reply = True
@@ -421,7 +424,7 @@ class MacChat:
                         return
                     seen = True
                 elif turns[end][0] == "user":
-                    raise ValueError("Gemini 中显示的已发送消息与预期不同，自动连接已停止。")
+                    raise MacBridgeError("send_receipt_mismatch", "Gemini 中显示的已发送消息与预期不同，自动连接已停止。")
                 else:
                     seen = False
             else:
@@ -429,7 +432,8 @@ class MacChat:
             # A single AX read of a long chat may use the entire wait. A first
             # match earns one confirming read; a missing or changed receipt ends it.
             if time.monotonic() >= deadline and not seen:
-                raise ValueError("已点击发送一次，但未能确认 Gemini 收到消息。请核对原聊天最后一条消息，再重新连接。")
+                raise MacBridgeError("send_receipt_timeout",
+                                     "已点击发送一次，但未能确认 Gemini 收到消息。请核对原聊天最后一条消息，再重新连接。")
             time.sleep(0.15)
 
     def _open_window(self, target):
@@ -438,7 +442,8 @@ class MacChat:
         self.ax = MacAX()
         self.window = self.ax.app.get("AXMainWindow")
         if self.window is None or self.window.text("AXRole") != "AXWindow":
-            raise ValueError(f"未找到可操作的 Gemini 主窗口。请解锁 Mac，并在 Gemini App 主窗口打开{target}后重试。")
+            raise MacBridgeError("window_unavailable",
+                                 f"未找到可操作的 Gemini 主窗口。请解锁 Mac，并在 Gemini App 主窗口打开{target}后重试。")
 
     def start(self, prompt):
         self.stop()
@@ -505,7 +510,7 @@ class MacChat:
                 if self.receipt_deadline is None:
                     self.receipt_deadline = now + self.receipt_timeout
                 if now >= self.receipt_deadline:
-                    raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
+                    raise MacBridgeError("chat_receipt_unavailable", "无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
                 raise _ContentUnavailable("Gemini 尚未显示完整的已发送问答。")
             self.receipt_deadline = None
             if self.posted_user is not None:
@@ -529,7 +534,7 @@ class MacChat:
             if deadline is None:
                 deadline = time.monotonic() + self.receipt_timeout
             if time.monotonic() >= deadline:
-                raise ValueError("无法唯一核对原聊天中的完整问答。请等待内容加载后重新连接。")
+                raise MacBridgeError("chat_receipt_unavailable", "无法唯一核对原聊天中的完整问答。请等待内容加载后重新连接。")
             time.sleep(0.1)
 
     def poll(self):
@@ -547,7 +552,7 @@ class MacChat:
             if len(turns) >= consumed and turns[consumed - 1][0] == "assistant" and _object_placeholder(turns[consumed - 1][1]):
                 self.candidate = None
                 return None
-            raise ValueError("原聊天中已接收的轮次发生变化，请核对后重新连接。")
+            raise MacBridgeError("turn_changed", "原聊天中已接收的轮次发生变化，请核对后重新连接。")
         self.awaiting_reply = len(turns) > consumed
         if not self.awaiting_reply:
             self.candidate = None
@@ -557,11 +562,11 @@ class MacChat:
         # posted-row anchor; native questions are consumed in transcript order.
         if turns[consumed][0] != "user" or (self.posted_user is not None
                 and self.posted_user != _signature(turns, consumed + 1)):
-            raise ValueError("无法核对当前问题对应的原聊天轮次，请重新连接。")
+            raise MacBridgeError("turn_changed", "无法核对当前问题对应的原聊天轮次，请重新连接。")
         index = consumed + 1
         if len(turns) <= index or turns[index][0] != "assistant" or not turns[index][1] or _object_placeholder(turns[index][1]):
             if any(role == "assistant" for role, _ in turns[index + 1:]):
-                raise ValueError("原聊天已进入其他问题，无法确认上一问的回答。请核对后重新连接。")
+                raise MacBridgeError("turn_changed", "原聊天已进入其他问题，无法确认上一问的回答。请核对后重新连接。")
             self.candidate = None
             return None
         text = turns[index][1]
@@ -583,7 +588,7 @@ class MacChat:
                     # The model can quote a whole command that was just returned
                     # as file text or stdout. Keep that reply with its original turn.
                     if self.posted_user is None or not _quotes_posted_result(turns[consumed][1], text):
-                        raise ValueError("原聊天已进入下一轮，先前的工具请求已失效。请核对后重新连接。")
+                        raise MacBridgeError("turn_changed", "原聊天已进入下一轮，先前的工具请求已失效。请核对后重新连接。")
             self.last = signature
             if self.receipt_rows and self.posted_user:
                 self.receipt_rows.append(_turn_key(turns[index]))
@@ -597,12 +602,12 @@ class MacChat:
     def check_tool_turn(self):
         _, _, turns = self._ready_view()
         if self.last != _signature(turns):
-            raise ValueError("原聊天轮次已改变，工具请求已失效。请核对后重新连接。")
+            raise MacBridgeError("turn_changed", "原聊天轮次已改变，工具请求已失效。请核对后重新连接。")
 
     def send(self, text, *, wait_for_draft=False):
         editor, _, turns = self._ready_view()
         if not self.last or self.last != _signature(turns):
-            raise ValueError("Gemini 已进入其他轮次。请核对原聊天和工作区，再接回或使用配对码。")
+            raise MacBridgeError("turn_changed", "Gemini 已进入其他轮次。请核对原聊天和工作区，再接回或使用配对码。")
         if wait_for_draft and editor.get("AXValue") != "":
             return False
         self._post(text.replace("\r\n", "\n").replace("\r", "\n"), turns, initial=False)

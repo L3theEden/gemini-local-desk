@@ -90,7 +90,10 @@
       </details>
       <label class="notify" id="notify-option" hidden><input type="checkbox" id="notify-pending"> 桌面审批提醒</label>
     </div>
-    <footer class="side-footer"><span class="local-status" id="connection" data-state="waiting"><i></i><span id="connection-label">连接本机中</span></span><span id="version"></span></footer>
+    <footer class="side-footer">
+      <button type="button" class="quiet" id="export-diagnostics" data-export-diagnostics>导出诊断信息</button>
+      <div class="side-footer-status"><span class="local-status" id="connection" data-state="waiting"><i></i><span id="connection-label">连接本机中</span></span><span id="version"></span></div>
+    </footer>
   </aside>
   <main id="main">
     <header class="conversation-bar">
@@ -98,7 +101,7 @@
       <button id="model-chip" class="model-chip" aria-label="查看聊天连接设置"><i class="mini-spark"></i><span id="model-label">Gemini</span><span data-icon="chevron"></span></button>
     </header>
     <div id="scroller" tabindex="-1">
-      <div class="page-width notice-wrap"><div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="retry" class="quiet" hidden>重新连接本机</button><button id="fix-connection" class="quiet" hidden>查看连接</button></div></div>
+      <div class="page-width notice-wrap"><div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="retry" class="quiet" hidden>重新连接本机</button><button id="fix-connection" class="quiet" hidden>查看连接</button><button type="button" class="quiet" id="notice-diagnostics" data-export-diagnostics hidden>导出诊断信息</button></div></div>
       <section id="welcome" class="page-width">
         <div class="welcome-symbol" aria-hidden="true"><span class="large-spark"></span><span class="small-spark"></span></div>
         <h1>想在项目里做些什么？</h1>
@@ -153,6 +156,7 @@
           <button type="button" id="error-pair" class="secondary" hidden>用配对码连接当前聊天</button>
           <button type="button" id="error-manual" class="quiet">手动传递与核对上条请求</button>
           <button type="button" id="view-connection" class="quiet">查看连接</button>
+          <button type="button" class="quiet" data-export-diagnostics>导出诊断信息</button>
         </div>
         <form id="composer" autocomplete="off">
           <label class="sr-only" for="opening-question">发送给 Gemini 的消息</label>

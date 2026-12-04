@@ -4,6 +4,14 @@ const store = chrome.storage.session;
 const chatPath = /^\/(?:u\/\d+\/)?(?:app|gem)(?:\/|$)/;
 const popupURL = chrome.runtime.getURL("popup.html");
 let starting = false;
+let activeDiagnostics = 0;
+const diagnosticCodes = new Set([
+  "web_started", "web_start_failed", "web_editor_unavailable", "web_modal_waiting",
+  "web_modal_timeout", "web_draft_blocked", "web_send_failed", "web_receipt_timeout",
+  "web_response_error", "web_response_timeout", "web_response_unrecognized",
+  "web_turn_changed", "web_route_changed", "web_offline", "web_workbench_unavailable",
+  "web_tab_closed", "web_tab_reloaded", "web_stopped", "web_observer_failed"
+]);
 
 async function deskCall(desk, action, body) {
   const [frame] = await chrome.scripting.executeScript({
@@ -13,11 +21,18 @@ async function deskCall(desk, action, body) {
   return frame.result.data;
 }
 
-async function stop(id, reason, manual = false) {
+function diagnostic(desk, code) {
+  if (!desk || !diagnosticCodes.has(code) || activeDiagnostics >= 4) return;
+  activeDiagnostics++;
+  void deskCall(desk, "diagnostic", {code}).catch(() => {}).finally(() => activeDiagnostics--);
+}
+
+async function stop(id, reason, code, manual = false) {
   const {active} = await store.get("active");
   if (!active || active.bridge !== id) return;
   await store.remove("active");
   await store.set({lastStop: reason});
+  diagnostic(active.desk, code);
   await Promise.allSettled([
     chrome.tabs.sendMessage(active.tabId, {command: "stop", bridge: id}),
     deskCall(active.desk, "stop", manual ? {bridge: id} : {bridge: id, reason}),
@@ -28,13 +43,14 @@ async function stop(id, reason, manual = false) {
 async function start(tabId, expectedPath, question, expectedDesk) {
   if (starting) throw Error("正在启动连接。");
   starting = true;
-  let active;
+  let active, pairedDesk, failureCode = "web_start_failed";
   try {
     const {desk, active: previous} = await store.get(["desk", "active"]);
     if (previous) throw Error("已有聊天连接，请先停止。");
     if (!desk || desk.tabId !== expectedDesk?.tabId || desk.origin !== expectedDesk?.origin) {
       throw Error("工作台配对已变更，请重新打开扩展。");
     }
+    pairedDesk = desk;
     if (typeof question !== "string" || [...question].length > 2000) throw Error("第一个问题最多可写 2,000 个字符。");
     const tab = await chrome.tabs.get(tabId);
     const url = new URL(tab.url);
@@ -42,18 +58,26 @@ async function start(tabId, expectedPath, question, expectedDesk) {
         !chatPath.test(url.pathname)) throw Error("请从目标 Gemini 聊天页启动。");
     await chrome.scripting.executeScript({target: {tabId}, files: ["watcher.js"]});
     const ready = await chrome.tabs.sendMessage(tabId, {command: "check", path: expectedPath});
-    if (!ready?.ok) throw Error(ready?.error || "无法识别聊天编辑器。");
+    if (!ready?.ok) {
+      if (diagnosticCodes.has(ready?.code)) failureCode = ready.code;
+      throw Error(ready?.error || "无法识别聊天编辑器。");
+    }
     const opened = await deskCall(desk, "start", question ? {kind: "web", question} : {kind: "web"});
     active = {tabId, desk, bridge: opened.id};
     await store.set({active, pairedChat: {tabId, path:expectedPath, desk}, lastStop: ""});
     const response = await chrome.tabs.sendMessage(tabId, {
       command: "start", bridge: opened.id, path: expectedPath, prompt: opened.prompt, questionId: opened.question_id
     });
-    if (!response?.ok) throw Error(response?.error || "聊天未能启动。");
+    if (!response?.ok) {
+      if (diagnosticCodes.has(response?.code)) failureCode = response.code;
+      throw Error(response?.error || "聊天未能启动。");
+    }
     await chrome.action.setBadgeText({text: "ON", tabId});
+    diagnostic(desk, "web_started");
     return {ok: true};
   } catch (error) {
-    if (active) await stop(active.bridge, error.message);
+    if (active) await stop(active.bridge, error.message, failureCode);
+    else diagnostic(pairedDesk, failureCode);
     throw error;
   } finally { starting = false; }
 }
@@ -74,7 +98,7 @@ async function handle(message, sender) {
   }
   if (sender.url === popupURL) {
     if (message.command === "start") return start(message.tabId, message.path, message.question, message.desk);
-    if (message.command === "stop" && active) await stop(active.bridge, "已手动停止。", true);
+    if (message.command === "stop" && active) await stop(active.bridge, "已手动停止。", "web_stopped", true);
     return {ok: true};
   }
   if (!active || active.tabId !== sender.tab?.id || active.bridge !== message.bridge ||
@@ -89,7 +113,12 @@ async function handle(message, sender) {
     return {ok: true};
   }
   if (message.command === "end") {
-    await stop(active.bridge, message.reason || "聊天观察已停止。");
+    const code = diagnosticCodes.has(message.code) ? message.code : "web_observer_failed";
+    await stop(active.bridge, message.reason || "聊天观察已停止。", code);
+    return {ok: true};
+  }
+  if (message.command === "diagnostic") {
+    diagnostic(active.desk, message.code);
     return {ok: true};
   }
   const body = {bridge: active.bridge};
@@ -121,7 +150,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onRemoved.addListener(async tabId => {
   const {active, desk, pairedChat} = await store.get(["active", "desk", "pairedChat"]);
   if (active && [active.tabId, active.desk.tabId].includes(tabId)) {
-    await stop(active.bridge, "聊天或工作台已关闭。");
+    await stop(active.bridge, "聊天或工作台已关闭。", "web_tab_closed");
   }
   if (desk?.tabId === tabId) await store.remove("desk");
   if (pairedChat?.tabId === tabId || pairedChat?.desk.tabId === tabId) await store.remove("pairedChat");
@@ -134,5 +163,5 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   }
   if (active?.tabId !== tabId) return;
   const live = await chrome.tabs.sendMessage(tabId, {command: "ping", bridge: active.bridge}).catch(() => null);
-  if (!live?.ok) await stop(active.bridge, "聊天页面已重新加载。");
+  if (!live?.ok) await stop(active.bridge, "聊天页面已重新加载。", "web_tab_reloaded");
 });

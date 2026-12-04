@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__, questions
+from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
 from .protocol import COMMAND_GUIDE, DISCOVERY_GUIDE, decode, instructions, parse_bridge_request, parse_request
 from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
@@ -25,6 +26,7 @@ class DeskServer(ThreadingHTTPServer):
 
     def __init__(self, engine, root, tasks, port=0):
         self.engine = engine
+        self.diagnostics = Diagnostics()
         self.token = secrets.token_urlsafe(32)
         self.session_info = {"workspace": str(root), "tasks": sorted(tasks),
                              "version": __version__, "prompt": instructions(tasks)}
@@ -61,6 +63,8 @@ class DeskServer(ThreadingHTTPServer):
         self.origin = "http://" + self.authority
 
     def dispatch(self, route, body):
+        if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
+            return self._diagnostics_request(route, body)
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/exports/markdown": {"bridge", "id", "path"},
@@ -187,6 +191,9 @@ class DeskServer(ThreadingHTTPServer):
                         raise RequestError(400, "工具候选标记必须是布尔值。")
                     verdict = bridge.classify(body["text"]) if any(flags) else None
                     diagnostic = verdict if verdict and "error" in verdict else None
+                    if diagnostic:
+                        self.diagnostics.record("tool", "format_error", tool=diagnostic.get("tool", "command"),
+                                                bridge=bridge.kind)
                     return bridge.chat.answer(bridge, body["id"], body["text"], diagnostic=diagnostic)
                 if route == "/api/bridge/activity":
                     return bridge.chat.set_activity(body["state"], body.get("id"), body.get("text"), bridge)
@@ -198,6 +205,29 @@ class DeskServer(ThreadingHTTPServer):
         if isinstance(response, Operation):
             return self._perform(response, reply_to_transport=route == "/api/bridge/request")
         return response
+
+    def _diagnostics_request(self, route, body):
+        if not isinstance(body, dict):
+            raise RequestError(400, "诊断请求格式无效。")
+        if route == "/api/diagnostics/event":
+            if set(body) != {"code"} or not self.diagnostics.record("extension", body["code"]):
+                raise RequestError(400, "未知诊断事件。")
+            return {"ok": True}
+        if set(body) - {"events"}:
+            raise RequestError(400, "诊断导出请求格式无效。")
+        # Preview and file I/O may hold work_lock. Export recent events anyway.
+        summary = None
+        if self.work_lock.acquire(blocking=False):
+            try:
+                bridge = self.bridge
+                state = bridge.chat.phase(bridge) if bridge else "error" if self.bridge_error else "disconnected"
+                summary = {"bridge": bridge.kind if bridge else None,
+                           "state": state,
+                           "mode": self.mode, "pending_approvals": len(self.pending),
+                           "command_running": self.active_command is not None}
+            finally:
+                self.work_lock.release()
+        return self.diagnostics.report(body.get("events", []), summary)
 
     def _mac_available(self):
         return sys.platform == "darwin" and self.on_bridge_start is not None
@@ -256,6 +286,7 @@ class DeskServer(ThreadingHTTPServer):
                 self.bridge = new
                 self.bridge_error = None
                 self.pairing = None
+            self.diagnostics.record("server", "bridge_paired", bridge="mac")
             return {"id": new.id, "kind": new.kind}
 
     def _resume_bridge(self, key):
@@ -278,6 +309,7 @@ class DeskServer(ThreadingHTTPServer):
                 self.bridge = new
                 self.bridge_error = None
                 self.pairing = None
+            self.diagnostics.record("server", "bridge_resumed", bridge="mac")
             return {"id": new.id, "kind": new.kind}
 
     def _match(self, key, allow_stopped=False):
@@ -327,6 +359,7 @@ class DeskServer(ThreadingHTTPServer):
                 raise RequestError(400, reason) from exc
             with self.work_lock:
                 self.pairing = None
+            self.diagnostics.record("server", "bridge_started", bridge=kind)
             return {"id": bridge.id, "kind": kind, "prompt": prompt, **opening}
 
     def _stop_bridge(self, key, reason=None):
@@ -349,6 +382,7 @@ class DeskServer(ThreadingHTTPServer):
                                           if receipt.bridge_id != bridge.id}
                 if reason is not None:
                     self.bridge_error = str(reason)[:2000]
+                self.diagnostics.record("server", "bridge_failed" if reason else "bridge_stopped", bridge=bridge.kind)
                 response = {"ok": True, **bridge.status(self.mode)}
             if self.on_bridge_stop:
                 try:
@@ -378,6 +412,8 @@ class DeskServer(ThreadingHTTPServer):
             if ticket.expires <= now:
                 del self.pending[key]
                 bridge = ticket.operation.bridge
+                self.diagnostics.record("tool", "expired", tool=ticket.operation.tool,
+                                        bridge=bridge.kind if bridge else "manual")
                 if bridge:
                     bridge.finish({"tool": ticket.operation.tool, "error": "本机预览已过期。"}, "expired")
 
@@ -402,6 +438,7 @@ class DeskServer(ThreadingHTTPServer):
         turn.entry = bridge.chat.begin_tool(tool)
         bridge.seen.add(message_id)
         if request is None:
+            self.diagnostics.record("tool", "format_error", tool=tool, bridge=bridge.kind)
             bridge.format_error_count = retries
             bridge.format_error_sequence = bridge.chat.sequence
             bridge.chat.record_rejected_request(turn.entry, text, diagnostic)
@@ -412,6 +449,7 @@ class DeskServer(ThreadingHTTPServer):
         try:
             response = self._prepare(request, bridge)
         except Exception as exc:
+            self.diagnostics.record("tool", "preview_error", tool=tool, bridge=bridge.kind, error=exc)
             reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具无法生成预览。"
             kind = "command_error" if tool == "command" else "tool_error"
             bridge.chat.record_rejected_request(turn.entry, text, {"kind": kind, "tool": tool, "error": reason})
@@ -441,6 +479,7 @@ class DeskServer(ThreadingHTTPServer):
         key = secrets.token_urlsafe(24)
         ttl = self.question_ttl if tool == "ask_user" else self.ttl
         self.pending[key] = Ticket(time.monotonic() + ttl, op)
+        self.diagnostics.record("tool", "approval_required", tool=tool, bridge=bridge.kind if bridge else "manual")
         return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
 
     def _approve(self, key):
@@ -495,6 +534,7 @@ class DeskServer(ThreadingHTTPServer):
             if op.bridge:
                 op.bridge.chat.tool(op.bridge.turn.entry, "running")
             return op
+        self.diagnostics.record("tool", "cancelled", tool=op.tool, bridge=op.bridge.kind if op.bridge else "manual")
         result = {"tool": op.tool, "cancelled": True, "message": "用户拒绝了本次操作。"}
         if op.bridge:
             op.bridge.finish(result, "cancelled")
@@ -531,6 +571,7 @@ class DeskServer(ThreadingHTTPServer):
     def _finish_questions(self, key, op, result, outcome):
         # The caller holds work_lock: submit/cancel/stop can produce only one result.
         del self.pending[key]
+        self.diagnostics.record("tool", outcome, tool="ask_user", bridge=op.bridge.kind if op.bridge else "manual")
         if op.bridge:
             op.bridge.finish(result, outcome)
         if len(self.question_receipts) >= self.max_question_receipts:
@@ -560,6 +601,8 @@ class DeskServer(ThreadingHTTPServer):
                 with self.work_lock:
                     self._match(op.bridge.id)
                     turn = op.bridge.turn
+            started = time.monotonic()
+            bridge_kind = op.bridge.kind if op.bridge else "manual"
             try:
                 if op.cancel_event is None:
                     output = self.engine.execute(op.state)
@@ -571,6 +614,8 @@ class DeskServer(ThreadingHTTPServer):
                 if op.tool == "command" and result.get("cancelled"):
                     outcome = "interrupted"
             except Exception as exc:
+                self.diagnostics.record("tool", "execution_error", tool=op.tool, bridge=bridge_kind,
+                                        duration_ms=int((time.monotonic() - started) * 1000), error=exc)
                 if not op.bridge and op.tool != "command":
                     if isinstance(exc, (ValueError, OSError)):
                         raise
@@ -578,6 +623,12 @@ class DeskServer(ThreadingHTTPServer):
                 reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具执行失败。"
                 result = {"tool": op.tool, "error": reason}
                 outcome = "error"
+            else:
+                code = outcome
+                if outcome == "error":
+                    code = "timed_out" if result.get("timed_out") else "execution_error"
+                self.diagnostics.record("tool", code, tool=op.tool, bridge=bridge_kind,
+                                        duration_ms=int((time.monotonic() - started) * 1000))
             if op.bridge:
                 with self.work_lock:
                     if op.bridge.stopped and op.cancel_event is not None:
@@ -601,6 +652,8 @@ class DeskServer(ThreadingHTTPServer):
 
 class DeskHandler(BaseHTTPRequestHandler):
     server_version = "GeminiLocalDesk"
+    observed_operations = frozenset({"chat/send", "bridge/request", "bridge/ack", "bridge/delivered", "bridge/answer",
+                                     "command/stop", "questions/submit"})
 
     def setup(self):
         super().setup()
@@ -635,15 +688,30 @@ class DeskHandler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "找不到这个页面。"})
 
     def do_POST(self):
+        operation = self.path[5:] if self.path.startswith("/api/") else ""
+        observed = operation in OPERATIONS and not operation.startswith("diagnostics/")
+        authenticated = False
+        error = None
         try:
             body = self.read_authenticated_body()
+            authenticated = True
             payload = self.server.dispatch(self.path, body)
         except RequestError as exc:
-            self.reply(exc.status, {"error": str(exc)})
+            status, payload = exc.status, {"error": str(exc)}
         except (ValueError, OSError) as exc:
-            self.reply(400, {"error": str(exc)})
+            status, payload = 400, {"error": str(exc)}
+        except Exception as exc:
+            status, payload = 500, {"error": "工作台发生内部错误，可导出诊断信息。"}
+            error = exc
         else:
-            self.reply(200, payload)
+            status = 200
+        if authenticated and observed and (status >= 400 or operation in self.observed_operations):
+            code = "internal_error" if status >= 500 else "request_failed" if status >= 400 else "completed"
+            self.server.diagnostics.record("http", code, status=status, operation=operation, error=error)
+        try:
+            self.reply(status, payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def read_authenticated_body(self):
         if (self.headers.get("Host") != self.server.authority
@@ -658,6 +726,8 @@ class DeskHandler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", ""))
         except ValueError as exc:
             raise RequestError(411, "请求缺少有效长度。") from exc
+        if self.path in ("/api/diagnostics/export", "/api/diagnostics/event") and size > MAX_DIAGNOSTICS_BODY:
+            raise RequestError(413, "诊断请求超过 16 KiB。")
         if not 1 <= size <= 1024 * 1024:
             raise RequestError(413, "请求大小必须介于 1 字节与 1 MiB 之间。")
         return decode(self.rfile.read(size).decode("utf-8"))

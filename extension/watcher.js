@@ -14,10 +14,11 @@
     return null;
   }
   let session;
+  const failure = (code, message) => Object.assign(Error(message), {code});
 
   function composer() {
     const inputs = findVisible('rich-textarea [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"]');
-    if (inputs.length !== 1) throw Error("无法识别唯一的 Gemini 输入框，请检查页面。");
+    if (inputs.length !== 1) throw failure("web_editor_unavailable", "无法识别唯一的 Gemini 输入框，请检查页面。");
     return inputs[0];
   }
   function hasAttachment(editor) {
@@ -39,11 +40,11 @@
     const entered = Date.now();
     const deadline = entered + 120000;
     const expired = () => {
-      if (Date.now() >= deadline) throw Error("Gemini 弹窗等待已超时。处理后可重新连接。");
+      if (Date.now() >= deadline) throw failure("web_modal_timeout", "Gemini 弹窗等待已超时。处理后可重新连接。");
     };
     s.modalWaiting = true;
     try {
-      await activity(s, "waiting_user", "请在 Gemini 网页处理弹窗，关闭后将继续。");
+      await activity(s, "waiting_user", "请在 Gemini 网页处理弹窗，关闭后将继续。", {code:"web_modal_waiting"});
       while (modalVisible()) {
         if (session !== s) throw Error("连接已停止。");
         checkRoute(s);
@@ -51,7 +52,7 @@
         if (Date.now() >= s.nextPoll) {
           s.nextPoll = Date.now() + 2500;
           const state = await rpc(s, "status");
-          if (state.state === "stopped") throw Error("工作台已停止连接。");
+          if (state.state === "stopped") throw failure("web_stopped", "工作台已停止连接。");
         }
         await pause(350);
       }
@@ -79,7 +80,7 @@
   }
   function ensureLive(s) {
     if (session !== s || location.origin !== "https://gemini.google.com") throw Error("连接已停止。");
-    if (location.pathname !== s.path) throw Error("聊天地址已变更。");
+    if (location.pathname !== s.path) throw failure("web_route_changed", "聊天地址已变更。");
   }
   function normal(text) {
     return text.replace(/\r\n/g, "\n").replaceAll("\u00a0", " ").replace(/\n$/, "");
@@ -113,7 +114,7 @@
   async function send(s, text, verifyTurn) {
     await waitForModal(s);
     ensureLive(s);
-    if (!verifyTurn()) throw Error("聊天轮次已改变，已停止发送。");
+    if (!verifyTurn()) throw failure("web_turn_changed", "聊天轮次已改变，已停止发送。");
     if (!clearComposer() || busy()) return false;
     const editor = composer();
     editor.focus();
@@ -128,13 +129,13 @@
     selection.removeAllRanges();
     selection.addRange(range);
     if (modalVisible()) return false;
-    if (!document.execCommand("insertText", false, text)) throw Error("无法填入聊天输入框。");
+    if (!document.execCommand("insertText", false, text)) throw failure("web_send_failed", "无法填入聊天输入框。");
     for (let i = 0; i < 20; i++) {
       await waitForModal(s);
       ensureLive(s);
-      if (composer() !== editor || !verifyTurn()) throw Error("编辑器或聊天轮次已改变，已停止自动发送。");
-      if (hasAttachment(editor)) throw Error("发现附件，已停止自动发送。");
-      if (!ownsDraft(editor, text)) throw Error("输入框内容有变动，已停止自动发送。");
+      if (composer() !== editor || !verifyTurn()) throw failure("web_turn_changed", "编辑器或聊天轮次已改变，已停止自动发送。");
+      if (hasAttachment(editor)) throw failure("web_draft_blocked", "发现附件，已停止自动发送。");
+      if (!ownsDraft(editor, text)) throw failure("web_draft_blocked", "输入框内容有变动，已停止自动发送。");
       const button = sendButton();
       if (button && !modalVisible()) {
         // Gemini may instead show a dismissible invitation on the send action.
@@ -145,18 +146,23 @@
       }
       await pause(100);
     }
-    throw Error("未找到可用的发送按钮，已保留草稿。");
+    throw failure("web_send_failed", "未找到可用的发送按钮，已保留草稿。");
   }
 
   async function rpc(s, command, fields = {}) {
-    const response = await chrome.runtime.sendMessage({command, bridge: s.id, ...fields});
-    if (response?.error || !response?.data) throw Error(response?.error || "工作台连接中断。");
+    let response;
+    try {
+      response = await chrome.runtime.sendMessage({command, bridge: s.id, ...fields});
+    } catch (error) {
+      throw failure("web_workbench_unavailable", error.message);
+    }
+    if (response?.error || !response?.data) throw failure("web_workbench_unavailable", response?.error || "工作台连接中断。");
     return response.data;
   }
-  function end(s, reason) {
+  function end(s, reason, code) {
     if (session !== s) return;
     session = null;
-    void rpc(s, "end", {reason}).catch(() => {});
+    void rpc(s, "end", {reason, code}).catch(() => {});
   }
   function userText(node) {
     const body = node?.querySelector(".query-text, [data-test-id='user-query-text']") || node;
@@ -302,7 +308,7 @@
   }
   async function classify(s, text) {
     const {kind, retry} = await rpc(s, "classify", {text});
-    if (!["request", "command_error", "tool_error", "answer"].includes(kind)) throw Error("工作台未能辨认回复格式，请核对版本。");
+    if (!["request", "command_error", "tool_error", "answer"].includes(kind)) throw failure("web_workbench_unavailable", "工作台未能辨认回复格式，请核对版本。");
     // Older services can display an invalid command but cannot return a format
     // error to Gemini. Only send such a request with explicit server support.
     return {kind, retry: retry === true};
@@ -336,7 +342,7 @@
       s.anchor = handshake;
       return true;
     }
-    throw Error("聊天已切换，已停止自动往返。");
+    throw failure("web_route_changed", "聊天已切换，已停止自动往返。");
   }
 
   function turnPosition(s, user) {
@@ -367,15 +373,16 @@
       !!(currentUser.compareDocumentPosition(currentModel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       standaloneWireText(currentModel) === turn.text;
   }
-  async function activity(s, state, text = "", id = s.answering?.id || s.outgoing?.id) {
+  async function activity(s, state, text, {id = s.answering?.id || s.outgoing?.id, code} = {}) {
     text = [...text].slice(0, 6000).join("");
     if (s.lastActivity?.state === state && s.lastActivity.id === id &&
         (s.lastActivity.text === text || (state === "generating" && Date.now() - s.lastActivity.at < 1000))) return;
+    if (code && s.lastActivity?.code !== code) void rpc(s, "diagnostic", {code}).catch(() => {});
     await rpc(s, "activity", {state, id, text});
-    s.lastActivity = {state, id, text, at:Date.now()};
+    s.lastActivity = {state, id, text, code, at:Date.now()};
   }
   async function acceptAnswer(s, id, text, position, kind = "answer") {
-    if (new TextEncoder().encode(text).length > 256 * 1024) throw Error("Gemini 的回复太长，请在原聊天查看完整内容。");
+    if (new TextEncoder().encode(text).length > 256 * 1024) throw failure("web_response_unrecognized", "Gemini 的回复太长，请在原聊天查看完整内容。");
     const flags = kind === "command_error" ? {command_candidate:true} : kind === "tool_error" ? {tool_candidate:true} : {};
     await rpc(s, "answer", {id, text, ...flags});
     s.processed = position;
@@ -395,7 +402,7 @@
       (model.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING));
   }
   async function tick(s) {
-    if (!navigator.onLine) throw Error("Gemini 网页已离线，请检查网络后重新连接。");
+    if (!navigator.onLine) throw failure("web_offline", "Gemini 网页已离线，请检查网络后重新连接。");
     if (!checkRoute(s)) return;
     await waitForModal(s);
     if (session !== s || !checkRoute(s)) return;
@@ -403,15 +410,15 @@
       s.nextPoll = Date.now() + 950;
       s.status = await rpc(s, "status");
       if (session !== s || !checkRoute(s)) return;
-      if (s.status.state === "stopped") throw Error("本机已停止连接。");
+      if (s.status.state === "stopped") throw failure("web_stopped", "本机已停止连接。");
       if (modalVisible()) return;
       if (s.pending && !s.echo) {
         const turn = s.pending;
-        if (!pendingTurn(s, turn)) throw Error("等待结果时聊天轮次已改变。");
+        if (!pendingTurn(s, turn)) throw failure("web_turn_changed", "等待结果时聊天轮次已改变。");
         if (s.status.state === "pending") return;
-        if (s.status.state !== "done" || s.status.id !== turn.id || typeof s.status.reply !== "string") throw Error("工作台返回了不同轮次。");
+        if (s.status.state !== "done" || s.status.id !== turn.id || typeof s.status.reply !== "string") throw failure("web_turn_changed", "工作台返回了不同轮次。");
         if (!await send(s, s.status.reply, () => pendingTurn(s, turn))) {
-          await activity(s, "waiting_user", "Gemini 输入框已有草稿、附件或未完成的回复。");
+          await activity(s, "waiting_user", "Gemini 输入框已有草稿、附件或未完成的回复。", {code:"web_draft_blocked"});
         }
         return;
       }
@@ -421,7 +428,7 @@
       const echo = s.echo;
       const echoed = receiptTurn(s);
       if (!echoed) {
-        if (Date.now() >= echo.until) throw Error("无法确认消息已发送到原聊天，请核对草稿。");
+        if (Date.now() >= echo.until) throw failure("web_receipt_timeout", "无法确认消息已发送到原聊天，请核对草稿。");
         // Only retry an intercepted click after the user has closed the modal,
         // the same original draft is still present, and the turn is unchanged.
         if (echo.dialogClosedAt && !echo.retried && Date.now() - echo.dialogClosedAt > 1500 &&
@@ -451,23 +458,23 @@
     }
     const position = turnPosition(s, user);
     if (position < 0) {
-      if (Date.now() - s.progressAt > 150000) throw Error("找不到与本机连接的聊天轮次，请核对原聊天后重新连接。");
+      if (Date.now() - s.progressAt > 150000) throw failure("web_turn_changed", "找不到与本机连接的聊天轮次，请核对原聊天后重新连接。");
       return;
     }
     if (s.answering && position > s.answering.position) {
       const previousPosition = s.answering.position;
       const prior = olderModel(s, previousPosition);
-      if (!prior || !complete(prior)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
+      if (!prior || !complete(prior)) throw failure("web_turn_changed", "本地问题等待答复时，Gemini 网页已进入其他轮次。");
       const wire = standaloneWireText(prior);
       const original = answerText(finalBodies(prior));
-      if (!original || echoedToolResult(s, previousPosition, original)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
+      if (!original || echoedToolResult(s, previousPosition, original)) throw failure("web_turn_changed", "本地问题等待答复时，Gemini 网页已进入其他轮次。");
       const {kind} = wire ? await classify(s, wire) : {kind:"answer"};
       if (session !== s || !checkRoute(s)) return;
       if (wire) {
         const latest = olderModel(s, previousPosition);
         if (!latest || standaloneWireText(latest) !== wire) return;
       }
-      if (kind === "request") throw Error("原聊天已进入下一轮，先前的工具请求已失效。");
+      if (kind === "request") throw failure("web_turn_changed", "原聊天已进入下一轮，先前的工具请求已失效。");
       await acceptAnswer(s, s.answering.id, formatError(kind) ? wire : original, previousPosition, kind);
     }
     const model = last(modelSelector);
@@ -476,7 +483,7 @@
       const problem = (current && findVisible('response-error, [data-test-id="response-error"], .response-error', model)[0]) ||
         findVisible('[role="alert"], [data-test-id="error-banner"]').find(el => !s.oldErrors.has(el) &&
           /something went wrong|couldn.t (generate|respond)|network error|出了点问题|服务暂不可用|网络错误|无法生成/i.test(el.innerText));
-      if (problem) throw Error("Gemini 网页返回错误。" + problem.innerText.trim().slice(0, 240));
+      if (problem) throw failure("web_response_error", "Gemini 网页返回错误。" + problem.innerText.trim().slice(0, 240));
       const bodies = current ? finalBodies(model) : [];
       const generating = busy() || !current || !complete(model);
       if (generating) {
@@ -484,15 +491,15 @@
         const partial = bodies.length && !bodies.some(body => body.querySelector("pre,code-block,code")) ? answerText(bodies) : "";
         const plain = /^[^{}`[\]]/.test(partial) && !partial.startsWith("LOCALDESK_COMMAND_V1") && !/"(?:tool|args|result)"\s*:/.test(partial) ? partial : "";
         if (s.lastPartial !== plain) { s.progressAt = Date.now(); s.lastPartial = plain; }
-        if (s.answering && Date.now() - s.progressAt > 150000) throw Error("长时间未收到 Gemini 答复，请检查原聊天的网络、错误提示或登录状态。");
+        if (s.answering && Date.now() - s.progressAt > 150000) throw failure("web_response_timeout", "长时间未收到 Gemini 答复，请检查原聊天的网络、错误提示或登录状态。");
         await activity(s, "generating", plain);
         return;
       }
       const wire = standaloneWireText(model);
       const text = wire || answerText(bodies);
       if (!text || echoedToolResult(s, position, text)) {
-        if (s.answering && Date.now() - s.progressAt > 150000) throw Error("无法识别 Gemini 当前回复，请在原聊天查看。");
-        await activity(s, "waiting_user", "工作台未识别这条回复，请在 Gemini 网页查看。");
+        if (s.answering && Date.now() - s.progressAt > 150000) throw failure("web_response_unrecognized", "无法识别 Gemini 当前回复，请在原聊天查看。");
+        await activity(s, "waiting_user", "工作台未识别这条回复，请在 Gemini 网页查看。", {code:"web_response_unrecognized"});
         return;
       }
       const now = performance.now();
@@ -533,7 +540,7 @@
       s.outgoing = {id:outbound.id, position};
       s.progressAt = Date.now();
     } else {
-      await activity(s, "waiting_user", "请先处理 Gemini 输入框里的草稿或附件。", outbound.id);
+      await activity(s, "waiting_user", "请先处理 Gemini 输入框里的草稿或附件。", {id:outbound.id, code:"web_draft_blocked"});
     }
   }
 
@@ -543,7 +550,7 @@
         await pause(600);
         if (session === s) await tick(s);
       }
-    } catch (error) { end(s, error.message || "自动往返已停止。"); }
+    } catch (error) { end(s, error.message || "自动往返已停止。", error.code); }
   }
   async function command(msg) {
     if (msg.command === "ping") return {ok: session?.id === msg.bridge, modalWaiting: !!session?.modalWaiting};
@@ -551,9 +558,9 @@
       if (session?.id === msg.bridge) session = null;
       return {ok: true};
     }
-    if (location.origin !== "https://gemini.google.com" || location.pathname !== msg.path) throw Error("聊天地址已改变。");
-    if (modalVisible()) throw Error("请先在 Gemini 页面处理弹窗，再连接聊天。");
-    if (!clearComposer()) throw Error("输入框已有草稿或附件，请先处理后连接。");
+    if (location.origin !== "https://gemini.google.com" || location.pathname !== msg.path) throw failure("web_route_changed", "聊天地址已改变。");
+    if (modalVisible()) throw failure("web_modal_waiting", "请先在 Gemini 页面处理弹窗，再连接聊天。");
+    if (!clearComposer()) throw failure("web_draft_blocked", "输入框已有草稿或附件，请先处理后连接。");
     if (busy()) throw Error("请等当前回复完成再连接。");
     if (msg.command === "check") return {ok: true};
     if (msg.command !== "start" || session) throw Error("已连接或未知命令。");
@@ -568,15 +575,15 @@
       const prompt = msg.prompt + "\n" + s.marker + "。";
       const beforeUser = last(userSelector);
       const beforeModel = last(modelSelector);
-      if (!await send(s, prompt, () => last(userSelector) === beforeUser && last(modelSelector) === beforeModel)) throw Error("输入框或回复状态已改变。");
+      if (!await send(s, prompt, () => last(userSelector) === beforeUser && last(modelSelector) === beforeModel)) throw failure("web_turn_changed", "输入框或回复状态已改变。");
       s.echo.first = true;
       void loop(s);
       return {ok: true};
-    } catch (error) { end(s, error.message); throw error; }
+    } catch (error) { end(s, error.message, error.code); throw error; }
   }
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
-    command(msg).then(respond, error => respond({error: error.message}));
+    command(msg).then(respond, error => respond({error: error.message, code: error.code}));
     return true;
   });
   // Navigation events fire even if the user leaves and returns between polls.
@@ -588,8 +595,8 @@
     const possibleFirstTurn = s.bootstrap && /^\/(?:u\/\d+\/)?app$/.test(base) &&
       dest.pathname.startsWith(base + "/") && /^[\w-]+$/.test(dest.pathname.slice(base.length + 1));
     if (dest.origin !== location.origin || (dest.pathname !== s.path && !possibleFirstTurn)) {
-      end(s, "聊天已切换。");
+      end(s, "聊天已切换。", "web_route_changed");
     }
   });
-  addEventListener("pagehide", () => { if (session) end(session, "聊天页面已离开。"); });
+  addEventListener("pagehide", () => { if (session) end(session, "聊天页面已离开。", "web_route_changed"); });
 })();
