@@ -18,6 +18,32 @@ from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, Req
 
 
 MAX_AUTO_COMMAND_SECONDS = 30
+MAX_BATCH_REPLY_BYTES = 32 * 1024
+
+_ITEM_TITLES = {"tool_help": "查看工具说明", "context": "读取项目概览"}
+
+
+def _item_title(item):
+    return _ITEM_TITLES.get(item["tool"], item["tool"])
+
+
+def _compact_batch_result(result):
+    """Drop bulk fields first so a compacted item keeps its navigation metadata."""
+    compacted = dict(result)
+    compacted["batch_truncated"] = True
+    files = compacted.get("files")
+    if isinstance(files, list):
+        compacted["file_count"] = len(files)
+        compacted["files"] = [{key: value for key, value in item.items() if key != "text"}
+                              if isinstance(item, dict) else item for item in files]
+    if isinstance(compacted.get("text"), str):
+        compacted["text"] = compacted["text"][:1024]
+    for field, count in (("entries", "entry_count"), ("matches", "match_count")):
+        values = compacted.get(field)
+        if isinstance(values, list):
+            compacted[count] = len(values)
+            del compacted[field]
+    return compacted
 
 
 class DeskServer(ThreadingHTTPServer):
@@ -433,7 +459,10 @@ class DeskServer(ThreadingHTTPServer):
                 self.diagnostics.record("tool", "expired", tool=ticket.operation.tool,
                                         bridge=bridge.kind if bridge else "manual")
                 if bridge:
-                    bridge.finish({"tool": ticket.operation.tool, "error": "本机预览已过期。"}, "expired")
+                    if ticket.operation.batch_turn is not None:
+                        self._expire_batch(bridge, ticket.operation)
+                    else:
+                        bridge.finish({"tool": ticket.operation.tool, "error": "本机预览已过期。"}, "expired")
 
     def _accept(self, bridge, message_id, text):
         previous, fingerprint = bridge.start_turn(message_id, text)
@@ -464,6 +493,8 @@ class DeskServer(ThreadingHTTPServer):
             bridge.finish({"tool": tool, "code": "invalid_tool_request", "executed": False,
                            "error": diagnostic["error"]}, "failed")
             return turn.snapshot()
+        if tool == "batch":
+            return self._prepare_batch(bridge, turn, request["items"])
         try:
             if tool == "tool_help":
                 result = self._tool_help(request["args"])
@@ -487,6 +518,176 @@ class DeskServer(ThreadingHTTPServer):
     def _tool_help(self, args):
         # Static protocol metadata does not read the project or consume an approval ticket.
         return {**tool_help(args, self.session_info["tasks"]), "tool": "tool_help"}
+
+    def _prepare_batch(self, bridge, turn, items):
+        # Caller holds work_lock. The begin_tool placeholder becomes the first
+        # item's row; one chat row per item, queued until the driver reaches it.
+        turn.title = f"批量工具请求 · {len(items)} 项"
+        turn.items = tuple(items)
+        turn.results = [None] * len(items)
+        turn.entries = [turn.entry]
+        turn.entry["tool"] = items[0]["tool"]
+        bridge.chat.tool(turn.entry, "queued", title=_item_title(items[0]))
+        for item in items[1:]:
+            row = bridge.chat.begin_tool(item["tool"])
+            bridge.chat.tool(row, "queued")
+            turn.entries.append(row)
+        return Operation(turn, "batch", bridge)
+
+    def _run_batch(self, op, reply_to_transport):
+        # Runs items in order outside work_lock. An item needing approval mints
+        # a ticket and returns; approve, deny and expiry paths resume the batch.
+        turn, bridge = op.state, op.bridge
+        started = time.monotonic()
+        while True:
+            with self.work_lock:
+                self._expire_tickets()
+                if bridge is not self.bridge or bridge.stopped or self.closing:
+                    # Stopping already marked the item rows and discarded the
+                    # turn; nothing further can be delivered to this chat.
+                    return {"ok": True}
+                index = turn.cursor
+                if index >= len(turn.items):
+                    self._complete_batch(turn, bridge)
+                    return self._batch_finished(bridge, started)
+                item = turn.items[index]
+                if item["tool"] != "tool_help" and item["tool"] not in POLICIES[self.mode]:
+                    snapshot = self._mint_batch_ticket(turn, bridge, index, item)
+                    if snapshot is not None:
+                        return snapshot
+                    continue
+            if item["tool"] == "tool_help":
+                try:
+                    result = {**tool_help(item["args"], self.session_info["tasks"]), "tool": "tool_help"}
+                    outcome = "executed"
+                except ValueError as exc:
+                    result, outcome = {"tool": "tool_help", "error": str(exc), "executed": False}, "error"
+            else:
+                try:
+                    public, state = self.engine.preview(item)
+                except (ValueError, OSError) as exc:
+                    with self.work_lock:
+                        if self._batch_item_live(bridge, turn, index):
+                            bridge.finish_batch_item(index, _item_title(item),
+                                                      {"tool": item["tool"], "error": str(exc), "executed": False}, "error")
+                            turn.cursor = index + 1
+                    continue
+                with self.work_lock:
+                    if not self._batch_item_live(bridge, turn, index):
+                        continue
+                    bridge.chat.tool(turn.entries[index], "running", title=public["title"], detail=public["detail"])
+                with self.execution_lock:
+                    try:
+                        output = self.engine.execute(state)
+                        result, outcome = {"tool": item["tool"], **output}, "executed"
+                    except Exception as exc:
+                        reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具执行失败。"
+                        result, outcome = {"tool": item["tool"], "error": reason}, "error"
+                with self.work_lock:
+                    if self._batch_item_live(bridge, turn, index):
+                        bridge.finish_batch_item(index, public["title"], result, outcome)
+                        turn.cursor = index + 1
+                continue
+            with self.work_lock:
+                if self._batch_item_live(bridge, turn, index):
+                    bridge.finish_batch_item(index, _item_title(item), result, outcome)
+                    turn.cursor = index + 1
+
+    @staticmethod
+    def _batch_item_live(bridge, turn, index):
+        # Caller holds work_lock. Execution is per-item: only the item the
+        # driver started may record, and only while the bridge is still live.
+        return bridge is not None and not bridge.stopped and turn.cursor == index
+
+    def _mint_batch_ticket(self, turn, bridge, index, item):
+        # Caller holds work_lock. Returns the pending snapshot, or None when
+        # the item failed to preview and the driver should move on.
+        try:
+            public, state = self.engine.preview(item)
+        except (ValueError, OSError) as exc:
+            bridge.finish_batch_item(index, _item_title(item),
+                                     {"tool": item["tool"], "error": str(exc), "executed": False}, "error")
+            turn.cursor = index + 1
+            return None
+        if len(self.pending) >= self.max_pending:
+            for late in range(index, len(turn.items)):
+                bridge.finish_batch_item(late, _item_title(turn.items[late]),
+                                         {"tool": turn.items[late]["tool"], "error": "待处理请求过多，请重新提交批量。",
+                                          "executed": False}, "error")
+            turn.cursor = len(turn.items)
+            bridge.finish_batch("error")
+            return turn.snapshot()
+        op = Operation(state, item["tool"], bridge, batch_turn=turn, batch_index=index)
+        key = secrets.token_urlsafe(24)
+        self.pending[key] = Ticket(time.monotonic() + self.ttl, op)
+        bridge.chat.tool(turn.entries[index], "pending", title=public["title"], detail=public["detail"], preview_id=key)
+        turn.preview = {**public, "id": key, "tool": item["tool"], "source": bridge.kind,
+                        "index": index + 1, "total": len(turn.items)}
+        return turn.snapshot()
+
+    def _execute_batch_item(self, op, reply_to_transport):
+        # An approved batch item runs like a single operation, then the driver
+        # continues with the rest of the batch in this same worker.
+        turn, bridge, index = op.batch_turn, op.bridge, op.batch_index
+        title = _item_title(turn.items[index])
+        with self.execution_lock:
+            try:
+                output = self.engine.execute(op.state)
+                result, outcome = {"tool": op.tool, **output}, "executed"
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具执行失败。"
+                result, outcome = {"tool": op.tool, "error": reason}, "error"
+        with self.work_lock:
+            if self._batch_item_live(bridge, turn, index):
+                bridge.finish_batch_item(index, title, result, outcome)
+                turn.cursor = index + 1
+        return self._run_batch(Operation(turn, "batch", bridge), reply_to_transport)
+
+    def _complete_batch(self, turn, bridge):
+        # Caller holds work_lock. One reply message for the whole batch, kept
+        # within the proven single-result transport envelope.
+        budget = MAX_BATCH_REPLY_BYTES
+        final = []
+        for result in turn.results:
+            element = {"result": result}
+            size = len(json.dumps(element, ensure_ascii=False).encode("utf-8"))
+            if size <= budget:
+                budget -= size
+                final.append(result)
+                continue
+            compacted = _compact_batch_result(result)
+            size = len(json.dumps({"result": compacted}, ensure_ascii=False).encode("utf-8"))
+            if size <= budget:
+                budget -= size
+                final.append(compacted)
+            else:
+                final.append({"tool": result.get("tool"), "executed": False,
+                              "error": "批量结果超出 32 KiB 预算，请单独请求这一项。"})
+                budget = 0
+        turn.results = final
+        outcome = "error" if any(result.get("error") or result.get("cancelled") for result in final) else "executed"
+        bridge.finish_batch(outcome)
+
+    def _expire_batch(self, bridge, op):
+        # Caller holds work_lock. One expired approval time-boxes the whole
+        # remaining batch: later items must not run unattended minutes later.
+        turn = op.batch_turn
+        for index in range(op.batch_index, len(turn.items)):
+            item = turn.items[index]
+            bridge.finish_batch_item(index, _item_title(item),
+                                     {"tool": item["tool"], "error": "本机预览已过期。", "executed": False}, "expired")
+        turn.cursor = len(turn.items)
+        bridge.finish_batch("expired")
+        self.diagnostics.record("tool", "expired", tool="batch", bridge=bridge.kind)
+
+    def _batch_finished(self, bridge, started):
+        outcome = bridge.last["outcome"] if bridge.last else "executed"
+        code = outcome if outcome in ("executed", "error", "cancelled", "expired", "interrupted") else "executed"
+        self.diagnostics.record("tool", code, tool="batch", bridge=bridge.kind,
+                                duration_ms=int((time.monotonic() - started) * 1000))
+        if bridge.turn is not None:
+            return bridge.turn.snapshot()
+        return {"ok": True}
 
     def _allowlist_overview(self, entries):
         result = {"allowlist": [{key: entry[key] for key in ("command", "cwd", "program")} for entry in entries]}
@@ -618,10 +819,18 @@ class DeskServer(ThreadingHTTPServer):
             op.bridge.turn.preview = None
         if not cancel:
             if op.bridge:
-                op.bridge.chat.tool(op.bridge.turn.entry, "running")
+                row = (op.bridge.turn.entries[op.batch_index]
+                       if op.batch_turn is not None else op.bridge.turn.entry)
+                op.bridge.chat.tool(row, "running")
             return op
         self.diagnostics.record("tool", "cancelled", tool=op.tool, bridge=op.bridge.kind if op.bridge else "manual")
         result = {"tool": op.tool, "cancelled": True, "message": "用户拒绝了本次操作。"}
+        if op.bridge and op.batch_turn is not None:
+            # A denied item is one result; the batch continues with the rest.
+            turn = op.batch_turn
+            op.bridge.finish_batch_item(op.batch_index, _item_title(turn.items[op.batch_index]), result, "cancelled")
+            turn.cursor = op.batch_index + 1
+            return Operation(turn, "batch", op.bridge)
         if op.bridge:
             op.bridge.finish(result, "cancelled")
         elif op.tool == "command":
@@ -701,6 +910,10 @@ class DeskServer(ThreadingHTTPServer):
         return {"allowlist_saved": True}
 
     def _execute(self, op, reply_to_transport):
+        if op.tool == "batch":
+            return self._run_batch(op, reply_to_transport)
+        if op.batch_turn is not None:
+            return self._execute_batch_item(op, reply_to_transport)
         # Keep commands in order without blocking stop, status, or the policy controls.
         # Operations waiting behind another command must recheck their bridge before starting.
         # Auto-approved work reserves the lock at dispatch instead of waiting

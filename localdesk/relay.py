@@ -29,6 +29,16 @@ class Turn:
     preview: Optional[dict] = None
     reply: Optional[str] = None
     entry: Optional[dict] = None
+    # Batch turns keep one chat row and one result per item; the turn reply
+    # is assembled only after every item reaches a terminal state.
+    items: Optional[tuple] = None
+    entries: Optional[list] = None
+    results: Optional[list] = None
+    cursor: int = 0
+
+    @property
+    def batch(self):
+        return self.items is not None
 
     def snapshot(self):
         if self.reply is not None:
@@ -100,6 +110,21 @@ class Bridge:
         self.last = {"tool": turn.tool[:64], "title": turn.title[:240], "outcome": outcome}
         self.chat.finish_tool(turn.entry, outcome, turn.title, result, turn.reply)
 
+    def finish_batch_item(self, index, title, result, outcome):
+        # One item reached a terminal state: record its row and result. The
+        # turn itself stays open until every item has a result.
+        turn = self.turn
+        turn.results[index] = result
+        reply = json.dumps({"result": result}, ensure_ascii=False)
+        self.chat.finish_tool(turn.entries[index], outcome, title, result, reply)
+
+    def finish_batch(self, outcome):
+        turn = self.turn
+        turn.preview = None
+        turn.reply = json.dumps({"results": [{"result": result} for result in turn.results]},
+                                ensure_ascii=False)
+        self.last = {"tool": "batch", "title": turn.title[:240], "outcome": outcome}
+
     def status(self, mode):
         status = {"bridge": self.id, "kind": self.kind, "mode": mode,
                   "state": "stopped" if self.stopped else "idle"}
@@ -119,13 +144,18 @@ class Bridge:
         if self.turn and self.turn.id == message_id:
             if self.turn.reply is None:
                 raise RequestError(409, "工具请求还没有可回传的结果。")
-            self.chat.ack_tool(self.turn.entry)
+            payload = json.loads(self.turn.reply)
+            if self.turn.batch:
+                for row in self.turn.entries:
+                    self.chat.ack_tool(row)
+                self.echoed_requests = result_tool_fingerprints(payload)
+            else:
+                self.chat.ack_tool(self.turn.entry)
+                self.echoed_requests = result_tool_fingerprints(payload.get("result"), tool=self.turn.tool)
             # This guard applies only to the immediate model response after a
             # confirmed delivery. Appending a new user/assistant/tool row advances
             # the sequence. Retrying an earlier ACK cannot install a stale guard.
             self.echo_turn = self.chat.sequence
-            result = json.loads(self.turn.reply)["result"]
-            self.echoed_requests = result_tool_fingerprints(result, tool=self.turn.tool)
             self.turn = None
         return {"ok": True}
 
@@ -149,6 +179,10 @@ class Operation:
     automatic: bool = False
     remember_revision: Optional[int] = None
     remember_rules: Optional[list] = None
+    # A batch item belongs to a live batch turn and resolves into that turn
+    # instead of finishing it.
+    batch_turn: Optional[Turn] = None
+    batch_index: int = -1
 
 
 @dataclass

@@ -106,6 +106,17 @@ def main():
             hit, = matches["matches"]
             assert (hit["path"], hit["line"], hit["text"]) == ("settings.py", 1, "SHIFTS = 12")
             assert turn("read", {"path": "settings.py", "offset_bytes": 0})["text"] == "SHIFTS = 12\nUNITS = 'hours'\n"
+            # A batch array runs every item in one round trip and replies once.
+            items = [{"tool": "read", "args": {"path": "sample.txt"}},
+                     {"tool": "list", "args": {"path": "."}},
+                     {"tool": "read", "args": {"path": "absent.md"}}]
+            batched = api("bridge/request", {"bridge": bridge, "id": "batch-items", "text": json.dumps(items)})
+            assert batched["state"] == "done" and "preview" not in batched
+            results = [element["result"] for element in json.loads(batched["reply"])["results"]]
+            assert results[0]["text"] == "standalone ✓"
+            assert any(entry["name"] == "settings.py" for entry in results[1]["entries"])
+            assert results[2].get("error")
+            api("bridge/ack", {"bridge": bridge, "id": "batch-items"})
             for tool, args in (("find", {"pattern": "*.py"}), ("grep", {"query": "SHIFTS"}), ("read_many", batch)):
                 removed = api("bridge/request", {"bridge": bridge, "id": tool,
                                                 "text": json.dumps({"tool": tool, "args": args})})

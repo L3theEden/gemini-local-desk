@@ -354,7 +354,7 @@ function setTicket(next,origin) {
     $("allow-on-execute").checked = false;
     $("command-allow-program").textContent = next.program ? "勾选后将直接运行 " + next.program + " · 工作目录 " + next.cwd : "";
     $("review-title").textContent = ChatView.reviewText(next.title);
-    $("tool-label").textContent = next.tool;
+    $("tool-label").textContent = next.index && next.total ? next.tool + " · 第 " + next.index + "/" + next.total + " 项" : next.tool;
     if (questionnaire && origin === "manual" && manualQuestionId !== next.id) rememberManualQuestion(next.id);
     if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail);
     if (origin === "bridge") notifyApproval();

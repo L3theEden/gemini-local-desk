@@ -347,10 +347,12 @@ class Chat:
         self.tool(row, row["state"], delivery="delivered")
 
     def stop(self, reason, turn):
-        if turn and turn.entry:
-            state = turn.entry["state"] if turn.reply is not None else "stopped"
-            delivery = "unconfirmed" if turn.reply is not None else "undelivered"
-            self.tool(turn.entry, state, delivery=delivery)
+        if turn:
+            # A batch turn carries one row per item; all of them stop together.
+            rows = turn.entries if turn.entries else ([turn.entry] if turn.entry else [])
+            for row in rows:
+                state = row["state"] if turn.reply is not None else "stopped"
+                self.tool(row, state, delivery="unconfirmed" if turn.reply is not None else "undelivered")
         if self.outbound or self.opening_pending:
             for row in reversed(self.messages):
                 if row["role"] == "user":
