@@ -98,7 +98,8 @@ def _check_batch(items, *, manual):
     for index, item in enumerate(items, start=1):
         if not isinstance(item, dict) or "result" in item:
             raise BatchFormatError(f"第 {index} 项必须是独立的工具请求对象。")
-        if item.get("tool") not in BATCH_TOOLS:
+        tool = item.get("tool")
+        if not isinstance(tool, str) or tool not in BATCH_TOOLS:
             raise BatchFormatError(f"第 {index} 项的工具不能放入批量数组，请单独发送。")
         if set(item) != {"tool", "args"}:
             issue = "缺少 args 对象。" if "args" not in item else "只允许 tool 和 args 两个字段。"
@@ -418,13 +419,14 @@ def result_tool_fingerprints(result, *, tool=None):
 
 _SHELL = "Windows cmd.exe" if os.name == "nt" else "POSIX /bin/sh"
 COMMAND_GUIDE = (
-    "运行 shell 命令时，单独发送以下三行，可用一个 text 代码块保留换行。第一行是协议标记，第二行是 JSON 对象，第三行是命令原文。示例：\n"
+    "运行 shell 命令时，单独发三行：协议标记、JSON 对象、命令原文。可用 text 代码块。\n"
     + _COMMAND_EXAMPLE
     + f"\n使用 {_SHELL}。第二行可填 cwd 和 timeout_seconds，默认项目根目录、30 秒。"
     "第三行的反斜杠、引号、管道和重定向符按 shell 原文书写，不做 JSON 转义。"
     "收到 result 后如需下一条命令，再单独发送三行。每条默认等待用户再次批准。"
     "只有用户在当前项目授权并启用了符合条件的完整命令，工作台才会自动运行。"
     "命令不要放入批量数组。"
+    "用 tool_help（args.tool 为 command）查看已授权的命令预设。"
 )
 
 

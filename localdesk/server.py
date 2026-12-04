@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__, questions
-from .allowlist import Allowlist
+from .allowlist import Allowlist, COMMAND_PRESETS
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
 from .protocol import decode, followup, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
@@ -66,6 +66,7 @@ class DeskServer(ThreadingHTTPServer):
         self.mode = "ask"
         self.allowlist = Allowlist(allowlist_path)
         self.allowlist_revision = 0
+        self.allowlist_presets = self._available_presets()
         self.bridge = None
         self.bridge_error = None
         self.on_bridge_start = None
@@ -100,6 +101,7 @@ class DeskServer(ThreadingHTTPServer):
             return self._diagnostics_request(route, body)
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/allowlist/add": {"entry"}, "/api/allowlist/remove": {"entry"},
+                  "/api/allowlist/add-preset": {"preset"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/exports/markdown": {"bridge", "id", "path"},
                   "/api/exports/source": {"bridge", "id"},
@@ -165,7 +167,11 @@ class DeskServer(ThreadingHTTPServer):
                             "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
                 if route == "/api/session":
-                    return {**self.session_info, **overview}
+                    return {**self.session_info, **overview, "allowlist_presets": [
+                        {"id": name, "label": label, "description": description,
+                         "commands": [rule["command"] for rule in rules],
+                         "programs": {rule["command"]: rule["program"] for rule in rules}}
+                        for name, (label, description, rules) in self.allowlist_presets.items()]}
                 if live:
                     meta["status"] = live.status(self.mode)
                     meta["status"].pop("reply", None)
@@ -181,6 +187,8 @@ class DeskServer(ThreadingHTTPServer):
                 return {"mode": mode}
             if route in ("/api/allowlist/add", "/api/allowlist/remove"):
                 return self._mutate_allowlist(body["entry"], body.get("cwd", "."), adding=route == "/api/allowlist/add")
+            if route == "/api/allowlist/add-preset":
+                return self._add_allowlist_preset(body["preset"])
             if route == "/api/command/stop":
                 if not self.active_command or body["id"] != self.active_command[0]:
                     raise RequestError(409, "这次命令已结束或已更换。")
@@ -516,8 +524,14 @@ class DeskServer(ThreadingHTTPServer):
         return turn.snapshot()
 
     def _tool_help(self, args):
-        # Static protocol metadata does not read the project or consume an approval ticket.
-        return {**tool_help(args, self.session_info["tasks"]), "tool": "tool_help"}
+        result = tool_help(args, self.session_info["tasks"])
+        if result.get("name") == "command" and self.mode == "all":
+            registered = {entry["command"]: entry for entry in self.allowlist.entries() if entry["cwd"] == "."}
+            active = [rule["command"] for _, _, rules in self.allowlist_presets.values() for rule in rules
+                      if registered.get(rule["command"]) == rule]
+            if active:
+                result["registered_presets"] = {"cwd": ".", "commands": active}
+        return {**result, "tool": "tool_help"}
 
     def _prepare_batch(self, bridge, turn, items):
         # Caller holds work_lock. The begin_tool placeholder becomes the first
@@ -558,7 +572,7 @@ class DeskServer(ThreadingHTTPServer):
                     continue
             if item["tool"] == "tool_help":
                 try:
-                    result = {**tool_help(item["args"], self.session_info["tasks"]), "tool": "tool_help"}
+                    result = self._tool_help(item["args"])
                     outcome = "executed"
                 except ValueError as exc:
                     result, outcome = {"tool": "tool_help", "error": str(exc), "executed": False}, "error"
@@ -695,14 +709,46 @@ class DeskServer(ThreadingHTTPServer):
             result["allowlist_warning"] = self.allowlist.warning
         return result
 
+    def _bind_allowlist_rule(self, command, cwd):
+        _, state = self.engine.preview({"tool": "command", "args": {"command": command, "cwd": cwd}})
+        return self.engine.command_rule(self.engine.bind_direct_command(state))
+
+    def _available_presets(self):
+        presets = {}
+        for name, (label, description, commands) in COMMAND_PRESETS.items():
+            rules = []
+            for command in commands:
+                try:
+                    rules.append(self._bind_allowlist_rule(command, "."))
+                except (ValueError, OSError):
+                    continue
+            if rules:
+                presets[name] = label, description, rules
+        return presets
+
+    def _add_allowlist_preset(self, name):
+        if not isinstance(name, str) or name not in self.allowlist_presets:
+            raise RequestError(400, "未知或当前系统不可用的命令预设。")
+        _, _, rules = self.allowlist_presets[name]
+        try:
+            current = [self._bind_allowlist_rule(rule["command"], ".") for rule in rules]
+            if current != rules:
+                raise ValueError("预设的程序或工作目录已变化，请重新打开工作台后核对。")
+            entries, added = self.allowlist.add_missing(rules)
+        except ValueError as exc:
+            raise RequestError(400, str(exc)) from exc
+        except OSError as exc:
+            raise RequestError(400, "无法更新本机命令白名单。") from exc
+        if added:
+            self.allowlist_revision += 1
+        return {**self._allowlist_overview(entries), "added": added, "skipped": len(rules) - added}
+
     def _mutate_allowlist(self, command, cwd, *, adding):
         # Caller holds work_lock. Removing a vanished command still works: only
         # insertion needs to open and identify the executable and directory.
         try:
             if adding:
-                _, state = self.engine.preview({"tool": "command", "args": {"command": command, "cwd": cwd}})
-                bound = self.engine.bind_direct_command(state)
-                entries = self.allowlist.add(self.engine.command_rule(bound))
+                entries = self.allowlist.add(self._bind_allowlist_rule(command, cwd))
             else:
                 entries = self.allowlist.remove(command, cwd)
         except ValueError as exc:

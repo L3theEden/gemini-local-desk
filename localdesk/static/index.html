@@ -68,6 +68,11 @@
         <summary data-icon="terminal">命令白名单 <span class="disclose" data-icon="chevron"></span></summary>
         <p id="allowlist-help" class="side-hint">当前项目的完整命令和工作目录都匹配时，已连接的聊天可在「全部允许」模式下自动执行。本机直接运行登记的程序，自动执行最长 30 秒。</p>
         <p id="allowlist-warning" class="side-hint" role="status" hidden></p>
+        <div id="allowlist-presets" class="allowlist-presets" hidden>
+          <h3>常用命令</h3>
+          <div id="allowlist-preset-list"></div>
+        </div>
+        <p id="allowlist-status" class="recovery-status" role="status"></p>
         <div id="allowlist-list" class="task-list">尚未添加白名单命令</div>
         <div class="allowlist-add">
           <label for="allowlist-entry">完整命令</label>
@@ -76,7 +81,6 @@
           <input id="allowlist-cwd" type="text" maxlength="1024" autocomplete="off" spellcheck="false" dir="auto" placeholder="默认使用项目根目录 .">
           <button type="button" id="allowlist-add" class="secondary">添加到白名单</button>
         </div>
-        <p id="allowlist-status" class="recovery-status" role="status"></p>
       </details>
       <details class="setting" id="task-settings">
         <summary data-icon="terminal">命名任务 <span class="disclose" data-icon="chevron"></span></summary>

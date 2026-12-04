@@ -31,6 +31,8 @@ class BatchWireTests(unittest.TestCase):
             batch(("search", {}), ("command", {"command": "ls"})),
             batch(("search", {}), ("ask_user", {})),
             batch(("search", {}), ("edit", {"path": "a", "old_text": "x", "new_text": "y"})),
+            batch(("search", {}), (["read"], {})),
+            batch(("search", {}), ({"name": "read"}, {})),
             batch(("search", {}), ("read", None)),
             '[{"tool":"search","args":{}},5]',
             '[{"tool":"search","args":{}},{"result":{"tool":"read"}}]',

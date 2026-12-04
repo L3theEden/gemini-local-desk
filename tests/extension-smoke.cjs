@@ -398,7 +398,7 @@ async function smoke() {
     await desk.getByRole("button", {name: openingQuestion}).click();
     assert.equal(await desk.locator("#opening-question").inputValue(), openingQuestion);
     await desk.locator('input[name="policy"][value="read"]').click();
-    await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
+    await desk.locator("#question-help").filter({hasText:"自动读取项目文件"}).waitFor();
     await (await action(chat, "pair-chat", "已配对此聊天"))();
     await desk.locator("#source-web").click();
     // Optional diagnostics may be missing on an older Desk. The main RPC
@@ -482,7 +482,7 @@ async function smoke() {
     assert.equal(await chat.evaluate(() => window.sent.length), 8, "No result sent across a chat switch");
     await desk.locator("#bridge-setup").waitFor();
     await desk.locator('input[name="policy"][value="read"]').click();
-    await desk.locator("#question-help").filter({hasText:"README"}).waitFor();
+    await desk.locator("#question-help").filter({hasText:"自动读取项目文件"}).waitFor();
     const searchChat = await action(chat, "start", "自动往返已开启", "");
     await searchChat();
     await editor.fill("在文本里找到 sample result，把它改成 updated sample。");

@@ -456,6 +456,34 @@ async function run() {
     const literalRequest = cwd => JSON.stringify({tool:"command",args:{command:allowlistCommand,cwd}});
     await allowlistPanel.locator("summary").click();
     await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+
+    const gitPreset = (await api("session",{})).allowlist_presets.find(preset=>preset.id === "git-inspect");
+    assert(gitPreset.commands.includes(allowlistCommand));
+    const presetToggle = allowlistPanel.getByRole("button",{name:gitPreset.label,exact:true});
+    const presetAdd = allowlistPanel.getByRole("button",{name:`添加「${gitPreset.label}」到当前项目`,exact:true});
+    assert.equal(await presetAdd.isHidden(),true);
+    await presetToggle.click();
+    const presetPreview = allowlistPanel.locator("#allowlist-preset-git-inspect");
+    assert.deepEqual(await presetPreview.locator("li code").allTextContents(),gitPreset.commands);
+    assert.deepEqual(await presetPreview.locator(".allowlist-preset-programs code").allTextContents(),
+      [...new Set(gitPreset.commands.map(command=>gitPreset.programs[command]))]);
+    assert.deepEqual((await api("overview",{})).allowlist,[],"Opening a preset preview does not authorize anything");
+    await presetAdd.click();
+    await allowlistRows.getByText(allowlistCommand,{exact:true}).waitFor();
+    const presetRules = gitPreset.commands.map(command=>({command,cwd:".",program:gitPreset.programs[command]}));
+    assert.deepEqual((await api("overview",{})).allowlist,presetRules);
+    await presetAdd.click();
+    await page.getByText(`已添加 0 条命令，跳过 ${presetRules.length} 条`,{exact:true}).waitFor();
+    assert.deepEqual((await api("overview",{})).allowlist,presetRules);
+    await allowlistRows.getByRole("button",{name:`移除白名单命令 ${allowlistCommand}，工作目录 .`,exact:true}).click();
+    await allowlistRows.getByText(allowlistCommand,{exact:true}).waitFor({state:"detached"});
+    assert.deepEqual((await api("overview",{})).allowlist,presetRules.filter(rule=>rule.command !== allowlistCommand));
+    for (const {command,cwd} of presetRules.filter(rule=>rule.command !== allowlistCommand)) {
+      await api("allowlist/remove",{entry:command,cwd});
+    }
+    await presetToggle.click();
+    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+
     await allowlistPanel.getByLabel("完整命令").fill(allowlistCommand);
     await allowlistPanel.getByLabel("工作目录（项目相对路径）").fill("资料");
     await allowlistPanel.getByRole("button",{name:"添加到白名单",exact:true}).click();

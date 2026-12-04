@@ -295,6 +295,7 @@ function controls() {
   $("allowlist-entry").disabled = $("allowlist-cwd").disabled = allowlistLocked;
   $("allowlist-add").disabled = allowlistLocked || !$("allowlist-entry").value.trim();
   for (const button of $("allowlist-list").querySelectorAll("button")) button.disabled = allowlistLocked;
+  for (const button of $("allowlist-preset-list").querySelectorAll("[data-add-preset]")) button.disabled = allowlistLocked;
   $("question-help").textContent = {
     ask:"每次批准后才读取、修改项目或运行命令。",
     read:"自动读取项目文件。修改文件和运行命令前逐条确认。",
@@ -419,20 +420,59 @@ function renderAllowlist() {
     const remove = document.createElement("button");
     remove.type = "button"; remove.className = "quiet"; remove.textContent = "移除";
     remove.setAttribute("aria-label","移除白名单命令 " + command + "，工作目录 " + cwd);
-    remove.onclick = () => {void mutateAllowlist("remove",command,cwd);};
+    remove.onclick = () => {void mutateAllowlist("remove",{entry:command,cwd});};
     row.append(remove); box.append(row);
   }
 }
-async function mutateAllowlist(action,entry,cwd) {
+function renderAllowlistPresets(presets) {
+  const box = $("allowlist-preset-list");
+  box.replaceChildren();
+  for (const {id,label,description,commands,programs} of presets) {
+    if (!Array.isArray(commands) || !commands.length) continue;
+    const row = document.createElement("div"); row.className = "allowlist-preset";
+    const toggle = document.createElement("button");
+    toggle.type = "button"; toggle.className = "quiet"; toggle.textContent = label;
+    const preview = document.createElement("div");
+    preview.className = "allowlist-preset-preview"; preview.id = "allowlist-preset-" + id; preview.hidden = true;
+    toggle.setAttribute("aria-controls",preview.id);
+    toggle.setAttribute("aria-expanded","false");
+    toggle.onclick = () => {preview.hidden = !preview.hidden; toggle.setAttribute("aria-expanded",String(!preview.hidden));};
+    const help = document.createElement("p");
+    help.textContent = `${description}工作目录为项目根目录。`;
+    const list = document.createElement("ul");
+    for (const command of commands) {
+      const item = document.createElement("li"), code = document.createElement("code");
+      code.textContent = command; code.dir = "auto"; item.append(code); list.append(item);
+    }
+    const executablePaths = new Set(commands.map(command => programs?.[command]).filter(Boolean));
+    const executables = document.createElement("p"); executables.className = "allowlist-preset-programs";
+    executables.textContent = "执行程序";
+    for (const path of executablePaths) {
+      const code = document.createElement("code");
+      code.textContent = path; code.dir = "auto"; executables.append(code);
+    }
+    executables.hidden = !executablePaths.size;
+    const add = document.createElement("button");
+    add.type = "button"; add.className = "secondary"; add.dataset.addPreset = id; add.textContent = "添加这组命令";
+    add.setAttribute("aria-label","添加「" + label + "」到当前项目");
+    add.onclick = () => {void mutateAllowlist("add-preset",{preset:id});};
+    preview.append(help,list,executables,add); row.append(toggle,preview); box.append(row);
+  }
+  $("allowlist-presets").hidden = !box.childElementCount;
+}
+async function mutateAllowlist(action,body) {
   if (allowlistBusy || !ready || localOffline) return;
   allowlistBusy = true; ++generation; $("allowlist-status").textContent = ""; controls();
   try {
-    const reply = await api("allowlist/" + action,{entry,cwd});
+    const reply = await api("allowlist/" + action,body);
     allowlist = reply.allowlist; renderAllowlist();
     if (action === "add") {
       $("allowlist-entry").value = "";
       $("allowlist-cwd").value = "";
       feedback("已加入命令白名单");
+    } else if (action === "add-preset") {
+      const added = Number.isInteger(reply.added) ? `已添加 ${reply.added} 条命令` : "已更新命令白名单";
+      feedback(reply.skipped > 0 ? `${added}，跳过 ${reply.skipped} 条` : added);
     }
   } catch (err) {
     $("allowlist-status").textContent = err.message || "白名单更新失败，请稍后重试。";
@@ -440,7 +480,7 @@ async function mutateAllowlist(action,entry,cwd) {
 }
 $("allowlist-add").onclick = () => {
   if (!$("allowlist-add").disabled) {
-    void mutateAllowlist("add",$("allowlist-entry").value,$("allowlist-cwd").value.trim() || ".");
+    void mutateAllowlist("add",{entry:$("allowlist-entry").value,cwd:$("allowlist-cwd").value.trim() || "."});
   }
 };
 $("allowlist-entry").addEventListener("input",controls);
@@ -523,6 +563,7 @@ async function connect() {
     $("desk-prompt").textContent = data.prompt; $("prompt-details").hidden = false;
     $("task-list").replaceChildren(...data.tasks.map(t => { const c = document.createElement("code"); c.textContent = t; return c; }));
     if (!data.tasks.length) $("task-list").textContent = "未配置";
+    renderAllowlistPresets(data.allowlist_presets || []);
     ready = true; localOffline = false; uncertainStart = false; notice(); applyOverview(data);
     connection("ok","本机已连接"); controls(); await refresh();
     void availability();

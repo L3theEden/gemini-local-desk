@@ -84,6 +84,17 @@ input[type=radio],input[type=checkbox] {width:15px;height:15px;accent-color:var(
 .setting>summary svg {width:16px;height:16px}
 .task-list,.manual-area {margin:2px 5px 12px;color:var(--secondary);font-size:12px}
 .task-list code {display:block;overflow-wrap:anywhere}
+.allowlist-presets {margin:8px 5px 12px;color:var(--secondary);font-size:12px}
+.allowlist-presets h3 {font-size:12px;font-weight:630}
+.allowlist-preset>button {display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 0;border-radius:4px;text-align:left}
+.allowlist-preset>button::after {content:"";width:6px;height:6px;margin:0 4px 3px 6px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg)}
+.allowlist-preset>button[aria-expanded=true]::after {margin-bottom:0;transform:rotate(225deg)}
+.allowlist-preset-preview {padding:7px 8px 8px;border:1px solid var(--line);border-radius:8px}
+.allowlist-preset-preview ul {margin:6px 0 8px;padding-left:14px;overflow-wrap:anywhere}
+.allowlist-preset-programs {margin:0 0 8px;color:var(--muted);font-size:11px}
+.allowlist-preset-programs code {display:block;overflow-wrap:anywhere}
+.allowlist-preset-preview .secondary {font-size:11px;padding:6px 8px}
+#allowlist-status {margin:0 5px 8px}
 .allowlist-row {display:flex;align-items:flex-start;gap:6px;margin:7px 0}
 .allowlist-rule {flex:1;min-width:0}
 .allowlist-rule span {display:block;font-size:11px;line-height:1.45;overflow-wrap:anywhere}

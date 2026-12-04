@@ -20,6 +20,35 @@ _FLAGS = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
           | getattr(os, "O_BINARY", 0))
 _DAMAGED = "无法读取当前项目的命令白名单。请检查本机配置。"
 
+# Object and index inspection does not need a pager, optional index writes,
+# filesystem monitor, or network access for missing objects in partial clones.
+_REPO_GIT = ("git --no-pager --no-lazy-fetch --no-optional-locks -c core.fsmonitor=false "
+             "--git-dir=.git --work-tree=.")
+_STAGED_DIFF = "diff --cached --no-ext-diff --no-textconv --ignore-submodules=all --no-renames"
+COMMAND_PRESETS = {
+    "git-inspect": ("Git 常用检查", "查看分支、提交、暂存差异与文件清单。适用于 Git 工作区根目录。", (
+        "git --version",
+        f"{_REPO_GIT} branch --show-current",
+        f"{_REPO_GIT} rev-parse HEAD",
+        f"{_REPO_GIT} rev-parse --short HEAD",
+        f"{_REPO_GIT} log --oneline -n 10 --no-show-signature --no-notes",
+        f"{_REPO_GIT} show --format=short --no-patch --no-show-signature --no-notes HEAD",
+        f"{_REPO_GIT} {_STAGED_DIFF} --stat --stat-count=30",
+        f"{_REPO_GIT} ls-files --cached",
+        f"{_REPO_GIT} ls-files --others --exclude-standard",
+    )),
+    "git-status": ("Git 工作区状态", "列出已跟踪文件的改动和未跟踪文件。Git 可能调用已配置的 clean 或 process 过滤器，请仅为信任的项目添加。", (
+        f"{_REPO_GIT} status --porcelain=v1 --ignore-submodules=all --no-renames",
+    )),
+    "system-inspect": ("系统检查", "查看时间、工作目录、系统名称和 CPU 架构，以及验证命令往返。仅显示本机可直接运行的程序。", (
+        "date", "date -u", "echo", "pwd", "uname -s", "uname -m",
+    )),
+}
+
+
+def _key(entry):
+    return entry["command"], entry["cwd"]
+
 
 def literal_argv(text):
     """Parse the limited grammar for direct execution, preserving argument boundaries."""
@@ -109,7 +138,7 @@ class Allowlist:
         if not isinstance(entries, list) or len(entries) > MAX_ALLOWLIST_ENTRIES:
             raise ValueError("命令白名单必须是最多 64 条规则的数组。")
         cleaned = [_rule(entry) for entry in entries]
-        if len({(entry["command"], entry["cwd"]) for entry in cleaned}) != len(cleaned):
+        if len({_key(entry) for entry in cleaned}) != len(cleaned):
             raise ValueError("命令白名单含有重复条目。")
         return cleaned
 
@@ -124,7 +153,7 @@ class Allowlist:
 
     def match(self, command, cwd):
         return next((entry for entry in self.entries()
-                     if (entry["command"], entry["cwd"]) == (command, cwd)), None)
+                     if _key(entry) == (command, cwd)), None)
 
     @contextmanager
     def _writer(self):
@@ -169,7 +198,7 @@ class Allowlist:
         finally:
             Path(temporary).unlink(missing_ok=True)
 
-    def _change(self, command, cwd, rule, expected=None):
+    def _update(self, change, expected=None):
         with self._writer():
             try:
                 entries = self._read()
@@ -179,18 +208,27 @@ class Allowlist:
             self.warning = None
             if expected is not None and entries != expected:
                 raise ValueError("命令白名单已变化，请核对后重试。")
-            updated = [entry for entry in entries if (entry["command"], entry["cwd"]) != (command, cwd)]
-            if rule is not None:
-                updated.append(rule)
+            updated = change(entries)
             if len(updated) > MAX_ALLOWLIST_ENTRIES:
                 raise ValueError("命令白名单最多 64 条。")
             if updated != entries:
                 self._write(updated)
-            return updated
+            return entries, updated
 
     def add(self, rule, *, expected=None):
         rule = _rule(rule)
-        return self._change(rule["command"], rule["cwd"], rule, expected)
+        return self._update(lambda entries: [entry for entry in entries if _key(entry) != _key(rule)] + [rule],
+                            expected)[1]
+
+    def add_missing(self, rules):
+        candidates = {_key(rule): rule for rule in map(_rule, rules)}
+
+        def append_new(entries):
+            existing = {_key(entry) for entry in entries}
+            return entries + [rule for key, rule in candidates.items() if key not in existing]
+
+        before, after = self._update(append_new)
+        return after, len(after) - len(before)
 
     def remove(self, command, cwd):
-        return self._change(command, cwd, None)
+        return self._update(lambda entries: [entry for entry in entries if _key(entry) != (command, cwd)])[1]

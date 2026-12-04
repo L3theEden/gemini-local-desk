@@ -1,6 +1,8 @@
 """Review and execution boundaries for workspace command authorization."""
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -60,6 +62,99 @@ class DeskAllowlistTests(unittest.TestCase):
                 self.assertEqual(requested["state"], "pending")
                 self.call("cancel", id=requested["preview"]["id"])
                 self.acknowledge(mode)
+
+    def test_preset_requires_an_explicit_add_and_preserves_existing_rules(self):
+        session = self.call("session")
+        presets = {entry["id"]: entry for entry in session["allowlist_presets"]}
+        commands = presets["git-inspect"]["commands"]
+        self.assertEqual(session["allowlist"], [])
+        self.assertIn("git --version", commands)
+        self.assertTrue(Path(presets["git-inspect"]["programs"]["git --version"]).is_absolute())
+        self.assertFalse(self.store.exists())
+        for invalid in ({}, "unknown"):
+            with self.subTest(preset=invalid), self.assertRaises(ValueError):
+                self.call("allowlist/add-preset", preset=invalid)
+
+        original, = self.call("allowlist/add", entry="git --version", cwd="src")["allowlist"]
+        with patch.object(self.server.engine, "execute") as execute:
+            result = self.call("allowlist/add-preset", preset="git-inspect")
+            self.assertEqual((result["added"], result["skipped"]), (len(commands), 0))
+            self.assertEqual(result["allowlist"][0], original)
+            repeat = self.call("allowlist/add-preset", preset="git-inspect")
+            self.assertEqual((repeat["added"], repeat["skipped"]), (0, len(commands)))
+            execute.assert_not_called()
+        self.assertEqual(self.make_server().dispatch("/api/session", {})["allowlist"], result["allowlist"])
+
+        help_request = json.dumps({"tool": "tool_help", "args": {"tool": "command"}})
+        self.assertNotIn("registered_presets", self.call("preview", text=help_request)["result"])
+        self.call("policy", mode="all")
+        help_result = self.call("preview", text=help_request)["result"]
+        self.assertEqual(help_result["registered_presets"], {"cwd": ".", "commands": commands})
+        result = json.loads(self.request("allowed-preset")["reply"])["result"]
+        self.assertEqual((result["exit_code"], result["authorization"]), (0, "allowlist"))
+        self.acknowledge("allowed-preset")
+        self.call("allowlist/remove", entry="git --version")
+        self.assertEqual(self.request("removed-preset")["state"], "pending")
+
+    def test_batch_help_matches_single_help_without_allowing_batched_commands(self):
+        self.call("allowlist/add-preset", preset="git-inspect")
+        self.call("policy", mode="all")
+        help_item = {"tool": "tool_help", "args": {"tool": "command"}}
+        single = self.call("bridge/request", bridge=self.bridge, id="single-help", text=json.dumps(help_item))
+        help_result = json.loads(single["reply"])["result"]
+        self.assertIn("git --version", help_result["registered_presets"]["commands"])
+        self.acknowledge("single-help")
+
+        with patch.object(self.server.engine, "execute") as execute:
+            batch = self.call("bridge/request", bridge=self.bridge, id="batch-help", text=json.dumps([help_item, help_item]))
+            self.assertEqual([item["result"] for item in json.loads(batch["reply"])["results"]], [help_result] * 2)
+            self.acknowledge("batch-help")
+            invalid = self.call("bridge/request", bridge=self.bridge, id="batch-command",
+                                text=json.dumps([help_item, json.loads(self.command())]))
+            self.assertIn("批量请求格式错误", json.loads(invalid["reply"])["result"]["error"])
+            execute.assert_not_called()
+
+    def test_preset_fails_entirely_if_previewed_program_changes(self):
+        bind = self.server._bind_allowlist_rule
+
+        def changed(command, cwd):
+            rule = bind(command, cwd)
+            if " branch --show-current" in command:
+                rule["program_identity"][2] += 1
+            return rule
+
+        with patch.object(self.server, "_bind_allowlist_rule", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                self.call("allowlist/add-preset", preset="git-inspect")
+        self.assertEqual(self.call("session")["allowlist"], [])
+        self.assertFalse(self.store.exists())
+
+    def test_git_presets_run_as_fixed_local_inspections(self):
+        git = self.server.allowlist_presets["git-inspect"][2][0]["program"]
+        with patch.dict(os.environ, {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull}):
+            if subprocess.run([git, "--no-lazy-fetch", "--version"], capture_output=True).returncode:
+                self.skipTest("installed Git does not support disabling lazy fetch")
+            subprocess.run([git, "init", "-q", "--template="], cwd=self.root, check=True, capture_output=True)
+            tracked = self.root / "tracked.txt"
+            tracked.write_text("tracked\n", encoding="utf-8")
+            subprocess.run([git, "add", "tracked.txt"], cwd=self.root, check=True, capture_output=True)
+            subprocess.run([git, "-c", "user.name=Desk Test", "-c", "user.email=desk@example.invalid",
+                            "commit", "-qm", "initial"], cwd=self.root, check=True, capture_output=True)
+            tracked.write_text("changed\n", encoding="utf-8")
+            (self.root / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+            index = self.root / ".git" / "index"
+            previous = index.read_bytes(), index.stat().st_mtime_ns
+            for preset in ("git-inspect", "git-status"):
+                _, _, rules = self.server.allowlist_presets[preset]
+                for rule in rules:
+                    with self.subTest(command=rule["command"]):
+                        _, command = self.server.engine.preview({"tool": "command", "args": {"command": rule["command"]}})
+                        result = self.server.engine.execute(self.server.engine.bind_direct_command(command))
+                        self.assertEqual(result["exit_code"], 0, result["output"])
+                        if preset == "git-status":
+                            self.assertIn(" M tracked.txt", result["output"])
+                            self.assertIn("?? untracked.txt", result["output"])
+            self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), previous)
 
     def test_explicit_rule_checks_exact_arguments_directory_and_mode(self):
         rule, = self.call("allowlist/add", entry="git --version", cwd="src")["allowlist"]
