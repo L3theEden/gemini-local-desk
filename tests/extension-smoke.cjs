@@ -43,12 +43,6 @@ const historyEl = document.querySelector("#history");
 window.sent = [];
 window.formatReceipts = [];
 window.toolGuideReceipts = [];
-window.followupText = wire => {
-  const end = wire.indexOf("\\n\\n");
-  const guide = wire.slice(0, end);
-  return end >= 0 && guide.startsWith("运行 shell 命令") && guide.includes("LOCALDESK_COMMAND_V1")
-    ? wire.slice(end + 2) : null;
-};
 window.coveredClicks = 0;
 window.showInvitation = () => {
   const dialog = document.createElement("dialog");
@@ -91,7 +85,7 @@ send.addEventListener("click", () => {
   // Quill stores one line per paragraph. innerText can add blank lines for
   // paragraph margins, which changes what the fixture pretends Gemini received.
   const wire = [...editor.childNodes].map(node => node.textContent).join("\\n");
-  const text = window.followupText(wire) ?? wire;
+  const text = wire;
   if (document.querySelector("dialog[open]")) { window.coveredClicks++; return; }
   if (window.interceptSend) { window.interceptSend = false; window.showInvitation(); return; }
   window.sent.push(wire);
@@ -203,7 +197,7 @@ send.addEventListener("click", () => {
     } else if (packet.result?.tool === "read") {
       window.answer(JSON.stringify({tool:"write", args:{path:"summary.txt",content:"approved"}}));
     } else if (packet.result?.tool === "search" && packet.result.mode === "content") {
-      window.answer(JSON.stringify({tool:"edit", args:{path:"sample.txt",old_text:"sample result",new_text:"updated sample"}}));
+      window.answer(JSON.stringify({tool:"edit", args:{path:"sample.txt",edits:[{old_text:"sample result",new_text:"updated sample"}]}}));
     } else if (["write","edit"].includes(packet.result?.tool)) {
       window.answer("任务已完成");
     }
@@ -587,7 +581,7 @@ async function smoke() {
     await sendQuestion("继续解释校准表");
     await desk.waitForFunction(() => [...document.querySelectorAll('#messages > [data-role="assistant"]')]
       .filter(el => el.textContent.includes("表格用于校准日晷的读数。")).length === 2);
-    assert.equal(await chat.evaluate(() => window.sent.filter(text => window.followupText(text) === "继续解释校准表").length), 2,
+    assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "继续解释校准表").length), 2,
       "Two separately submitted identical messages have different delivery IDs");
     await sendQuestion("模拟生成中");
     await desk.locator("#activity").filter({hasText:"正在计算温差"}).waitFor();
@@ -619,8 +613,8 @@ async function smoke() {
     assert.equal(toolRequests.length,beforeExamples,"A tool-shaped code sample in a table is ordinary response data");
     await sendQuestion(dataQuestion);
     await answers.filter({hasText:"普通数据"}).waitFor();
-    assert.equal(await chat.evaluate(q => window.sent.filter(text => window.followupText(text) === q).length, dataQuestion), 1,
-      "The follow-up includes the current command guide and preserves each character of the user's multiline question");
+    assert.equal(await chat.evaluate(q => window.sent.filter(text => text === q).length, dataQuestion), 1,
+      "The follow-up delivers the user's multiline question once, without adding a guide");
     await sendQuestion("展示带语言标记的示例");
     await answers.filter({hasText:"example-only.txt"}).waitFor();
     assert.equal(toolRequests.length, beforeExamples, "Data and explicitly labeled code examples are not tool calls");
@@ -837,7 +831,7 @@ async function smoke() {
     for (const sensitive of [workspace, readmeFact, "我的草稿", "服务暂不可用", "sample result", location.hash.slice(1)]) {
       assert(!reportText.includes(sensitive), "Project, chat, vendor error and token strings stay out of the report");
     }
-    assert.equal(await chat.evaluate(() => window.sent.filter(text => window.followupText(text) === "模拟服务错误").length), 1,
+    assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "模拟服务错误").length), 1,
       "Vendor errors are reported without retransmitting the question");
     console.log("Extension flow passed: local conversation, status, approvals, drafts, worker restart, modal resume/expiry, site errors and navigation guards.");
   } finally {

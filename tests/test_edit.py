@@ -15,7 +15,8 @@ class ExactEditTests(unittest.TestCase):
         self.engine = Engine(self.root, {})
 
     def preview(self, old, new, path="notes.md"):
-        return self.engine.preview({"tool": "edit", "args": {"path": path, "old_text": old, "new_text": new}})
+        return self.engine.preview({"tool": "edit", "args": {"path": path,
+                                    "edits": [{"old_text": old, "new_text": new}]}})
 
     def test_multiple_edits_match_one_original_and_commit_together(self):
         before = "\ufeff标题\r\n甲一\r\n乙二\r\n"
@@ -34,13 +35,16 @@ class ExactEditTests(unittest.TestCase):
         self.file.write_bytes(before)
         good = {"old_text":"alpha", "new_text":"one"}
         for invalid in ({"old_text":"absent","new_text":"two"}, {"old_text":"pha b","new_text":"two"},
-                        {"old_text":"one","new_text":"two"}, {"old_text":"beta"}, good):
+                        {"old_text":"one","new_text":"two"}, {"old_text":"beta"},
+                        {"old_text":"beta", "new_text":"two", "unexpected": True}, good):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.engine.preview({"tool":"edit","args":{"path":"notes.md","edits":[good,invalid]}})
             self.assertEqual(self.file.read_bytes(), before)
         for fields in ({"edits":[]}, {"edits":[good]*33}, {"edits":[good],**good}):
             with self.assertRaises(ValueError):
                 self.engine.preview({"tool":"edit","args":{"path":"notes.md",**fields}})
+        with self.assertRaisesRegex(ValueError, "单处修改也写成一项"):
+            self.engine.preview({"tool": "edit", "args": {"path": "notes.md", **good}})
 
     def test_preview_then_atomic_edit_keeps_unmatched_bytes_and_newline_style(self):
         original = "\ufeff# 记录\r\n前言\n策略：公开\r\n状态：准备中\r\n备注 🧊"

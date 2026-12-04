@@ -13,7 +13,7 @@ from importlib.resources import files
 from . import __version__, questions
 from .allowlist import Allowlist, COMMAND_PRESETS
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
-from .protocol import decode, followup, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
+from .protocol import decode, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, GitGrant, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
@@ -257,11 +257,7 @@ class DeskServer(ThreadingHTTPServer):
             else:
                 bridge = self._match(body["bridge"], allow_stopped=route == "/api/bridge/status")
                 if route == "/api/bridge/status":
-                    status = bridge.status(self.mode)
-                    if "outbound" in status:
-                        outbound = status["outbound"]
-                        outbound["prompt"] = followup(outbound["text"], self.session_info["tasks"])
-                    return status
+                    return bridge.status(self.mode)
                 if route == "/api/bridge/ack":
                     return bridge.ack(body["id"])
                 if route == "/api/chat/send":
@@ -405,6 +401,8 @@ class DeskServer(ThreadingHTTPServer):
         if (not isinstance(question, str) or len(question) > 2000 or "\x00" in question
                 or any(0xD800 <= ord(c) <= 0xDFFF for c in question)):
             raise RequestError(400, "第一个问题应为 2000 字以内的文本。")
+        if not question.strip():
+            question = ""
         with self.lifecycle_lock:
             with self.work_lock:
                 if kind not in ("web", "mac"):
@@ -416,7 +414,7 @@ class DeskServer(ThreadingHTTPServer):
                     raise RequestError(400, self.bridge_error)
                 previous = self.bridge
                 bridge = self.bridge = Bridge(kind)
-                bridge.chat.start(question.strip())
+                bridge.chat.start(question)
                 opening = {"question_id": bridge.chat.question_id, "handshake": bridge.chat.handshake}
                 self.bridge_error = None
                 include_context = "context" in POLICIES[self.mode]
@@ -425,7 +423,7 @@ class DeskServer(ThreadingHTTPServer):
                 if include_context:
                     _, plan = self.engine.preview({"tool": "context", "args": {}})
                     context = self.engine.execute(plan)
-                prompt = instructions(self.session_info["tasks"], context=context, question=question.strip())
+                prompt = instructions(self.session_info["tasks"], context=context, question=question)
                 if self.on_bridge_start:
                     self.on_bridge_start(kind, bridge.id, prompt)
                     if kind == "mac":
@@ -558,7 +556,7 @@ class DeskServer(ThreadingHTTPServer):
         result = tool_help(args, self.session_info["tasks"])
         if result.get("name") == "command" and self.mode == "all":
             if self.git_grant is not None:
-                result["git_auto"] = "已授权单独的 Git 命令。可用 && 串联纯 Git 命令，混用 Shell 操作仍需审批。"
+                result["git_auto"] = "当前授权适用于已连接聊天。可用 && 串联纯 Git 命令，混用 Shell 操作仍需审批。"
             registered = {entry["command"]: entry for entry in self.allowlist.entries() if entry["cwd"] == "."}
             active = [rule["command"] for _, _, rules in self.allowlist_presets.values() for rule in rules
                       if registered.get(rule["command"]) == rule]

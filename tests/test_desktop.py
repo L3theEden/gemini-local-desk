@@ -139,7 +139,7 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertFalse((self.root / "before-pair.txt").exists())
         self.bridge = connected["id"]
         self.server.dispatch("/api/chat/send", {"bridge": self.bridge, "id": "current", "text": "核对新回合"})
-        self.assertEqual(paired.questions.get(timeout=4).split("\n\n", 1)[1], "核对新回合")
+        self.assertEqual(paired.questions.get(timeout=4), "核对新回合")
         paired.messages.put("这一轮已完成。")
         self.wait_for(lambda: self.status()["can_send"])
         anchor = paired.marker
@@ -188,7 +188,7 @@ class DesktopBridgeTests(unittest.TestCase):
             self.server.dispatch("/api/execute", {"id": ticket})
         self.assertFalse((self.root / "stale.txt").exists())
         self.server.dispatch("/api/chat/send", {"bridge": resumed, "id": "next", "text": "继续校准"})
-        self.assertEqual(fresh.questions.get(timeout=4).split("\n\n", 1)[1], "继续校准")
+        self.assertEqual(fresh.questions.get(timeout=4), "继续校准")
         fresh.messages.put("校准已完成。")
         self.wait_for(lambda: self.server.dispatch("/api/chat/history", {})["messages"][-1]["text"] == "校准已完成。")
         self.server.dispatch("/api/bridge/stop", {"bridge": resumed})
@@ -312,8 +312,7 @@ class DesktopBridgeTests(unittest.TestCase):
                 self.assertTrue(self.chat.questions.empty())
                 self.chat.draft = ""
                 posted = self.chat.questions.get(timeout=4)
-                self.assertEqual(posted.split("\n\n", 1)[1], question)
-                self.assertIn('"tool":"read"', posted)
+                self.assertEqual(posted, question)
                 self.chat.messages.put(answer)
                 self.wait_for(lambda: history()["can_send"])
                 self.assertEqual([m["text"] for m in history()["messages"][-2:]], [question, answer])

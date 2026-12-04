@@ -1,12 +1,16 @@
 import json
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 
+from localdesk.engine import Engine
 from localdesk.protocol import (
     CommandFormatError, ToolFormatError, classify_bridge_message, command_fingerprint,
-    followup, instructions, pairing_instructions, parse_bridge_request, parse_request,
+    instructions, pairing_instructions, parse_bridge_request, parse_request,
     result_command_fingerprints, result_tool_fingerprints, tool_fingerprint, tool_help,
 )
+from localdesk.questions import prepare as prepare_questions
 from localdesk.relay import Bridge
 
 
@@ -15,24 +19,25 @@ TOOLS = {"context", "list", "read", "search", "write", "edit", "mkdir", "run", "
 
 
 class ToolWireTests(unittest.TestCase):
-    def test_connection_guides_list_all_tool_arguments_and_keep_followups_short(self):
+    def test_connection_guides_list_canonical_arguments_by_tool_availability(self):
         question = "核对正文"
-        startup = instructions([], question=question)
-        reminder = followup(question, [])
-        pair = pairing_instructions([], "GLD-SAMPLE")
-        manual = instructions([], manual=True)
+        task_names = ["verify"]
+        startup = instructions(task_names, question=question)
+        pair = pairing_instructions(task_names, "GLD-SAMPLE")
+        manual = instructions(task_names, manual=True)
         expected = {
-            "context": ("{}",), "list": ("{path?,limit?,offset?}", "next_offset"),
-            "search": ("均必填字面 query", "glob 模式必填 glob，省略 query", "path、case_sensitive", "limit、offset", "next_offset"),
-            "read": ("{path,start?,limit?}", "{path,offset_bytes,limit_bytes?,version?}", "{files:[...]}",
-                     "next_offset_bytes 作 offset_bytes 并带 version", "next_start 作 start"),
-            "edit": ("{path,old_text,new_text}", "edits:[{old_text,new_text}"), "write": ("{path,content}",),
+            "context": ("{}",), "list": ("{path?,limit?,offset?}", "entries"),
+            "search": ("{mode?,query?,glob?,path?,case_sensitive?,limit?,offset?}", "mode=glob 必填 glob，省略 query"),
+            "read": ("{path,start?,limit?}", "{path,offset_bytes,limit_bytes?,version?}", "{files:[...]}", "result.files"),
+            "edit": ("{path,edits:[{old_text,new_text},...]}",), "write": ("{path,content}",),
             "mkdir": ("{path}",), "ask_user": ("{questions:[{id,question,options,multiple?}",),
-            "run": ("{task}", "当前未配置任务"), "tool_help": ("{}", "{tool}"),
+            "run": ("{task}",), "tool_help": ("{tool?}",), "command": ("{command,cwd?,timeout_seconds?}",),
         }
-        self.assertEqual(set(expected) | {"command"}, TOOLS)
+        self.assertEqual(set(expected), TOOLS)
         for text in (startup, pair, manual):
-            self.assertLess(len(text), 1600)
+            self.assertLess(len(text), 1500)
+            self.assertIn("常用工具", text)
+            self.assertIn("按需工具", text)
             for name, snippets in expected.items():
                 line, = [row for row in text.splitlines() if row.startswith(name + " ")]
                 for snippet in snippets:
@@ -41,22 +46,20 @@ class ToolWireTests(unittest.TestCase):
                 self.assertFalse(any(row.startswith(old + " ") for row in text.splitlines()))
             self.assertIn('"tool":"read","args":{"path":"README.md","start":1,"limit":40}', text)
             self.assertIn('"tool":"tool_help","args":', text)
-            self.assertIn("单独调用 command 用一个三行命令块", text)
+            self.assertIn("单独调用 command 时，用一个三行命令块", text)
             self.assertIn("用 && 串联步骤，前一步成功才继续", text)
-            self.assertIn("等回执再继续", text)
             self.assertNotIn("result.results", text)
+            self.assertNotIn("{path,old_text,new_text}", text)
+            self.assertNotIn("next_offset_bytes", text)
         for text in (startup, pair):
-            self.assertIn("顶层 results 数组", text)
-            self.assertIn("批内 command 的 args 是 {command,cwd?,timeout_seconds?}", text)
+            self.assertIn("顶层 results", text)
         self.assertIn("手动传递请逐条发送", manual)
-        self.assertNotIn("批内 command", manual)
-        self.assertNotIn("当前未配置任务", instructions(["verify"]))
-        self.assertLess(len(reminder), 600)
-        self.assertNotIn("read {path", reminder)
-        self.assertIn("批内命令用 JSON，回执见 results", reminder)
-        self.assertIn("行数用 limit", reminder)
-        self.assertEqual(reminder.split("\n\n")[-1], question)
-        self.assertEqual(reminder.count("\n\n"), 1)
+        self.assertNotIn("批量数组含", manual)
+        self.assertNotIn("\nrun ", instructions([]))
+        read_usage = tool_help({"tool": "read"}, [])["usage"]
+        self.assertIn("next_offset_bytes 非空时用作 offset_bytes", read_usage)
+        self.assertIn("next_start 非空时用作 start", read_usage)
+        self.assertTrue(startup.endswith(question))
         self.assertTrue(pair.endswith("\nGLD-SAMPLE"))
 
     def test_batch_repair_requires_a_standalone_tool_reply(self):
@@ -76,11 +79,6 @@ class ToolWireTests(unittest.TestCase):
         run = tool_help({"tool": "run"}, ["unit-test"])
         self.assertTrue(run["available"])
         self.assertEqual(run["example"]["args"]["task"], "unit-test")
-        for name in (*names, "run"):
-            detail = tool_help({"tool": name}, ["unit-test"])
-            for example in [detail["example"], *detail.get("examples", [])]:
-                raw = example if isinstance(example, str) else json.dumps(example)
-                self.assertEqual(parse_request(raw), parse_bridge_request(raw))
         command_help = tool_help({"tool": "command"}, [])
         array = command_help["batch_example"]
         self.assertEqual(parse_bridge_request(json.dumps(array))["items"], tuple(array))
@@ -91,6 +89,38 @@ class ToolWireTests(unittest.TestCase):
             with self.subTest(tool=removed), self.assertRaisesRegex(ValueError, "已知工具"):
                 tool_help({"tool": removed}, [])
         self.assertEqual(classify_bridge_message('{"tool":"tool_help","args":[]}')["kind"], "tool_error")
+
+    def test_every_tool_example_passes_runtime_validation_and_rejects_extra_fields(self):
+        tasks = {"check": [sys.executable, "-c", "pass"]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, text in (("README.md", "# sample\n"), ("build.log", "status\n"), ("notes.txt", "原文\n")):
+                (root / name).write_text(text, encoding="utf-8")
+            engine = Engine(root, tasks)
+
+            def validate(request):
+                name, args = request["tool"], request["args"]
+                if name == "ask_user":
+                    return prepare_questions(args)
+                if name == "tool_help":
+                    return tool_help(args, tasks)
+                return engine.preview(request)
+
+            for entry in tool_help({}, tasks)["tools"]:
+                name = entry["name"]
+                with self.subTest(tool=name):
+                    detail = tool_help({"tool": name}, tasks)
+                    for example in (detail["example"], *detail.get("examples", [])):
+                        raw = example if isinstance(example, str) else json.dumps(example)
+                        request = parse_bridge_request(raw)
+                        self.assertEqual(parse_request(raw), request)
+                        validate(request)
+                        invalid = {"tool": name, "args": {**request["args"], "unexpected": True}}
+                        with self.assertRaises(ValueError):
+                            validate(invalid)
+                    if "batch_example" in detail:
+                        for request in parse_bridge_request(json.dumps(detail["batch_example"]))["items"]:
+                            validate(request)
 
     def test_shared_classification_and_diagnostics(self):
         self.assertEqual(len(CASES), len({case["name"] for case in CASES}))

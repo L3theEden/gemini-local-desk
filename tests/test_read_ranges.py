@@ -89,7 +89,7 @@ class ReadRangeTests(unittest.TestCase):
             stream.write(b"done")
         with self.assertRaisesRegex(ValueError, "二进制"):
             self.read()
-        for tool, args in [("write", {"content": "new"}), ("edit", {"old_text": "done", "new_text": "ok"})]:
+        for tool, args in [("write", {"content": "new"}), ("edit", {"edits": [{"old_text": "done", "new_text": "ok"}]})]:
             with self.subTest(tool=tool), self.assertRaises(ValueError):
                 self.engine.preview({"tool": tool, "args": {"path": "report.txt", **args}})
         actual_fdopen = os.fdopen
@@ -119,17 +119,19 @@ class ReadRangeTests(unittest.TestCase):
         content = heading + "更多内容\n" * 35000
         self.file.write_bytes(content.encode())
         self.assertGreater(self.file.stat().st_size, engine.MAX_FILE)
-        single = self.read(start=2, max_lines=1)
+        single = self.read(start=2, limit=1)
         self.assertEqual((single["text"], single["total_lines"], single["next_start"]), ("第二行\n", 35003, 3))
-        with self.assertRaisesRegex(ValueError, "含义相同"):
-            self.preview(limit=1, max_lines=2)
+        with self.assertRaisesRegex(ValueError, "max_lines.*按行使用 path、start、limit"):
+            self.preview(max_lines=2)
+        with self.assertRaisesRegex(ValueError, "max_lines.*按行使用 path、start、limit"):
+            self.engine.preview({"tool": "read", "args": {"files": [{"path": "report.txt", "max_lines": 2}]}})
         with self.assertRaisesRegex(ValueError, "unknown_key"):
             self.preview(unknown_key=1)
 
         _, pending = self.engine.preview({"tool": "read", "args": {"files": [
             {"path": "report.txt", "offset_bytes": 0, "limit_bytes": 32},
             {"path": "missing.txt", "offset_bytes": 0},
-            {"path": "report.txt", "start": 3, "max_lines": 1},
+            {"path": "report.txt", "start": 3, "limit": 1},
             {"path": "report.txt", "offset_bytes": 0, "limit_bytes": engine.MAX_READ},
         ]}})
         result = self.engine.execute(pending)

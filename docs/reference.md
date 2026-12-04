@@ -52,7 +52,7 @@ grep -nE 'ExcelUtil\.fill' src/sample.txt
 
 ## 工具能力与限制
 
-Mac App 和网页版共用一套工具说明。首次连接和重新配对时会提供全部工具的参数速查，包括问卷、建目录、命名任务和工具查询。`run` 需要预先配置任务。追问只附简短提醒。Gemini 可以调用 `tool_help` 查询详细参数、默认值和示例；空参数返回工具目录。查看说明在各审批模式下都可直接执行，实际操作按当前模式审批。
+Mac App 和网页版共用工具协议。首次连接和重新配对时发送常用工具及按需工具的用途和规范参数。普通追问直接转发原文。Gemini 可调用 `tool_help` 查询范围、默认值和示例，空参数返回当前工具目录。`run` 仅在配置任务后出现在速查和目录中。查看说明在各模式下都可直接执行，实际操作按当前模式审批。[提示词设计](prompt-design.md)
 
 升级后，请连接新的 Gemini 聊天，或重新配对要继续使用的聊天。这样 Gemini 会收到新版工具说明。手动传递时，请先复制并发送当前工作台的工具说明。
 
@@ -63,8 +63,8 @@ Mac App 和网页版共用一套工具说明。首次连接和重新配对时会
 | `context` | 读取根目录至多 32 项和一份 README 摘录（前 32 行，最多 3 KiB）。无可用 README 时，从 package.json、pyproject.toml、Cargo.toml 或 setup.cfg 中提取一份项目名称和描述。 |
 | `list` | 列出指定目录的直接子项，每页最多 200 项。大目录可按 `next_offset` 取下一页，最多扫描 4,000 项。 |
 | `search` | 默认用 `query` 按名称片段搜索，优先列出精确匹配。使用 `mode: "content"` 按固定文本搜索正文，返回路径、行列及摘录。使用 `mode: "glob"` 和 `glob` 按路径模式搜索。 |
-| `read` | 使用 `path` 读取至多 8 MiB 的 UTF-8 普通文件。按行用 `start` 和 `limit`，兼容 `max_lines`。按字节用 `offset_bytes`、`limit_bytes` 和 `version`。每页至多 32 KiB。长行可按返回的 `next_offset_bytes` 继续读取。批量读取使用 `files`，最多 8 项。 |
-| `edit` | 精确替换一处原文，或提交 1 至 32 处同文件修改，一次核对差异、一次写入。所有片段均匹配同一份原文，片段缺失、重复或有重叠时整组退回。可以在聊天里用普通换行编辑 Windows CRLF 文本，写回时保留 CRLF。原文未匹配、匹配多处或审批后文件已变化时，会返回原因供核对。 |
+| `read` | 使用 `path` 读取至多 8 MiB 的 UTF-8 普通文件。按行用 `start` 和 `limit`。按字节用 `offset_bytes`、`limit_bytes` 和 `version`。每页至多 32 KiB。长行可按返回的 `next_offset_bytes` 继续读取。批量读取使用 `files`，最多 8 项。 |
+| `edit` | 使用 `path` 和 `edits` 提交 1 至 32 处同文件替换，每项包含 `old_text` 和 `new_text`。只改一处时使用单项数组。所有片段匹配同一份原文，片段缺失、重复或重叠时整组退回。确认差异后一次写入。支持使用普通换行匹配 Windows CRLF 文件，写回时保留原格式。 |
 | `write` | 按项目相对路径新建或整体替换 128 KiB 以内的 UTF-8 文本文件，同时创建缺少的父目录。需要批准时显示差异，执行时复核目录和文件版本，再原子写入文件。 |
 | `command` | 提出一条临时命令，可指定项目内的工作目录。默认逐条审批，「全部允许」模式下可按白名单或 Git 授权自动执行。手动请求逐条审批，运行时支持中止。默认时限 30 秒，可用 `timeout_seconds` 申请 1 至 600 秒。最多保留 32 KiB 输出末尾。 |
 
@@ -163,4 +163,4 @@ python3 -m unittest discover -s tests -v
 python3 scripts/build.py
 ```
 
-添加项目命令只需修改任务配置。新增工具时，在 [批准策略](../localdesk/relay.py) 中指定哪些模式允许自动执行，在 [engine.py](../localdesk/engine.py) 中实现预览和执行，更新 [聊天协议](../localdesk/protocol.py) 中的参数说明，并补充边界测试。HTTP 接口、桌面 App 的文本流程和网页扩展共用这套实现。构建产物位于 `dist/`。项目使用 [MIT 许可证](../LICENSE)。
+添加命名任务时修改本机任务配置。新增工具时，定义规范字段、首轮速查和按需帮助，接入预览、执行和审批逻辑，再验证手动及自动入口。HTTP 接口、Mac App 和网页扩展共用这套实现。构建产物位于 `dist/`。[字段定义](../localdesk/tool_contract.py) · [聊天协议](../localdesk/protocol.py) · [开发指南](../AGENTS.md) · [MIT 许可证](../LICENSE)

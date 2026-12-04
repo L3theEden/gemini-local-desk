@@ -64,7 +64,7 @@
   },
   {
     "name": "edit-unescaped-newline",
-    "text": "{\"tool\":\"edit\",\"args\":{\"new_text\":\"a\nb\"}}",
+    "text": "{\"tool\":\"edit\",\"args\":{\"path\":\"notes.txt\",\"edits\":[{\"old_text\":\"a\",\"new_text\":\"a\nb\"}]}}",
     "kind": "tool_error",
     "tool": "edit",
     "contains": "U+000A"

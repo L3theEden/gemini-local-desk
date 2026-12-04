@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .chat import RequestError
+from .tool_contract import QUESTION, TOOL_ARGS
 
 
 @dataclass(frozen=True)
@@ -24,14 +25,14 @@ def _string(value, field, limit, *, allow_empty=False, multiline=False):
 
 
 def prepare(args):
-    if not isinstance(args, dict) or set(args) != {"questions"}:
+    if not TOOL_ARGS["ask_user"].accepts(args):
         raise RequestError(400, "ask_user 需要 questions 数组。")
     items = args["questions"]
     if not isinstance(items, list) or not 1 <= len(items) <= 4:
         raise RequestError(400, "每次可提 1 至 4 个问题。")
     questions = []
     for item in items:
-        if not isinstance(item, dict) or set(item) - {"multiple"} != {"id", "question", "options"}:
+        if not QUESTION.accepts(item):
             raise RequestError(400, "每题需要 id、question、options，可选 multiple。")
         key = _string(item["id"], "问题 ID", 64)
         if key != key.strip() or key in {"__proto__", "constructor", "prototype"}:

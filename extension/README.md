@@ -14,11 +14,11 @@
 
 工作台从配对后的首条连接消息开始记录。扩展从完整的独立回复中识别三行命令请求和 JSON 工具请求，把普通答复作为文字显示在工作台。遇到网站错误、连接中断或长时间无回复时，可在工作台查看原因，并在 Gemini 原聊天核对最后一次实际发送的消息。它会检查当前聊天地址、消息角色、回复完成标记和空闲的发送框。自动往返依赖 Gemini 网页的界面结构。如果模型在请求前后加上了解释、页面没有显示完整的回复操作按钮，或浏览器对后台标签页限速，工具请求可能需要手动传递。
 
-从工作台发送首问或追问时，Gemini 会收到与 Mac App 相同的工具提示。详细参数和示例可以用 `tool_help` 查询。可以用 `read.files` 一次读取多个已知路径，也可以用一个 JSON 数组提交 2 至 8 个互不依赖的查询或 JSON 命令。工作台按序处理，每条命令默认单独审批。同一回复里有多个三行命令块时，工作台会退回格式错误，请 Gemini 逐条重发。[批量工具说明](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/batch-tool-requests.md)
+网页版与 Mac App 共用工具说明。连接时发送参数速查与命令协议，普通追问直接转发原文。详细参数和示例可用 `tool_help` 查询。可以用 `read.files` 一次读取多个已知路径，也可以用一个 JSON 数组提交 2 至 8 个互不依赖的查询或 JSON 命令。工作台按序处理，每条命令默认单独审批。同一回复里有多个三行命令块时，工作台会退回格式错误，请 Gemini 逐条重发。[批量工具说明](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/batch-tool-requests.md)
 
 在 **工具权限 → 全部允许** 下，已连接聊天可以按当前项目的白名单自动运行命令。勾选 **自动执行 Git 命令** 后，本次工作台也可直接运行符合条件的单条 Git 命令或纯 Git `&&` 链。Git 命令可以修改仓库或推送变更。[命令权限与限制](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/reference.md#命令白名单)
 
-升级到 Desk 1.11.0 时，请下载扩展 1.3.3，解压后在扩展管理页加载新版目录。然后新开 Gemini 聊天，或在原聊天重新配对并启动连接，让 Gemini 收到新版工具说明。[下载发行包](https://github.com/L3theEden/gemini-local-desk/releases/latest)
+Desk 1.12.0 配套扩展版本为 1.3.3。更新工作台后，新开 Gemini 聊天或在原聊天重新配对，让 Gemini 收到新版工具说明。[下载发行包](https://github.com/L3theEden/gemini-local-desk/releases/latest)
 
 ## 手动传递
 

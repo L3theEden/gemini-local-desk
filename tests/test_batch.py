@@ -30,7 +30,7 @@ class BatchWireTests(unittest.TestCase):
             batch(("read", {"path": "a"})),
             batch(("search", {}), ("command", {"command": "ls", "surprise": 1})),
             batch(("search", {}), ("ask_user", {})),
-            batch(("search", {}), ("edit", {"path": "a", "old_text": "x", "new_text": "y"})),
+            batch(("search", {}), ("edit", {"path": "a", "edits": [{"old_text": "x", "new_text": "y"}]})),
             batch(("search", {}), (["read"], {})),
             batch(("search", {}), ({"name": "read"}, {})),
             batch(("search", {}), ("read", None)),
@@ -102,17 +102,19 @@ class BatchServerTests(unittest.TestCase):
         self.assertRaises(RequestError, self.api, "bridge/request", bridge=self.bridge, id="replay", text=body)
 
     def test_batch_read_rows_identify_bad_parameters_and_keep_working(self):
-        item = {"path": "a.md", "bad_key": 1}
+        item = {"path": "a.md", "max_lines": 1}
         reply = self.api("bridge/request", bridge=self.bridge, id="invalid-read-args",
-                         text=batch(("read", item), ("read", {"path": "b.md", "max_lines": 1})))
+                         text=batch(("read", item), ("read", {"path": "b.md", "limit": 1})))
         self.assertEqual(reply["state"], "pending")
         failed, pending = self.tool_rows()
         self.assertIn("a.md", failed["title"])
-        self.assertIn("bad_key", failed["tool_error"])
+        self.assertIn("max_lines", failed["tool_error"])
+        self.assertIn("按行使用 path、start、limit", failed["tool_error"])
         self.assertEqual(json.loads(failed["raw_request"]), {"tool": "read", "args": item})
         self.assertIn("b.md", pending["title"])
         failed_result, success = self.results(self.api("execute", id=reply["preview"]["id"]))
         self.assertEqual(failed_result["code"], "tool_preview_error")
+        self.assertIn("按行使用 path、start、limit", failed_result["error"])
         self.assertEqual(success["text"], "beta content")
         events = self.api("diagnostics/export", events=[])["events"]
         self.assertTrue(any(event["code"] == "execution_error" and event.get("tool") == "batch" for event in events))

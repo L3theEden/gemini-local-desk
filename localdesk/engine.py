@@ -26,6 +26,7 @@ from . import context as project_context
 from . import search
 from .allowlist import literal_argv
 from .git_command import git_commands
+from .tool_contract import EDIT_ITEM, READ_BYTES, READ_LINES, TOOL_ARGS
 
 MAX_FILE = 128 * 1024
 MAX_READ = 32 * 1024
@@ -150,20 +151,16 @@ def _bounded_text(value, field):
     return value
 
 
-def _edit_content(before, args):
-    if "edits" in args:
-        edits = args["edits"]
-        if set(args) != {"path", "edits"} or not isinstance(edits, list) or not 1 <= len(edits) <= 32:
-            raise ValueError("批量编辑请提供 path 和 1 至 32 项 edits。")
-    else:
-        edits = [{"old_text": args.get("old_text"), "new_text": args.get("new_text")}]
+def _edit_content(before, edits):
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 32:
+        raise ValueError("edits 必须包含 1 至 32 处替换。")
     # Chat editors commonly represent newlines as LF. In a uniformly CRLF
     # file, interpret those as logical newlines and preserve the file's format.
     rest = before.replace("\r\n", "")
     crlf = "\r\n" in before and "\n" not in rest and "\r" not in rest
     spans = []
     for index, edit in enumerate(edits, start=1):
-        if not isinstance(edit, dict) or set(edit) != {"old_text", "new_text"}:
+        if not EDIT_ITEM.accepts(edit):
             raise ValueError(f"第 {index} 处编辑需要 old_text 和 new_text。")
         old = _bounded_text(edit["old_text"], "old_text")
         new = _bounded_text(edit["new_text"], "new_text")
@@ -332,8 +329,8 @@ def _read_error(exc):
     return str(exc)
 
 
-_READ_FIELDS = {"path", "start", "limit", "max_lines", "offset_bytes", "limit_bytes", "version"}
-_BYTE_READ_FIELDS = {"offset_bytes", "limit_bytes", "version"}
+_READ_FIELDS = READ_LINES.names | READ_BYTES.names
+_BYTE_READ_FIELDS = READ_BYTES.names - {"path"}
 
 
 def _read_args(args):
@@ -344,18 +341,13 @@ def _read_args(args):
         names = sorted(key for key in extra if isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,32}", key))
         label = f"（{'、'.join(names[:4])}）" if names else ""
         raise ValueError(f"read 含未知参数{label}。按行使用 path、start、limit，按字节使用 path、offset_bytes、limit_bytes、version。")
-    if "max_lines" in args:
-        if "limit" in args:
-            raise ValueError("read 的 limit 与 max_lines 含义相同，请只使用 limit。")
-        args = dict(args)
-        args["limit"] = args.pop("max_lines")
     return args
 
 
 def _read_plan(path, args):
     byte_mode = bool(_BYTE_READ_FIELDS.intersection(args))
     if byte_mode:
-        if "offset_bytes" not in args or "start" in args or "limit" in args:
+        if not READ_BYTES.accepts(args):
             raise ValueError("按字节读取需要 offset_bytes，可选 limit_bytes 和 version，不能与 start 或 limit 混用。")
         version = args.get("version")
         if "version" in args and (not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version)):
@@ -589,13 +581,13 @@ class Engine:
                 return self._preview_read_batch(args)
             args = _read_args(args)
             return self._preview_file_read(_read_plan(_relative(args.get("path")), args), args.get("version"))
-        fields = {"context": set(), "mkdir": {"path"}, "list": {"path", "limit", "offset"},
-                  "write": {"path", "content"}, "edit": {"path", "old_text", "new_text", "edits"}, "run": {"task"},
-                  "command": {"command", "cwd", "timeout_seconds"}}
-        if not isinstance(tool, str) or tool not in fields:
+        if not isinstance(tool, str) or tool not in TOOL_ARGS or tool in {"ask_user", "tool_help"}:
             raise ValueError("未知工具。")
-        if not isinstance(args, dict) or set(args) - fields[tool]:
-            raise ValueError("参数格式错误或包含未知字段。")
+        fields = TOOL_ARGS[tool]
+        if not fields.accepts(args):
+            if tool == "edit":
+                raise ValueError("edit 需要 path 和 edits。每项使用 old_text 与 new_text，单处修改也写成一项。")
+            raise ValueError(f"{tool} 参数格式错误或包含未知字段。请使用 {fields.signature()}。")
         if tool == "context":
             return ({"title": "读取项目概览", "detail": "列出根目录至多 32 项，摘取一份 README 的前 32 行（最多 3 KiB）。"
                      "没有可用的 README 时，只摘取一份项目清单里的名称和描述。"},
@@ -655,7 +647,7 @@ class Engine:
                     or not os.access(base / parts[-1], os.W_OK, dir_fd=fd)):
                 raise ValueError("文件为只读，请选择可写文件。")
         if tool == "edit":
-            content = _edit_content(before, args)
+            content = _edit_content(before, args["edits"])
             action = "替换片段"
         else:
             content = _bounded_text(args.get("content"), "content")
@@ -688,7 +680,7 @@ class Engine:
         return {"title": f"读取文件 · {plan.path}", "detail": detail}, replace(plan, revision=revision)
 
     def _preview_read_batch(self, args):
-        if not isinstance(args, dict) or set(args) != {"files"}:
+        if not TOOL_ARGS["read"].accepts(args):
             raise ValueError("批量读取只接受 files 列表。")
         files = args["files"]
         if not isinstance(files, list) or not 1 <= len(files) <= 8:

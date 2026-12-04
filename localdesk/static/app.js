@@ -239,7 +239,7 @@ updateDrawer(!media.matches);
 
 function resizeField() { field.style.height = "auto"; field.style.height = Math.min(field.scrollHeight,144) + "px"; }
 function clearFieldIf(text) {
-  if (field.value.trim() === text) {field.value = ""; resizeField();}
+  if (field.value === text) {field.value = ""; resizeField();}
 }
 function currentErrorReply(history, bridgeId, messageId) {
   const latest = history.messages.at(-1);
@@ -250,13 +250,13 @@ function currentErrorReply(history, bridgeId, messageId) {
 function controls() {
   const current = bridge?.kind || source || "web";
   const active = !!bridge, phase = historyData.state;
-  const input = field.value.trim(), locked = !ready || localOffline;
+  const input = field.value, locked = !ready || localOffline;
   const updating = ["connect","stop","resume"].includes(task), continueMac = !active && resumableMac && current === "mac";
   const busy = !!task || changingPolicy;
   field.disabled = !ready;
   field.setCustomValidity(!active && [...input].length > 2000 ? "第一个问题最多可写 2,000 个字符。"
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
-  $("send-message").disabled = locked || busy || !input || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
+  $("send-message").disabled = locked || busy || !input.trim() || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
   $("send-message").title = active ? "发送消息" : continueMac ? "请先接回原聊天" : "连接并发送";
   for (const button of $("messages").querySelectorAll("[data-resend-request]")) {
     button.parentElement.hidden = locked || !currentErrorReply(historyData,bridge?.id,button.dataset.resendRequest);
@@ -629,7 +629,7 @@ document.addEventListener("localdesk-web-request",async event => {
 });
 async function start() {
   if (!ready || task || bridge || ticket || !field.reportValidity() || uncertainStart) return;
-  const question = field.value.trim();
+  const question = field.value.trim() ? field.value : "";
   task = "connect"; ++generation; notice(); controls();
   let attempted = false;
   try {
@@ -690,7 +690,7 @@ async function send(retryMessage = null) {
     if (!bridge) {await start(); return;}
   }
   const bridgeId = bridge.id;
-  const text = retry ? correctionPrompt(retry) : field.value.trim();
+  const text = retry ? correctionPrompt(retry) : field.value;
   const id = retry ? "resend-request-" + retryMessage :
     lastSend?.text === text && lastSend.bridge === bridgeId ? lastSend.id : crypto.randomUUID();
   const outgoing = {id,text,bridge:bridgeId};

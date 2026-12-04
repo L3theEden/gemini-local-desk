@@ -138,6 +138,17 @@ def main():
                 api("bridge/ack", {"bridge": bridge, "id": tool})
             edits = [{"old_text":"SHIFTS = 12","new_text":"SHIFTS = 18"},
                      {"old_text":"UNITS = 'hours'","new_text":"UNITS = 'days'"}]
+            for tool, args, hint in (
+                ("read", {"path": "sample.txt", "max_lines": 1}, "start、limit"),
+                ("edit", {"path": "settings.py", **edits[0]}, "单处修改也写成一项"),
+            ):
+                key = "legacy-" + tool
+                rejected = api("bridge/request", {"bridge": bridge, "id": key,
+                                                  "text": json.dumps({"tool": tool, "args": args})})
+                error = json.loads(rejected["reply"])["result"]
+                assert rejected["state"] == "done" and "preview" not in rejected
+                assert error["code"] == "tool_preview_error" and error["executed"] is False and hint in error["error"]
+                api("bridge/ack", {"bridge": bridge, "id": key})
             turn("edit", {"path": "settings.py", "edits": edits}, approval=True)
             assert settings.read_bytes() == b"SHIFTS = 18\nUNITS = 'days'\n"
             checked = turn("run", {"task": "check"}, approval=True)
@@ -177,9 +188,7 @@ def main():
             asked = {"bridge": bridge, "id": "follow-up", "text": "文件在哪里？"}
             api("chat/send", asked)
             delivery = api("bridge/status", {"bridge": bridge})["outbound"]
-            assert (delivery["id"], delivery["text"]) == (asked["id"], asked["text"])
-            assert "LOCALDESK_COMMAND_V1\n{}\n" in delivery["prompt"]
-            assert delivery["prompt"].endswith("\n\n" + asked["text"])
+            assert delivery == {"id": asked["id"], "text": asked["text"]}
             api("bridge/delivered", {"bridge": bridge, "id": delivery["id"]})
             api("bridge/answer", {"bridge": bridge, "id": delivery["id"], "text": "在 docs/result.txt。"})
             history = api("chat/history", {})

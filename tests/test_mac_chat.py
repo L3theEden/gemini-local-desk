@@ -1361,7 +1361,7 @@ class MacChatTests(unittest.TestCase):
                     # A workbench follow-up after the native round still anchors to itself.
                     desk.dispatch("/api/chat/send", {"bridge": key, "id": "q-c", "text": "本机追问 C"})
                     wait(lambda: _turns(pane)[-1][0] == "user" and
-                         _turns(pane)[-1][1].endswith("\n\n本机追问 C"))
+                         _turns(pane)[-1][1] == "本机追问 C")
                     window.model("C 的回答")
                     wait(lambda: desk.dispatch("/api/chat/history", {})["can_send"])
                     self.assertEqual(desk.dispatch("/api/chat/history", {})["messages"][-1]["text"], "C 的回答")

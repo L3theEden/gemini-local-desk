@@ -110,9 +110,7 @@ class ChatTests(unittest.TestCase):
             accepted = list(pool.map(lambda _: self.send("q1", "请总结"), range(4)))
         self.assertTrue(all(x == {"ok": True, "id": "q1"} for x in accepted))
         outbound = self.call("status")["outbound"]
-        self.assertEqual((outbound["id"], outbound["text"]), ("q1", "请总结"))
-        self.assertIn("LOCALDESK_COMMAND_V1\n{}\n", outbound["prompt"])
-        self.assertTrue(outbound["prompt"].endswith("\n\n请总结"))
+        self.assertEqual(outbound, {"id": "q1", "text": "请总结"})
         self.assertEqual(self.history()["messages"][0]["state"], "queued")
         self.assertRaises(RequestError, self.send, "q2", "another")
         self.assertRaises(RequestError, self.send, "q1", "changed")
@@ -140,7 +138,8 @@ class ChatTests(unittest.TestCase):
         self.call("answer", id="q1", text="最终结论")
         self.call("activity", state="generating", id="q1", text="old")
         self.call("delivered", id="q1")
-        self.assertEqual(self.call("status")["outbound"]["id"], "q2")
+        next_outbound = self.call("status")["outbound"]
+        self.assertEqual(next_outbound, {"id": "q2", "text": "第二个问题"})
         self.assertRaises(RequestError, self.call, "answer", id="q1", text="changed")
 
     def test_follow_up_is_queued_only_after_the_expected_answer(self):

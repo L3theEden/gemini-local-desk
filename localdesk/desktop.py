@@ -183,7 +183,7 @@ class DesktopBridge:
                         self._resolve_approval(bridge, observation=observation)
                 if state["state"] == "done" or outbound:
                     tool_reply = state["state"] == "done"
-                    payload = state["reply"] if tool_reply else outbound["prompt"]
+                    payload = state["reply"] if tool_reply else outbound["text"]
                     # Synchronize with stop: once it returns, no native send can begin.
                     with self.lock:
                         if stopped.is_set():

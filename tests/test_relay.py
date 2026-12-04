@@ -42,14 +42,13 @@ class RelayTests(unittest.TestCase):
             self.api("bridge/answer", bridge=key, id=start["question_id"], text="已连接")
             self.api("chat/send", bridge=key, id="question", text="查看项目")
             outbound = self.api("bridge/status", bridge=key)["outbound"]
-            self.assertEqual(outbound["text"], "查看项目")
-            self.assertTrue(outbound["prompt"].endswith("\n\n查看项目"))
-            self.assertIn("LOCALDESK_COMMAND_V1\n{}\n", outbound["prompt"])
-            prompts.append((start["prompt"], outbound["prompt"]))
+            self.assertEqual(outbound, {"id": "question", "text": "查看项目"})
+            prompts.append(start["prompt"])
             self.api("bridge/stop", bridge=key)
         self.assertEqual(prompts[0], prompts[1])
         pair = self.api("bridge/pair/begin")
-        for guide in (pair["prompt"], *prompts[0]):
+        for guide in (pair["prompt"], prompts[0]):
+            self.assertIn("LOCALDESK_COMMAND_V1\n{}\n", guide)
             self.assertIn('"tool":"tool_help"', guide)
             self.assertIn('"tool":"read"', guide)
         self.assertRegex(pair["prompt"].splitlines()[-1], r"^GLD-[A-F0-9]{24}$")
@@ -457,8 +456,10 @@ class RelayTests(unittest.TestCase):
             self.assertIsNone(self.api("session")["bridge"])
         with self.assertRaises(RequestError):
             self.api("bridge/start", kind="web", question="可以吗", extra=True)
-        question = "🌳" * 2000
-        self.assertTrue(self.api("bridge/start", kind="web", question=question)["prompt"].endswith(question))
+        question = "  " + "🌳" * 1996 + "  "
+        opened = self.api("bridge/start", kind="web", question=question)
+        self.assertTrue(opened["prompt"].endswith(question))
+        self.assertEqual(self.api("chat/history")["messages"][0]["text"], question)
 
     def test_manual_modes_and_nonretroactive_policy(self):
         self.assertEqual(self.api("session")["mode"], "ask")

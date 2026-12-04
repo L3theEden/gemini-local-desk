@@ -314,7 +314,7 @@ async function run() {
       assert.fail("Message entered on the local page did not reach the peer");
     }
 
-    const directoryQuestion = await ask("列出当前目录下的文件和子目录");
+    const directoryQuestion = await ask("  列出当前目录下的文件和子目录\n  请保留输入格式  ");
     const listRequest = JSON.stringify({tool:"list",args:{path:"."}});
     await peer("request", {id:"list-root", text:listRequest});
     await page.locator("#execute").waitFor();
@@ -383,7 +383,7 @@ async function run() {
     const first = await ask("把记录改为已校准");
     await peer("activity", {state:"generating", id:first, text:"正在检查记录"});
     await page.getByText("正在检查记录", {exact:true}).first().waitFor();
-    const edit = {tool:"edit", args:{path:"notes.md", old_text:"待校准", new_text:"已校准"}};
+    const edit = {tool:"edit", args:{path:"notes.md", edits:[{old_text:"待校准", new_text:"已校准"}]}};
     await peer("request", {id:"edit-1", text:JSON.stringify(edit)});
     await page.locator("#execute").waitFor();
     assert.equal(fs.readFileSync(notes, "utf8"), "待校准\n");

@@ -10,6 +10,8 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from .tool_contract import TOOL_ARGS
+
 MAX_ENTRIES = 4096
 MAX_PER_DIRECTORY = 1024
 MAX_DIRECTORIES = 128
@@ -24,7 +26,6 @@ MAX_BYTES = 4 * 1024 * 1024
 MAX_RESULT_BYTES = 24 * 1024
 MAX_EXCERPT_BYTES = 512
 GENERATED_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "dist", "vendor"})
-_FIELDS = {"path", "query", "mode", "glob", "case_sensitive", "offset", "limit"}
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ class SearchPlan:
 
 def prepare(args):
     from .engine import _integer, _relative
-    if not isinstance(args, dict) or set(args) - _FIELDS:
+    if not TOOL_ARGS["search"].accepts(args):
         raise ValueError("搜索参数格式不正确。")
     path = _relative(args.get("path", "."), allow_root=True)
     mode = args.get("mode", "name")
