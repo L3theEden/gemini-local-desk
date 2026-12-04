@@ -516,7 +516,8 @@ async function smoke() {
     await answers.filter({hasText:"按已提交的选择使用表格，同时列出版本号"}).waitFor();
     assert.equal(await countReceipts(),1);
     await sendQuestion("模拟服务错误");
-    await desk.locator('#messages > [data-role="system"]').filter({hasText:"服务暂不可用"}).waitFor();
+    const serviceError = desk.locator("#bridge-error").filter({hasText:"服务暂不可用"});
+    await serviceError.getByRole("button",{name:"查看连接"}).waitFor();
     assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "模拟服务错误").length), 1,
       "Vendor errors are reported without retransmitting the question");
     console.log("Extension flow passed: local conversation, status, approvals, drafts, worker restart, modal resume/expiry, site errors and navigation guards.");
