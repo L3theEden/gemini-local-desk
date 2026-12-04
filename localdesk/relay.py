@@ -170,13 +170,19 @@ class MacPairing:
 
 
 @dataclass
+class GitGrant:
+    program: tuple
+
+
+@dataclass
 class Operation:
     state: object
     tool: str
     bridge: Optional[Bridge] = None
     cancel_event: Optional[threading.Event] = None
     bound_command: Optional[object] = None
-    automatic: bool = False
+    authorization: Optional[str] = None
+    git_grant: Optional[GitGrant] = None
     remember_revision: Optional[int] = None
     remember_rules: Optional[list] = None
     # A batch item belongs to a live batch turn and resolves into that turn

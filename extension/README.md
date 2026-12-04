@@ -14,13 +14,15 @@
 
 工作台从配对后的首条连接消息开始记录。扩展从完整的独立回复中识别三行命令请求和 JSON 工具请求，把普通答复作为文字显示在工作台。遇到网站错误、连接中断或长时间无回复时，可在工作台查看原因，并在 Gemini 原聊天核对最后一次实际发送的消息。它会检查当前聊天地址、消息角色、回复完成标记和空闲的发送框。自动往返依赖 Gemini 网页的界面结构。如果模型在请求前后加上了解释、页面没有显示完整的回复操作按钮，或浏览器对后台标签页限速，工具请求可能需要手动传递。
 
-从工作台发送首问或追问时，Gemini 会收到与 Mac App 相同的常用工具说明。需要查询其他工具的参数时，Gemini 可以调用 `tool_help`，临时 Shell 命令默认逐条审批。「全部允许」模式下，已连接聊天可按当前项目的命令白名单自动执行。[工具参考](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/reference.md#工具能力与限制)
+从工作台发送首问或追问时，Gemini 会收到与 Mac App 相同的工具提示。详细参数和示例可以用 `tool_help` 查询。可以用 `read.files` 一次读取多个已知路径，也可以用一个 JSON 数组提交 2 至 8 个互不依赖的查询或 JSON 命令。工作台按序处理，每条命令默认单独审批。同一回复里有多个三行命令块时，工作台会退回格式错误，请 Gemini 逐条重发。[批量工具说明](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/batch-tool-requests.md)
 
-升级工作台后，请新开一场 Gemini 聊天，或在原聊天重新配对并启动连接，让 Gemini 收到新版工具说明。
+在 **工具权限 → 全部允许** 下，已连接聊天可以按当前项目的白名单自动运行命令。勾选 **自动执行 Git 命令** 后，本次工作台也可直接运行符合条件的单条 Git 命令或纯 Git `&&` 链。Git 命令可以修改仓库或推送变更。[命令权限与限制](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/reference.md#命令白名单)
+
+升级到 Desk 1.11.0 时，请下载扩展 1.3.3，解压后在扩展管理页加载新版目录。然后新开 Gemini 聊天，或在原聊天重新配对并启动连接，让 Gemini 收到新版工具说明。[下载发行包](https://github.com/L3theEden/gemini-local-desk/releases/latest)
 
 ## 手动传递
 
-停止自动连接，在扩展的 **手动传递** 菜单选择 **插入工具说明**，检查后发送。选中模型回复中的请求并点 **将选中请求送审**，工作台会显示这一操作。回到聊天后点 **插入最近结果**，检查后发送。也可以直接在工作台复制粘贴。
+停止自动连接，在扩展的 **手动传递** 菜单选择 **插入工具说明**，检查后发送。选中模型回复中的请求并点 **将选中请求送审**，工作台会显示这一操作。回到聊天后点 **插入最近结果**，检查后发送。也可以直接在工作台复制粘贴。手动模式逐条送审，读取多个文件时可以提交一条 `read.files` 请求。
 
 扩展用点击工具栏授予的临时页面权限连接指定聊天和工作台。配对标识保存在浏览器会话存储中。后台 service worker 在有消息时唤醒，观察器随聊天文档运行。已发送的工具结果会进入当前 Gemini 对话。[Chrome activeTab 说明](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
 
@@ -29,3 +31,5 @@
 ## 开发验证
 
 在能加载 Playwright 的 Node.js 环境中，从仓库根目录运行 `node tests/extension-smoke.cjs`。测试使用支持 CDP `Extensions.triggerAction` 的桌面 Chrome，在临时浏览器配置中加载真实扩展和工作台。聊天页面使用本地样例，覆盖本机首问和连续追问、回复和生成状态回传、项目资料、多轮工具执行与人工批准、草稿与弹窗、服务错误、停止、切换聊天及手动模式。可用 `PYTHON` 指定启动工作台的解释器。
+
+运行 `node tests/watcher-wire-smoke.cjs` 可以单独验证网页回复识别，覆盖 JSON 批量、三行命令及含代码示例的普通回答。

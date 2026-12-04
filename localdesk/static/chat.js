@@ -159,13 +159,15 @@ const ChatView = (() => {
     return parent;
   }
   const toolIcons = {context:"book",list:"folder",search:"search",read:"book",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
-  const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",interrupted:"运行已中止",error:"未成功",expired:"已过期",stopped:"已停止"};
+  const states = {queued:"待执行",pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",
+    interrupted:"运行已中止",error:"未成功",failed:"未成功",expired:"已过期",stopped:"已停止"};
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
     const exit = Number.isInteger(result?.exit_code) ? "退出码 " + result.exit_code : "";
     const timeout = result?.timeout_seconds ? `执行超时（${result.timeout_seconds} 秒）` : "执行超时";
     const reason = interrupted ? "运行已中止" : result?.timed_out ? timeout : "";
-    const authorization = result?.authorization === "allowlist" ? "白名单自动执行" : "";
+    const authorization = result?.authorization === "git" ? "Git 自动执行"
+      : result?.authorization === "allowlist" ? "白名单自动执行" : "";
     return [reason,exit,authorization].filter(Boolean).join(" · ") || states[state] || state;
   }
   function commandView(result, historyClipped=false) {
@@ -354,12 +356,17 @@ const ChatView = (() => {
     return disclosure;
   }
   function toolCard(row, bridge, loadSource) {
-    const card = node("details","tool-card"), summary = node("summary"), glyph = node("span","tool-icon");
+    const card = node("details","tool-card"), summary = node("summary","tool-summary"), glyph = node("span","tool-icon");
     glyph.append(icon(toolIcons[row.tool] || "file"));
     const badge = node("span","tool-status"), arrow = node("span","disclose"), body = node("div","tool-body");
     badge.dataset.state = row.state;
     let result;
     try { result = JSON.parse(row.result).result; } catch { /* A shortened result remains available as plain text. */ }
+    let title = row.title || row.tool;
+    if (row.tool === "read" && title === "read") {
+      title = typeof result?.path === "string" ? "读取文件 · " + result.path
+        : Array.isArray(result?.files) ? "批量读取文件" : "读取文件";
+    }
     const error = row.tool_error || row.command_error;
     const entries = Array.isArray(result?.entries) ? result.entries : null;
     const listed = row.state === "executed" && (row.tool === "list" || (row.tool === "context" && entries));
@@ -373,9 +380,9 @@ const ChatView = (() => {
       : row.tool === "ask_user" && row.state === "executed" ? "已回答"
       : row.tool === "ask_user" && row.state === "cancelled" ? "已取消"
       : processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
-    badge.append(icon(row.state === "executed" ? "check" : error || row.state === "error" ? "warning" : "clock"), status);
+    badge.append(icon(row.state === "executed" ? "check" : error || ["error","failed"].includes(row.state) ? "warning" : "clock"), status);
     arrow.append(icon("chevron"));
-    summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
+    summary.append(glyph,node("span","tool-name",reviewText(title)),badge,arrow);
     card.append(summary,body);
     if (row.detail && !listed && !error && row.tool !== "ask_user") {
       const output = node("pre","output");

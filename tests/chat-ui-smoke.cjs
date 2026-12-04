@@ -450,6 +450,31 @@ async function run() {
       return question;
     }
     await api("policy",{mode:"all"});
+    const gitAuto = page.getByRole("checkbox",{name:"自动执行 Git 命令",exact:true});
+    await gitAuto.waitFor();
+    assert.equal(await gitAuto.isChecked(),false);
+    await gitAuto.check();
+    await page.getByText("已开启 Git 自动执行",{exact:true}).waitFor();
+    assert.equal((await api("session",{})).git_auto,true);
+    const gitQuestion = await ask("在一个批次中查看 Git 版本和项目目录");
+    const gitBatch = JSON.stringify([
+      {tool:"command",args:{command:"git --version && git --version"}},
+      {tool:"list",args:{path:"."}}
+    ]);
+    const gitReply = await peer("request",{id:"git-auto-batch",text:gitBatch});
+    assert.equal(gitReply.state,"done");
+    const [gitReceipt, gitBatchListing] = JSON.parse(gitReply.reply).results.map(packet=>packet.result);
+    assert.equal(gitReceipt.authorization,"git");
+    assert.equal(gitReceipt.exit_code,0);
+    assert.equal((gitReceipt.output.match(/git version/g) || []).length,2);
+    assert(gitBatchListing.entries.some(entry=>entry.name === "资料"));
+    await feed.locator('[data-tool="command"] .tool-status').filter({hasText:"Git 自动执行"}).waitFor();
+    await peer("ack",{id:"git-auto-batch"});
+    await peer("answer",{id:gitQuestion,text:"已查看 Git 版本和项目目录。"});
+    await gitAuto.uncheck();
+    await page.getByText("已关闭 Git 自动执行",{exact:true}).waitFor();
+    assert.equal((await api("session",{})).git_auto,false);
+
     const allowlistPanel = page.locator("#allowlist-settings");
     const allowlistRows = page.locator("#allowlist-list");
     const allowlistCommand = "git --version";

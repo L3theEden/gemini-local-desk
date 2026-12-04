@@ -13,6 +13,7 @@ const media = matchMedia("(max-width:760px)");
 let ready = false, task = "", changingPolicy = false, localOffline = false;
 let mode = "ask", source = null, macAvailable = false, paired = false, bridge = null;
 let allowlist = [], allowlistBusy = false;
+let gitAuto = false, changingGitAuto = false;
 let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
@@ -23,7 +24,7 @@ let submittedManualDraft = null, noticeCommandId = null;
 const browserEventLimit = 48;
 const browserEvents = [];
 const apiOperations = new Set([
-  "session","overview","preview","execute","cancel","policy","chat/history","chat/send",
+  "session","overview","preview","execute","cancel","policy","git-auto","chat/history","chat/send",
   "bridge/start","bridge/stop","bridge/resume","bridge/pair/begin","bridge/pair/finish",
   "bridge/classify","bridge/request","bridge/status","bridge/ack","bridge/delivered",
   "bridge/answer","bridge/activity","command/result","command/stop","questions/pending",
@@ -195,6 +196,7 @@ function connection(state,text) { $("connection").dataset.state = state; $("conn
 function report(error, prefix="", action="", commandId=null) {
   if ([401,403].includes(error.status)) {
     ready = false; bridge = null; resumableMac = null; activeCommand = null; lastError = "";
+    gitAuto = false;
     rememberManualCommand(null);
     rememberManualQuestion(null);
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
@@ -291,6 +293,9 @@ function controls() {
   start.textContent = continueMac ? (input ? "在新的空白聊天中发送草稿" : "连接新的空白聊天") : (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
   $("policy-options").disabled = locked || changingPolicy;
+  const gitOption = $("git-auto");
+  if (!changingGitAuto) gitOption.checked = gitAuto;
+  gitOption.disabled = locked || changingGitAuto || changingPolicy || (mode !== "all" && !gitAuto);
   const allowlistLocked = locked || allowlistBusy;
   $("allowlist-entry").disabled = $("allowlist-cwd").disabled = allowlistLocked;
   $("allowlist-add").disabled = allowlistLocked || !$("allowlist-entry").value.trim();
@@ -300,7 +305,7 @@ function controls() {
     ask:"每次批准后才读取、修改项目或运行命令。",
     read:"自动读取项目文件。修改文件和运行命令前逐条确认。",
     write:"自动读写项目文件。命名任务和临时命令执行前逐条确认。",
-    all:"自动执行文件操作与已登记的命名任务。聊天中的临时命令命中本项目白名单时自动执行，其余逐条批准。"
+    all:"自动执行文件操作与已登记的命名任务。聊天中的命令按本项目白名单或已开启的 Git 授权自动执行，其余逐条批准。"
   }[mode];
   if (!changingPolicy) {
     for (const radio of document.querySelectorAll("input[name=policy]")) radio.checked = mode === radio.value;
@@ -321,7 +326,8 @@ function controls() {
   review.hidden = !ticket || (ticket.tool === "command" && activeCommand?.id === ticket.id);
   $("command-active").hidden = !activeCommand;
   const stopping = !!activeCommand && (activeCommand.stopping || stoppingId === activeCommand.id);
-  const commandLabel = activeCommand?.authorization === "allowlist" ? "正在按白名单执行临时命令…" : "临时命令已批准，等待执行结果…";
+  const commandLabel = activeCommand?.authorization === "git" ? "正在自动执行 Git 命令…"
+    : activeCommand?.authorization === "allowlist" ? "正在按白名单执行临时命令…" : "临时命令已批准，等待执行结果…";
   $("command-progress").textContent = stopping ? "正在中止临时命令…" : commandLabel;
   $("command-stop").disabled = locked || !activeCommand || stopping;
 }
@@ -383,6 +389,7 @@ function applyOverview(data) {
   // of truth when the original HTTP reply was lost.
   if (bridge) {uncertainResume = null; $("resume-banner-status").textContent = $("resume-panel-status").textContent = "";}
   if (!changingPolicy && data.mode) mode = data.mode;
+  if (!changingGitAuto) gitAuto = data.git_auto === true;
   // Rebuild rows only when the list actually changed so the 1.2 s poll
   // never steals focus from the add form.
   if (!allowlistBusy && Array.isArray(data.allowlist) && JSON.stringify(data.allowlist) !== JSON.stringify(allowlist)) {
@@ -731,6 +738,16 @@ $("policy-options").addEventListener("change",async e => {
   try {mode = (await api("policy",{mode:requested})).mode; feedback("工具权限已更新");}
   catch (err) {report(err);}
   finally {changingPolicy = false; ++generation; controls(); await refresh();}
+});
+$("git-auto").addEventListener("change",async e => {
+  if (!ready || localOffline || changingGitAuto || changingPolicy) return;
+  const enabled = e.target.checked;
+  changingGitAuto = true; ++generation; controls();
+  try {
+    gitAuto = (await api("git-auto",{enabled})).git_auto === true;
+    feedback(gitAuto ? "已开启 Git 自动执行" : "已关闭 Git 自动执行");
+  } catch (err) {report(err);}
+  finally {changingGitAuto = false; ++generation; controls(); await refresh();}
 });
 async function copyText(text) {
   if (!text) return;

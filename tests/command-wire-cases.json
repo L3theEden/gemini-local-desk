@@ -245,7 +245,8 @@
   {
     "name": "two-blocks",
     "text": "LOCALDESK_COMMAND_V1\n{}\necho x\nLOCALDESK_COMMAND_V1\n{}\necho x",
-    "kind": "ordinary"
+    "kind": "error",
+    "contains": "同一条回复包含多条命令"
   },
   {
     "name": "quoted",
@@ -400,6 +401,35 @@
   {
     "name": "ax-fenced-fourth-line-after-blank",
     "text": "```text\nLOCALDESK_COMMAND_V1\n{}\ngrep -n 'check' README.md  \n\n# do something else\n```",
+    "kind": "ordinary"
+  },
+  {
+    "name": "ax-duplicate-git-command",
+    "text": "LOCALDESK_COMMAND_V1\n{\"cwd\":\".\"}\ngit show --format=%h --no-patch HEAD\n\nLOCALDESK_COMMAND_V1\n{\"cwd\":\".\"}\ngit show --format=%h --no-patch HEAD\n",
+    "kind": "error",
+    "contains": "同一条回复包含多条命令"
+  },
+  {
+    "name": "ax-consecutive-command-fences",
+    "text": "```text\r\nLOCALDESK_COMMAND_V1\r\n{}\r\ngit show --no-patch HEAD  \r\n```\r\n\r\n```plaintext\r\nLOCALDESK_COMMAND_V1\r\n{}\r\ngit status --short\r\n```",
+    "kind": "error",
+    "contains": "同一条回复包含多条命令"
+  },
+  {
+    "name": "ax-multiple-commands-in-one-fence",
+    "text": "```text\nLOCALDESK_COMMAND_V1\n{}\ngit show --no-patch HEAD\nLOCALDESK_COMMAND_V1\n{}\ngit status --short\n```",
+    "kind": "error",
+    "contains": "同一条回复包含多条命令"
+  },
+  {
+    "name": "one-valid-frame-and-one-with-invalid-metadata",
+    "text": "LOCALDESK_COMMAND_V1\n{}\ngit show --no-patch HEAD\n\nLOCALDESK_COMMAND_V1\n{timeout: 30}\ngit status --short",
+    "kind": "error",
+    "contains": "同一条回复包含多条命令"
+  },
+  {
+    "name": "multiple-command-blocks-with-prose",
+    "text": "```text\nLOCALDESK_COMMAND_V1\n{}\ngit show --no-patch HEAD\n```\n这是另一段命令示例。\n```text\nLOCALDESK_COMMAND_V1\n{}\ngit status --short\n```",
     "kind": "ordinary"
   }
 ]

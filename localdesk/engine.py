@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from . import context as project_context
 from . import search
 from .allowlist import literal_argv
+from .git_command import git_commands
 
 MAX_FILE = 128 * 1024
 MAX_READ = 32 * 1024
@@ -119,10 +120,10 @@ def _open_regular_file(base, fd, name, revision=None, *, buffering=-1):
         raise ValueError("文件已变化，请重新预览。")
 
 
-def _read_file(base, fd, name, *, max_bytes=MAX_FILE):
-    with _open_regular_file(base, fd, name) as (stream, first):
-        if first.st_size > MAX_FILE:
-            raise ValueError("仅支持 128 KiB 以内的 UTF-8 文本。")
+def _read_file(base, fd, name, *, max_bytes=MAX_FILE, revision=None):
+    with _open_regular_file(base, fd, name, revision) as (stream, first):
+        if first.st_size > max_bytes:
+            raise ValueError(f"仅支持 {max_bytes // 1024} KiB 以内的 UTF-8 文本。")
         if first.st_size > max_bytes:
             raise ValueError("文件已变化，请重新预览。")
         data = stream.read(max_bytes + 1)
@@ -224,14 +225,23 @@ def _diff(path, before, after, new_file):
 
 
 def _page(content, plan):
-    lines = io.StringIO(content).readlines()
     byte_budget = min(MAX_READ, plan.limit_bytes)
     offset = plan.start - 1
+    total_lines = content.count("\n") + int(bool(content) and not content.endswith("\n"))
+    position = 0
+    for _ in range(offset if offset < total_lines else 0):
+        position = content.find("\n", position) + 1
+    page_start = position
     used = 0
     selected = []
     byte_limit = False
     clipped_line = False
-    for line in lines[offset:offset + plan.limit]:
+    for _ in range(min(plan.limit, total_lines - offset)):
+        newline = content.find("\n", position)
+        end = len(content) if newline < 0 else newline + 1
+        # At least one byte per character. Keep even a multi-megabyte line's
+        # temporary encoding bounded by the return budget plus one character.
+        line = content[position:min(end, position + byte_budget - used + 1)]
         encoded = line.encode("utf-8")
         if used + len(encoded) > byte_budget:
             byte_limit = True
@@ -241,14 +251,15 @@ def _page(content, plan):
             break
         selected.append(line)
         used += len(encoded)
+        position = end
     next_offset = offset + len(selected)
-    more = next_offset < len(lines)
-    result = {"path": plan.path, "start": plan.start, "total_lines": len(lines),
+    more = next_offset < total_lines
+    result = {"path": plan.path, "start": plan.start, "total_lines": total_lines,
               "text": "".join(selected), "byte_limit_reached": byte_limit,
               "line_truncated": clipped_line, "more_lines": more,
               "next_start": next_offset + 1 if more else None}
     if clipped_line:
-        preceding_bytes = sum(len(line.encode("utf-8")) for line in lines[:offset])
+        preceding_bytes = len(content[:page_start].encode("utf-8"))
         result["next_offset_bytes"] = preceding_bytes + len(selected[0].encode("utf-8"))
         result["version"] = _read_version(plan.revision)
     return result
@@ -296,6 +307,7 @@ class _Plan:
     task: str = ""
     argv: tuple = ()
     program_identity: tuple = ()
+    git_steps: tuple = ()
     original_digest: bytes = b""
     shell: str = ""
     timeout_seconds: int | None = None
@@ -320,38 +332,40 @@ def _read_error(exc):
     return str(exc)
 
 
-def _preview_read(path, args, base, fd, name):
-    version = args.get("version")
-    byte_mode = any(key in args for key in ("offset_bytes", "limit_bytes", "version"))
+_READ_FIELDS = {"path", "start", "limit", "max_lines", "offset_bytes", "limit_bytes", "version"}
+_BYTE_READ_FIELDS = {"offset_bytes", "limit_bytes", "version"}
+
+
+def _read_args(args):
+    if not isinstance(args, dict):
+        raise ValueError("read 的 args 必须是对象。")
+    extra = set(args) - _READ_FIELDS
+    if extra:
+        names = sorted(key for key in extra if isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,32}", key))
+        label = f"（{'、'.join(names[:4])}）" if names else ""
+        raise ValueError(f"read 含未知参数{label}。按行使用 path、start、limit，按字节使用 path、offset_bytes、limit_bytes、version。")
+    if "max_lines" in args:
+        if "limit" in args:
+            raise ValueError("read 的 limit 与 max_lines 含义相同，请只使用 limit。")
+        args = dict(args)
+        args["limit"] = args.pop("max_lines")
+    return args
+
+
+def _read_plan(path, args):
+    byte_mode = bool(_BYTE_READ_FIELDS.intersection(args))
     if byte_mode:
         if "offset_bytes" not in args or "start" in args or "limit" in args:
             raise ValueError("按字节读取需要 offset_bytes，可选 limit_bytes 和 version，不能与 start 或 limit 混用。")
+        version = args.get("version")
         if "version" in args and (not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version)):
             raise ValueError("version 必须是上一页返回的版本。")
         offset = _integer(args["offset_bytes"], 0, MAX_RANGE_FILE, "offset_bytes")
         limit = _integer(args.get("limit_bytes", MAX_READ), 1, MAX_READ, "limit_bytes")
-    else:
-        start = _integer(args.get("start", 1), 1, MAX_FILE + 1, "start")
-        limit = _integer(args.get("limit", 200), 1, 1000, "limit")
-
-    st = os.stat(base / name, dir_fd=fd, follow_symlinks=False)
-    if not _regular(st):
-        raise ValueError("只可读取普通文件，链接和特殊文件受保护。")
-    if version is not None and version != _read_version(_stamp(st)):
-        raise ValueError("文件在两次读取间已变化，请从 offset_bytes=0 重新读取并使用新版本。")
-    if st.st_size > MAX_RANGE_FILE:
-        raise ValueError("只可读取 8 MiB 以内的 UTF-8 文本。")
-    if byte_mode:
-        if offset > st.st_size:
-            raise ValueError(f"offset_bytes 超过文件末尾（{st.st_size} 字节）。")
-        detail = f"从字节偏移 {offset} 起读取至多 {limit} 字节。"
-        plan = _Plan("read", path, revision=_stamp(st), offset_bytes=offset, limit_bytes=limit)
-    else:
-        if st.st_size > MAX_FILE:
-            raise ValueError("按行读取仅支持 128 KiB 以内的文本，请用 offset_bytes: 0 开始按字节分页读取。")
-        detail = f"从第 {start} 行起读取至多 {limit} 行。"
-        plan = _Plan("read", path, start, limit, revision=_stamp(st))
-    return {"title": f"读取文件 · {path}", "detail": detail}, plan
+        return _Plan("read", path, offset_bytes=offset, limit_bytes=limit)
+    start = _integer(args.get("start", 1), 1, MAX_RANGE_FILE + 1, "start")
+    limit = _integer(args.get("limit", 200), 1, 1000, "limit")
+    return _Plan("read", path, start, limit)
 
 
 def first_invisible_character(value):
@@ -418,23 +432,50 @@ sys.exit(subprocess.call(args, executable=shell))
 """
 
 
-_ENTER_DIRECT_DIRECTORY = """\
+_PREPARE_DIRECT_DIRECTORY = """\
 import os, subprocess, sys
 fd, device, inode, program_device, program_inode, program_mtime, program_size = map(int, sys.argv[1:8])
-argv = sys.argv[8:]
 if fd != -1:
     os.fchdir(fd)
     os.close(fd)
 cwd = os.stat(os.getcwd())
 if (cwd.st_dev, cwd.st_ino) != (device, inode):
     sys.exit("Working directory changed after approval.")
-program = os.stat(argv[0])
-if (program.st_dev, program.st_ino, program.st_mtime_ns, program.st_size) != (program_device, program_inode, program_mtime, program_size):
-    sys.exit("Executable changed after approval.")
+def check_program(path):
+    program = os.stat(path)
+    actual = (program.st_dev, program.st_ino, program.st_mtime_ns, program.st_size)
+    if actual != (program_device, program_inode, program_mtime, program_size):
+        sys.exit("Executable changed after approval.")
+"""
+
+_ENTER_DIRECT_DIRECTORY = _PREPARE_DIRECT_DIRECTORY + """\
+argv = sys.argv[8:]
+check_program(argv[0])
 if os.name == "posix":
     os.execv(argv[0], argv)
 sys.exit(subprocess.call(argv, executable=argv[0], shell=False))
 """
+
+# One supervising process keeps the existing output limit, time limit and
+# cancellation active across the entire Git-only chain.
+_ENTER_GIT_DIRECTORY = _PREPARE_DIRECT_DIRECTORY + """\
+import json
+program, root_parent, encoded_steps = sys.argv[8:]
+for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_EXEC_PATH"):
+    os.environ.pop(name, None)
+os.environ["GIT_CEILING_DIRECTORIES"] = root_parent
+for args in json.loads(encoded_steps):
+    check_program(program)
+    code = subprocess.call([program, "--no-pager", *args], executable=program, shell=False)
+    if code:
+        sys.exit(code)
+"""
+
+
+def _program_identity(path):
+    st = Path(path).stat()
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _task_argv(argv, root, *, direct=False):
@@ -543,10 +584,12 @@ class Engine:
         tool, args = request["tool"], request["args"]
         if tool == "search":
             return search.prepare(args)
-        if tool == "read" and isinstance(args, dict) and "files" in args:
-            return self._preview_read_batch(args)
+        if tool == "read":
+            if isinstance(args, dict) and "files" in args:
+                return self._preview_read_batch(args)
+            args = _read_args(args)
+            return self._preview_file_read(_read_plan(_relative(args.get("path")), args), args.get("version"))
         fields = {"context": set(), "mkdir": {"path"}, "list": {"path", "limit", "offset"},
-                  "read": {"path", "start", "limit", "offset_bytes", "limit_bytes", "version"},
                   "write": {"path", "content"}, "edit": {"path", "old_text", "new_text", "edits"}, "run": {"task"},
                   "command": {"command", "cwd", "timeout_seconds"}}
         if not isinstance(tool, str) or tool not in fields:
@@ -598,8 +641,6 @@ class Engine:
                     raise ValueError("目标已存在，请选择新的目录名。")
                 return ({"title": f"新建目录 · {path}", "detail": "在现有父目录中新建一个空目录。"},
                         _Plan(tool, path, revision=(parent.st_dev, parent.st_ino)))
-            if tool == "read":
-                return _preview_read(path, args, base, fd, parts[-1])
             parent = os.fstat(fd) if fd is not None else base.stat()
             if missing:
                 before, revision = "", None
@@ -627,6 +668,25 @@ class Engine:
                       parent_identity=(parent.st_dev, parent.st_ino), missing_parents=tuple(missing or ()),
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
 
+    def _preview_file_read(self, plan, version):
+        parts = PurePosixPath(plan.path).parts
+        with self._directory(parts[:-1]) as (base, fd):
+            st = os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
+        if not _regular(st):
+            raise ValueError("只可读取普通文件，链接和特殊文件受保护。")
+        revision = _stamp(st)
+        if version is not None and version != _read_version(revision):
+            raise ValueError("文件在两次读取间已变化，请从 offset_bytes=0 重新读取并使用新版本。")
+        if st.st_size > MAX_RANGE_FILE:
+            raise ValueError("只可读取 8 MiB 以内的 UTF-8 文本。")
+        if plan.offset_bytes is not None:
+            if plan.offset_bytes > st.st_size:
+                raise ValueError(f"offset_bytes 超过文件末尾（{st.st_size} 字节）。")
+            detail = f"从字节偏移 {plan.offset_bytes} 起读取至多 {plan.limit_bytes} 字节。"
+        else:
+            detail = f"从第 {plan.start} 行起读取至多 {plan.limit} 行。"
+        return {"title": f"读取文件 · {plan.path}", "detail": detail}, replace(plan, revision=revision)
+
     def _preview_read_batch(self, args):
         if not isinstance(args, dict) or set(args) != {"files"}:
             raise ValueError("批量读取只接受 files 列表。")
@@ -635,21 +695,21 @@ class Engine:
             raise ValueError("files 应包含 1 至 8 项。")
         entries, details = [], []
         for item in files:
-            req = {"path": item} if isinstance(item, str) else item
-            if not isinstance(req, dict) or set(req) - {"path", "start", "limit"}:
-                raise ValueError("每项需要文件路径，可选 start 和 limit。")
-            path = _relative(req.get("path"))
-            start = _integer(req.get("start", 1), 1, MAX_FILE + 1, "start")
-            limit = _integer(req.get("limit", 40), 1, 1000, "limit")
-            description = f"{path} · 第 {start} 行起，最多 {limit} 行"
+            request = _read_args({"path": item} if isinstance(item, str) else item)
+            path = _relative(request.get("path"))
+            if not _BYTE_READ_FIELDS.intersection(request):
+                request = {"limit": 40, **request}
+            plan = _read_plan(path, request)
+            plan = replace(plan, limit_bytes=min(plan.limit_bytes, MAX_READ // len(files)))
             try:
-                _, plan = self.preview({"tool": "read", "args": {"path": path, "start": start, "limit": limit}})
-                entries.append((path, replace(plan, limit_bytes=MAX_READ // len(files)), None))
+                public, plan = self._preview_file_read(plan, request.get("version"))
+                entries.append((path, plan, None))
+                description = public["detail"]
             except (ValueError, OSError) as exc:
                 error = _read_error(exc)
                 entries.append((path, None, error))
-                description += " · " + error
-            details.append(description)
+                description = error
+            details.append(f"{path} · {description}")
         return {"title": f"批量读取 · {len(files)} 项", "detail": "\n".join(details)}, _ReadBatch(tuple(entries))
 
     def bind_direct_command(self, plan):
@@ -657,8 +717,18 @@ class Engine:
         if plan.tool != "command":
             raise ValueError("只有临时命令可加入命令白名单。")
         argv = _task_argv(literal_argv(plan.content), self.root, direct=True)
-        st = Path(argv[0]).stat()
-        return replace(plan, argv=argv, program_identity=(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size))
+        return replace(plan, argv=argv, program_identity=_program_identity(argv[0]))
+
+    def git_program(self):
+        path, = _task_argv(("git",), self.root, direct=True)
+        return path, _program_identity(path)
+
+    def bind_git_command(self, plan, program):
+        if plan.tool != "command" or os.pathsep in str(self.root.parent):
+            raise ValueError("该请求不能按 Git 授权自动执行。")
+        path, identity = program
+        steps = git_commands(plan.content, windows=not POSIX)
+        return replace(plan, argv=(path,), program_identity=identity, git_steps=steps)
 
     @staticmethod
     def command_rule(plan):
@@ -696,7 +766,11 @@ class Engine:
                 if plan.argv:
                     directory = -1 if fd is None else fd
                     identity = (directory, *plan.revision, *plan.program_identity)
-                    args = [_ENTER_DIRECT_DIRECTORY, *map(str, identity), *plan.argv]
+                    if plan.git_steps:
+                        args = [_ENTER_GIT_DIRECTORY, *map(str, identity), plan.argv[0],
+                                str(self.root.parent), json.dumps(plan.git_steps)]
+                    else:
+                        args = [_ENTER_DIRECT_DIRECTORY, *map(str, identity), *plan.argv]
                     cwd, pass_fds = (base, ()) if fd is None else (None, (fd,))
                 elif fd is not None:
                     args = [_ENTER_POSIX_DIRECTORY, str(fd), plan.shell, plan.content]
@@ -736,9 +810,7 @@ class Engine:
             if plan.tool == "read":
                 if plan.offset_bytes is not None:
                     return _byte_page(base, fd, parts[-1], plan)
-                content, revision = _read_file(base, fd, parts[-1])
-                if revision != plan.revision:
-                    raise ValueError("文件自预览后已变化，请重新预览。")
+                content, _ = _read_file(base, fd, parts[-1], max_bytes=MAX_RANGE_FILE, revision=plan.revision)
                 return _page(content, plan)
         raise ValueError("无效的操作预览。")
 

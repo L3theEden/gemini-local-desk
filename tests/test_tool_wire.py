@@ -7,6 +7,7 @@ from localdesk.protocol import (
     followup, instructions, pairing_instructions, parse_bridge_request, parse_request,
     result_command_fingerprints, result_tool_fingerprints, tool_fingerprint, tool_help,
 )
+from localdesk.relay import Bridge
 
 
 CASES = json.loads(Path(__file__).with_name("tool-wire-cases.json").read_text(encoding="utf-8"))
@@ -14,22 +15,57 @@ TOOLS = {"context", "list", "read", "search", "write", "edit", "mkdir", "run", "
 
 
 class ToolWireTests(unittest.TestCase):
-    def test_default_guides_only_expand_common_tools_and_link_to_optional_help(self):
+    def test_connection_guides_list_all_tool_arguments_and_keep_followups_short(self):
         question = "核对正文"
         startup = instructions([], question=question)
         reminder = followup(question, [])
         pair = pairing_instructions([], "GLD-SAMPLE")
-        for text in (startup, pair):
+        manual = instructions([], manual=True)
+        expected = {
+            "context": ("{}",), "list": ("{path?,limit?,offset?}", "next_offset"),
+            "search": ("{mode?,query?,glob?,path?,case_sensitive?,limit?,offset?}", "省略 query", "next_offset"),
+            "read": ("{path,start?,limit?}", "{path,offset_bytes,limit_bytes?,version?}", "{files:[...]}",
+                     "next_offset_bytes", "next_start"),
+            "edit": ("{path,old_text,new_text}", "edits:[{old_text,new_text}"), "write": ("{path,content}",),
+            "mkdir": ("{path}",), "ask_user": ("{questions:[{id,question,options,multiple?}",),
+            "run": ("{task}", "当前未配置任务"), "tool_help": ("{}", "{tool}"),
+        }
+        self.assertEqual(set(expected) | {"command"}, TOOLS)
+        for text in (startup, pair, manual):
             self.assertLess(len(text), 1600)
-            for name in ("context", "list", "search", "read", "edit", "write"):
-                self.assertIn('"tool":"' + name + '"', text)
-            for name in ("ask_user", "mkdir", "run", "find", "grep", "read_many"):
-                self.assertNotIn(f'"tool":"{name}","args":', text)
+            for name, snippets in expected.items():
+                line, = [row for row in text.splitlines() if row.startswith(name + " ")]
+                for snippet in snippets:
+                    self.assertIn(snippet, line)
+            for old in ("find", "grep", "read_many"):
+                self.assertFalse(any(row.startswith(old + " ") for row in text.splitlines()))
+            self.assertIn('"tool":"read","args":{"path":"README.md","start":1,"limit":40}', text)
             self.assertIn('"tool":"tool_help","args":', text)
+            self.assertIn("只发一个三行命令块", text)
+            self.assertIn("用 && 串联写在第三行", text)
+            self.assertIn("等上一条 result 回传后再发", text)
+            self.assertNotIn("result.results", text)
+        for text in (startup, pair):
+            self.assertIn("顶层 results 数组", text)
+            self.assertIn('批内命令用 {"tool":"command","args":{"command":', text)
+        self.assertIn("手动传递请逐条发送", manual)
+        self.assertNotIn("批内命令", manual)
+        self.assertNotIn("当前未配置任务", instructions(["verify"]))
         self.assertLess(len(reminder), 600)
+        self.assertNotIn("read {path", reminder)
+        self.assertIn("行数用 limit", reminder)
         self.assertEqual(reminder.split("\n\n")[-1], question)
         self.assertEqual(reminder.count("\n\n"), 1)
         self.assertTrue(pair.endswith("\nGLD-SAMPLE"))
+
+    def test_batch_repair_requires_a_standalone_tool_reply(self):
+        malformed = '[{"tool":"read","args":{"path":"README.md"}},]'
+        for text in (malformed, f"```json\n{malformed}\n```"):
+            with self.subTest(text=text):
+                self.assertEqual(classify_bridge_message(text)["tool"], "batch")
+        for text in ("[]", '[{"result":{"tool":"read"}}]', '["example"]', f"示例：\n{malformed}"):
+            with self.subTest(text=text):
+                self.assertEqual(classify_bridge_message(text), {"kind": "answer"})
 
     def test_help_examples_and_batched_read_use_the_same_tool_name(self):
         names = {entry["name"] for entry in tool_help({}, [])["tools"]}
@@ -134,6 +170,23 @@ class ToolWireTests(unittest.TestCase):
         self.assertIsNotNone(tool_fingerprint(invalid))
         self.assertEqual(result_command_fingerprints({"tool":"command","output":invalid}), set())
         self.assertEqual(result_tool_fingerprints({"tool":"command","output":invalid}), {tool_fingerprint(invalid)})
+
+    def test_complete_duplicate_command_echo_is_answer_even_when_rendered_as_code(self):
+        frame = 'LOCALDESK_COMMAND_V1\n{}\ngit show --format="%h %s" HEAD  '
+        raw = frame + "\r\n\r\n" + frame
+        fenced = "\n\n".join("```text\n" + part + "\n```" for part in (frame, frame))
+        self.assertIsNone(command_fingerprint(raw))
+        self.assertIsNotNone(tool_fingerprint(raw))
+        self.assertEqual(tool_fingerprint(raw), tool_fingerprint(fenced))
+        bridge = Bridge("mac")
+        self.assertEqual(bridge.classify(fenced)["kind"], "command_error")
+        bridge.echoed_requests = result_tool_fingerprints({"tool": "read", "text": raw})
+        bridge.echo_turn = bridge.chat.sequence
+        self.assertEqual(bridge.classify(fenced), {"kind": "answer"})
+
+        prose = "这是工具格式示例。\n" + raw
+        self.assertEqual(classify_bridge_message(prose), {"kind": "answer"})
+        self.assertIsNone(tool_fingerprint(prose))
 
     def test_raw_surrogates_in_strings_and_keys_never_escape_in_errors(self):
         for text in ('{"tool":"read","args":{"path":"\ud800"}}',

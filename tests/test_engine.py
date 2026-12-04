@@ -247,7 +247,7 @@ class EngineTests(unittest.TestCase):
         self.assertFalse((outside / "absent").exists())
 
     def test_invalid_size_binary_and_arguments(self):
-        for data in [b"hello\0", b"\xff", b"x" * (engine.MAX_FILE + 1)]:
+        for data in [b"hello\0", b"\xff", b"x" * (engine.MAX_RANGE_FILE + 1)]:
             (self.root / "invalid").write_bytes(data)
             with self.assertRaises(ValueError):
                 self.execute("read", path="invalid")

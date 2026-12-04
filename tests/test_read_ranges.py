@@ -87,7 +87,7 @@ class ReadRangeTests(unittest.TestCase):
         with self.file.open("wb") as stream:
             stream.seek(engine.MAX_RANGE_FILE - 4)
             stream.write(b"done")
-        with self.assertRaisesRegex(ValueError, "offset_bytes"):
+        with self.assertRaisesRegex(ValueError, "二进制"):
             self.read()
         for tool, args in [("write", {"content": "new"}), ("edit", {"old_text": "done", "new_text": "ok"})]:
             with self.subTest(tool=tool), self.assertRaises(ValueError):
@@ -111,6 +111,35 @@ class ReadRangeTests(unittest.TestCase):
             stream.write(b"!")
         with self.assertRaisesRegex(ValueError, "8 MiB"):
             self.preview(offset_bytes=0)
+        with self.assertRaisesRegex(ValueError, "8 MiB"):
+            self.preview(start=1)
+
+    def test_line_and_byte_reads_can_share_a_batch_with_missing_files(self):
+        heading = "第一行\n第二行\n第三行\n"
+        content = heading + "更多内容\n" * 35000
+        self.file.write_bytes(content.encode())
+        self.assertGreater(self.file.stat().st_size, engine.MAX_FILE)
+        single = self.read(start=2, max_lines=1)
+        self.assertEqual((single["text"], single["total_lines"], single["next_start"]), ("第二行\n", 35003, 3))
+        with self.assertRaisesRegex(ValueError, "含义相同"):
+            self.preview(limit=1, max_lines=2)
+        with self.assertRaisesRegex(ValueError, "unknown_key"):
+            self.preview(unknown_key=1)
+
+        _, pending = self.engine.preview({"tool": "read", "args": {"files": [
+            {"path": "report.txt", "offset_bytes": 0, "limit_bytes": 32},
+            {"path": "missing.txt", "offset_bytes": 0},
+            {"path": "report.txt", "start": 3, "max_lines": 1},
+            {"path": "report.txt", "offset_bytes": 0, "limit_bytes": engine.MAX_READ},
+        ]}})
+        result = self.engine.execute(pending)
+        self.assertEqual(result["read_count"], 3)
+        first, bad, third, last = result["files"]
+        self.assertLessEqual(first["bytes_read"], 32)
+        self.assertEqual((bad["path"], third["text"]), ("missing.txt", "第三行\n"))
+        self.assertIn("不存在", bad["error"])
+        self.assertLessEqual(last["bytes_read"], engine.MAX_READ // 4)
+        self.assertEqual(last["next_offset_bytes"], last["bytes_read"])
 
     def test_binary_invalid_utf8_and_partial_invalid_trailing_character(self):
         for raw, size in [(b"a\x00", 2), (b"\xff", 1), (b"a\xe4\xff", 2),

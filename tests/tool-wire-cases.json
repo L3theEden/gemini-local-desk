@@ -185,8 +185,8 @@
     "kind": "answer"
   },
   {
-    "name": "array-of-requests",
-    "text": "[{\"tool\":\"read\",\"args\":{},}]",
+    "name": "array-of-results",
+    "text": "[{\"result\":{\"tool\":\"read\",\"text\":\"sample\"}}]",
     "kind": "answer"
   },
   {

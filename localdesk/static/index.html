@@ -63,6 +63,10 @@
           <label><input type="radio" name="policy" value="all"><span>全部允许</span></label>
         </fieldset>
         <p id="question-help" class="side-hint"></p>
+        <div class="git-auto-setting">
+          <label><input type="checkbox" id="git-auto" aria-describedby="git-auto-help" disabled><span>自动执行 Git 命令</span></label>
+          <p id="git-auto-help" class="side-hint">在「全部允许」模式下，对本次工作台中当前项目的已连接聊天生效。Git 命令可以修改仓库或推送变更。</p>
+        </div>
       </section>
       <details class="setting" id="allowlist-settings">
         <summary data-icon="terminal">命令白名单 <span class="disclose" data-icon="chevron"></span></summary>

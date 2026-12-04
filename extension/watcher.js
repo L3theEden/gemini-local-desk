@@ -276,6 +276,24 @@
     }
     return text;
   }
+  function noProseOutside(body, blocks) {
+    const originals = [...body.querySelectorAll("pre")];
+    const outside = body.cloneNode(true);
+    const copies = outside.querySelectorAll("pre");
+    const widgets = new Set();
+    for (const pre of blocks) {
+      const copy = copies[originals.indexOf(pre)];
+      const widget = copy.closest("code-block");
+      if (widget) widgets.add(widget);
+      copy.remove();
+    }
+    outside.querySelectorAll(excluded + ",[hidden]").forEach(el => el.remove());
+    for (const widget of widgets) {
+      if (/^(?:json|text|plaintext|plain)?$/i.test(widget.textContent.trim())) widget.remove();
+    }
+    return !outside.textContent.trim();
+  }
+  const wirePrefix = /^\s*(?:\{|\[\s*\{\s*"(?:tool|args)"\s*:|LOCALDESK_COMMAND_V1(?:\r?\n|$))/;
   function standaloneWireText(model) {
     if (!complete(model)) return null;
     const bodies = finalBodies(model);
@@ -284,25 +302,28 @@
     if (findVisible("table,blockquote,li", body).some(node => !node.closest(excluded))) return null;
     const blocks = findVisible("pre", body).filter(node => !node.closest(excluded));
     let text;
-    if (blocks.length === 1) {
-      const pre = blocks[0], code = pre.querySelector("code");
-      const language = code?.dataset.language || pre.dataset.language || pre.closest("code-block")?.dataset.language ||
-        [pre.className, code?.className].join(" ").match(/(?:^|\s)language-([\w+-]+)/i)?.[1];
-      if (language && !/^(json|text|plaintext|plain)$/i.test(language)) return null;
-      const outside = body.cloneNode(true);
-      const copy = outside.querySelectorAll("pre")[[...body.querySelectorAll("pre")].indexOf(pre)];
-      const widget = copy.closest("code-block");
-      copy.remove();
-      outside.querySelectorAll(excluded + ",[hidden]").forEach(el => el.remove());
-      if (widget && /^(?:json|text|plaintext|plain)?$/i.test(widget.textContent.trim())) widget.remove();
-      if (outside.textContent.trim()) return null;
-      text = plainMessage(code || pre);
-      if (text === null) return null;
-      if (!/^\s*(?:\{|LOCALDESK_COMMAND_V1(?:\r?\n|$))/.test(text)) return null;
-      if (language) text = "```" + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + "```";
-    } else if (!blocks.length) {
+    if (blocks.length) {
+      if (!noProseOutside(body, blocks)) return null;
+      const candidates = [];
+      for (const pre of blocks) {
+        const code = pre.querySelector("code");
+        const language = code?.dataset.language || pre.dataset.language || pre.closest("code-block")?.dataset.language ||
+          [pre.className, code?.className].join(" ").match(/(?:^|\s)language-([\w+-]+)/i)?.[1];
+        if (language && !/^(json|text|plaintext|plain)$/i.test(language)) return null;
+        const value = plainMessage(code || pre);
+        if (value === null) return null;
+        // Several independent blocks may only go to the server as a complete
+        // malformed command reply, never as a set of executable requests.
+        if (blocks.length > 1) {
+          if (/^json$/i.test(language || "") ||
+              !/^LOCALDESK_COMMAND_V1\r?\n[^\r\n]*\r?\n[^\r\n]+(?:\r?\n[ \t]*)*$/.test(value)) return null;
+        } else if (!wirePrefix.test(value)) return null;
+        candidates.push(language ? "```" + language + "\n" + value + (value.endsWith("\n") ? "" : "\n") + "```" : value);
+      }
+      text = candidates.join("\n\n");
+    } else {
       text = plainMessage(body);
-      if (text === null || !/^\s*(?:\{|```|LOCALDESK_COMMAND_V1(?:\r?\n|$))/.test(text)) return null;
+      if (text === null || (!wirePrefix.test(text) && !/^\s*```/.test(text))) return null;
     }
     return text && text.length <= 512 * 1024 ? text : null;
   }

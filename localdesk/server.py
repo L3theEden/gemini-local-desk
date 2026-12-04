@@ -14,7 +14,7 @@ from . import __version__, questions
 from .allowlist import Allowlist, COMMAND_PRESETS
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
 from .protocol import decode, followup, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
-from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
+from .relay import Bridge, GitGrant, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
 MAX_AUTO_COMMAND_SECONDS = 30
@@ -24,7 +24,13 @@ _ITEM_TITLES = {"tool_help": "查看工具说明", "context": "读取项目概�
 
 
 def _item_title(item):
-    return _ITEM_TITLES.get(item["tool"], item["tool"])
+    tool = item["tool"]
+    if tool == "read":
+        path = item["args"].get("path")
+        if isinstance(path, str) and path:
+            return f"读取文件 · {path[:240]}"
+        return "批量读取文件" if "files" in item["args"] else "读取文件"
+    return _ITEM_TITLES.get(tool, tool)
 
 
 def _compact_batch_result(result):
@@ -38,12 +44,32 @@ def _compact_batch_result(result):
                               if isinstance(item, dict) else item for item in files]
     if isinstance(compacted.get("text"), str):
         compacted["text"] = compacted["text"][:1024]
+    if isinstance(compacted.get("output"), str) and len(compacted["output"]) > 1024:
+        compacted["output"] = compacted["output"][-1024:]
+        compacted["output_truncated"] = True
     for field, count in (("entries", "entry_count"), ("matches", "match_count")):
         values = compacted.get(field)
         if isinstance(values, list):
             compacted[count] = len(values)
             del compacted[field]
     return compacted
+
+
+def _batch_receipt(result):
+    """Keep the execution status even when the batch has no room for output."""
+    keys = ("tool", "executed", "code", "exit_code", "timed_out", "cancelled", "authorization",
+            "allowlist_saved")
+    receipt = {key: result[key] for key in keys if key in result}
+    receipt["batch_truncated"] = True
+    if result.get("output") or result.get("output_truncated"):
+        receipt["output_truncated"] = True
+    if "error" in result:
+        receipt["error"] = "该项发生错误，详情见工作台。"
+    return receipt
+
+
+def _batch_item_size(result):
+    return len(json.dumps({"result": result}, ensure_ascii=False).encode("utf-8"))
 
 
 class DeskServer(ThreadingHTTPServer):
@@ -60,10 +86,11 @@ class DeskServer(ThreadingHTTPServer):
         self.diagnostics = Diagnostics()
         self.token = secrets.token_urlsafe(32)
         self.session_info = {"workspace": str(root), "tasks": sorted(tasks),
-                             "version": __version__, "prompt": instructions(tasks)}
+                             "version": __version__, "prompt": instructions(tasks, manual=True)}
         self.pending = {}
         self.question_receipts = {}
         self.mode = "ask"
+        self.git_grant = None
         self.allowlist = Allowlist(allowlist_path)
         self.allowlist_revision = 0
         self.allowlist_presets = self._available_presets()
@@ -101,7 +128,7 @@ class DeskServer(ThreadingHTTPServer):
             return self._diagnostics_request(route, body)
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/allowlist/add": {"entry"}, "/api/allowlist/remove": {"entry"},
-                  "/api/allowlist/add-preset": {"preset"},
+                  "/api/allowlist/add-preset": {"preset"}, "/api/git-auto": {"enabled"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/exports/markdown": {"bridge", "id", "path"},
                   "/api/exports/source": {"bridge", "id"},
@@ -160,9 +187,10 @@ class DeskServer(ThreadingHTTPServer):
                 if self.active_command:
                     key, op = self.active_command
                     command = {"id": key, "stopping": op.cancel_event.is_set()}
-                    if op.automatic:
-                        command["authorization"] = "allowlist"
-                overview = {"mode": self.mode, **self._allowlist_overview(self.allowlist.entries()), "bridge": meta,
+                    if op.authorization:
+                        command["authorization"] = op.authorization
+                overview = {"mode": self.mode, "git_auto": self.git_grant is not None,
+                            **self._allowlist_overview(self.allowlist.entries()), "bridge": meta,
                             "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
@@ -185,6 +213,8 @@ class DeskServer(ThreadingHTTPServer):
                     self.mode = mode
                     self.allowlist_revision += 1
                 return {"mode": mode}
+            if route == "/api/git-auto":
+                return self._set_git_auto(body["enabled"])
             if route in ("/api/allowlist/add", "/api/allowlist/remove"):
                 return self._mutate_allowlist(body["entry"], body.get("cwd", "."), adding=route == "/api/allowlist/add")
             if route == "/api/allowlist/add-preset":
@@ -278,7 +308,8 @@ class DeskServer(ThreadingHTTPServer):
                 state = bridge.chat.phase(bridge) if bridge else "error" if self.bridge_error else "disconnected"
                 summary = {"bridge": bridge.kind if bridge else None,
                            "state": state,
-                           "mode": self.mode, "pending_approvals": len(self.pending),
+                           "mode": self.mode, "git_auto": self.git_grant is not None,
+                           "pending_approvals": len(self.pending),
                            "command_running": self.active_command is not None}
             finally:
                 self.work_lock.release()
@@ -526,6 +557,8 @@ class DeskServer(ThreadingHTTPServer):
     def _tool_help(self, args):
         result = tool_help(args, self.session_info["tasks"])
         if result.get("name") == "command" and self.mode == "all":
+            if self.git_grant is not None:
+                result["git_auto"] = "已授权单独的 Git 命令。可用 && 串联纯 Git 命令，混用 Shell 操作仍需审批。"
             registered = {entry["command"]: entry for entry in self.allowlist.entries() if entry["cwd"] == "."}
             active = [rule["command"] for _, _, rules in self.allowlist_presets.values() for rule in rules
                       if registered.get(rule["command"]) == rule]
@@ -544,7 +577,7 @@ class DeskServer(ThreadingHTTPServer):
         bridge.chat.tool(turn.entry, "queued", title=_item_title(items[0]))
         for item in items[1:]:
             row = bridge.chat.begin_tool(item["tool"])
-            bridge.chat.tool(row, "queued")
+            bridge.chat.tool(row, "queued", title=_item_title(item))
             turn.entries.append(row)
         return Operation(turn, "batch", bridge)
 
@@ -567,18 +600,15 @@ class DeskServer(ThreadingHTTPServer):
                 item = turn.items[index]
                 prepared = None
                 if item["tool"] == "command":
-                    # Reuse the single-command gate: allowlisted literals run
-                    # directly, everything else gets a per-item review card.
+                    # Batch commands share the same authorization and review as single commands.
                     try:
                         prepared = self._prepare(item, bridge, batch=(turn, index))
-                    except (ValueError, OSError) as exc:
-                        bridge.finish_batch_item(index, _item_title(item),
-                                                 {"tool": "command", "error": str(exc), "executed": False}, "error")
-                        turn.cursor = index + 1
-                        continue
                     except RequestError:
                         self._fail_remaining_batch(turn, bridge, index)
                         return turn.snapshot()
+                    except (ValueError, OSError) as exc:
+                        self._reject_batch_preview(turn, bridge, index, item, exc)
+                        continue
                     if isinstance(prepared, dict):
                         turn.preview = {**prepared, "index": index + 1, "total": len(turn.items)}
                         bridge.chat.tool(turn.entries[index], "pending", preview_id=prepared["id"])
@@ -589,8 +619,7 @@ class DeskServer(ThreadingHTTPServer):
                         return snapshot
                     continue
             if isinstance(prepared, Operation):
-                # An allowlisted literal command: _perform executes it and the
-                # continuation carries the batch onward in this worker.
+                # _perform releases the command reservation before continuing the batch.
                 return self._perform(prepared, reply_to_transport)
             if item["tool"] == "tool_help":
                 try:
@@ -604,9 +633,7 @@ class DeskServer(ThreadingHTTPServer):
                 except (ValueError, OSError) as exc:
                     with self.work_lock:
                         if self._batch_item_live(bridge, turn, index):
-                            bridge.finish_batch_item(index, _item_title(item),
-                                                      {"tool": item["tool"], "error": str(exc), "executed": False}, "error")
-                            turn.cursor = index + 1
+                            self._reject_batch_preview(turn, bridge, index, item, exc)
                     continue
                 with self.work_lock:
                     if not self._batch_item_live(bridge, turn, index):
@@ -641,9 +668,7 @@ class DeskServer(ThreadingHTTPServer):
         try:
             public, state = self.engine.preview(item)
         except (ValueError, OSError) as exc:
-            bridge.finish_batch_item(index, _item_title(item),
-                                     {"tool": item["tool"], "error": str(exc), "executed": False}, "error")
-            turn.cursor = index + 1
+            self._reject_batch_preview(turn, bridge, index, item, exc)
             return None
         if len(self.pending) >= self.max_pending:
             self._fail_remaining_batch(turn, bridge, index)
@@ -655,6 +680,16 @@ class DeskServer(ThreadingHTTPServer):
         turn.preview = {**public, "id": key, "tool": item["tool"], "source": bridge.kind,
                         "index": index + 1, "total": len(turn.items)}
         return turn.snapshot()
+
+    def _reject_batch_preview(self, turn, bridge, index, item, error):
+        tool = item["tool"]
+        reason = str(error)
+        self.diagnostics.record("tool", "preview_error", tool=tool, bridge=bridge.kind, error=error)
+        bridge.chat.record_rejected_request(turn.entries[index], json.dumps(item, ensure_ascii=False),
+                                            {"kind": "tool_error", "tool": tool, "error": reason})
+        bridge.finish_batch_item(index, _item_title(item),
+                                 {"tool": tool, "error": reason, "code": "tool_preview_error", "executed": False}, "error")
+        turn.cursor = index + 1
 
     def _execute_batch_item(self, op, reply_to_transport):
         # An approved read item runs lean: batch-level diagnostics plus
@@ -686,31 +721,27 @@ class DeskServer(ThreadingHTTPServer):
                                      {"tool": item["tool"], "error": "待处理请求过多，请重新提交批量。",
                                       "executed": False}, "error")
         turn.cursor = len(turn.items)
-        bridge.finish_batch("error")
+        self._complete_batch(turn, bridge)
 
-    def _complete_batch(self, turn, bridge):
-        # Caller holds work_lock. One reply message for the whole batch, kept
-        # within the proven single-result transport envelope.
-        budget = MAX_BATCH_REPLY_BYTES
-        final = []
-        for result in turn.results:
-            element = {"result": result}
-            size = len(json.dumps(element, ensure_ascii=False).encode("utf-8"))
-            if size <= budget:
-                budget -= size
-                final.append(result)
-                continue
-            compacted = _compact_batch_result(result)
-            size = len(json.dumps({"result": compacted}, ensure_ascii=False).encode("utf-8"))
-            if size <= budget:
-                budget -= size
-                final.append(compacted)
-            else:
-                final.append({"tool": result.get("tool"), "executed": False,
-                              "error": "批量结果超出 32 KiB 预算，请单独请求这一项。"})
-                budget = 0
+    def _complete_batch(self, turn, bridge, *, outcome=None):
+        # Reserve a truthful receipt for each settled item before allocating
+        # space to output. Include the outer array and its separators.
+        final = [_batch_receipt(result) for result in turn.results]
+        sizes = [_batch_item_size(receipt) for receipt in final]
+        overhead = len(json.dumps({"results": []})) + 2 * (len(final) - 1)
+        budget = MAX_BATCH_REPLY_BYTES - overhead - sum(sizes)
+        for index, result in enumerate(turn.results):
+            available = sizes[index] + budget
+            size = _batch_item_size(result)
+            if size > available:
+                result = _compact_batch_result(result)
+                size = _batch_item_size(result)
+            if size <= available:
+                final[index] = result
+                budget += sizes[index] - size
+        if outcome is None:
+            outcome = "error" if any(row["state"] != "executed" for row in turn.entries) else "executed"
         turn.results = final
-        outcome = "error" if any(result.get("error") or result.get("cancelled") for result in final) else "executed"
         bridge.finish_batch(outcome)
 
     def _expire_batch(self, bridge, op):
@@ -722,12 +753,13 @@ class DeskServer(ThreadingHTTPServer):
             bridge.finish_batch_item(index, _item_title(item),
                                      {"tool": item["tool"], "error": "本机预览已过期。", "executed": False}, "expired")
         turn.cursor = len(turn.items)
-        bridge.finish_batch("expired")
+        self._complete_batch(turn, bridge, outcome="expired")
         self.diagnostics.record("tool", "expired", tool="batch", bridge=bridge.kind)
 
     def _batch_finished(self, bridge, started):
         outcome = bridge.last["outcome"] if bridge.last else "executed"
-        code = outcome if outcome in ("executed", "error", "cancelled", "expired", "interrupted") else "executed"
+        code = {"error": "execution_error", "cancelled": "cancelled", "expired": "expired",
+                "interrupted": "interrupted"}.get(outcome, "executed")
         self.diagnostics.record("tool", code, tool="batch", bridge=bridge.kind,
                                 duration_ms=int((time.monotonic() - started) * 1000))
         if bridge.turn is not None:
@@ -739,6 +771,21 @@ class DeskServer(ThreadingHTTPServer):
         if self.allowlist.warning:
             result["allowlist_warning"] = self.allowlist.warning
         return result
+
+    def _set_git_auto(self, enabled):
+        if type(enabled) is not bool:
+            raise RequestError(400, "Git 自动执行设置必须是布尔值。")
+        if not enabled:
+            self.git_grant = None
+        elif self.git_grant is None:
+            if self.mode != "all":
+                raise RequestError(409, "请先切换到「全部允许」，再开启 Git 自动执行。")
+            try:
+                program = self.engine.git_program()
+            except (ValueError, OSError) as exc:
+                raise RequestError(400, "找不到工作区之外可直接运行的 Git。") from exc
+            self.git_grant = GitGrant(program)
+        return {"git_auto": self.git_grant is not None}
 
     def _bind_allowlist_rule(self, command, cwd):
         _, state = self.engine.preview({"tool": "command", "args": {"command": command, "cwd": cwd}})
@@ -807,25 +854,20 @@ class DeskServer(ThreadingHTTPServer):
         if not always_review and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
         if tool == "command":
-            if self.mode == "all" and (state.timeout_seconds is None or state.timeout_seconds <= MAX_AUTO_COMMAND_SECONDS):
+            eligible = self.mode == "all" and (state.timeout_seconds is None or state.timeout_seconds <= MAX_AUTO_COMMAND_SECONDS)
+            if eligible:
                 try:
                     op.bound_command = self.engine.bind_direct_command(state)
                 except (ValueError, OSError):
                     pass  # A command unsuitable for direct execution still gets a standard review card.
             public = {**public, "command": state.content, "cwd": state.path,
                       "whitelistable": op.bound_command is not None}
+            rule = None
             if op.bound_command is not None:
                 rule = self.engine.command_rule(op.bound_command)
                 public["program"] = rule["program"]
-                if (bridge and not always_review and not self.active_command and not self.closing
-                        and self.allowlist.match(rule["command"], rule["cwd"]) == rule
-                        and self.execution_lock.acquire(blocking=False)):
-                    # Nonblocking under work_lock. _perform owns this reservation;
-                    # no auto-approved operation waits in the execution queue.
-                    op.state = op.bound_command
-                    op.automatic = True
-                    op.cancel_event = threading.Event()
-                    self.active_command = (secrets.token_urlsafe(24), op)
+            if eligible and bridge and not always_review and not self.active_command and not self.closing:
+                if self._authorize_command(op, rule):
                     return op
         if len(self.pending) >= self.max_pending:
             raise RequestError(429, "待处理请求过多，请先处理已有请求。")
@@ -834,6 +876,38 @@ class DeskServer(ThreadingHTTPServer):
         self.pending[key] = Ticket(time.monotonic() + ttl, op)
         self.diagnostics.record("tool", "approval_required", tool=tool, bridge=bridge.kind if bridge else "manual")
         return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
+
+    def _authorize_command(self, op, rule):
+        if rule and self.allowlist.match(rule["command"], rule["cwd"]) == rule:
+            state, authorization = op.bound_command, "allowlist"
+            grant = None
+        else:
+            grant = self.git_grant
+            if grant is None:
+                return False
+            try:
+                state = self.engine.bind_git_command(op.state, grant.program)
+            except (ValueError, OSError):
+                return False
+            authorization = "git"
+        # _perform releases this non-blocking reservation under all outcomes.
+        # This prevents auto-approved commands from waiting in the queue.
+        if not self.execution_lock.acquire(blocking=False):
+            return False
+        op.state = state
+        op.authorization = authorization
+        op.git_grant = grant
+        op.cancel_event = threading.Event()
+        self.active_command = (secrets.token_urlsafe(24), op)
+        return True
+
+    def _command_authorized(self, op):
+        if self.closing or self.mode != "all":
+            return False
+        if op.authorization == "git":
+            return op.git_grant is not None and op.git_grant is self.git_grant
+        rule = self.engine.command_rule(op.state)
+        return self.allowlist.match(rule["command"], rule["cwd"]) == rule
 
     def _approve(self, key, *, remember=False):
         with self.work_lock:
@@ -972,7 +1046,7 @@ class DeskServer(ThreadingHTTPServer):
                             self.last_manual_command = (self.active_command[0], result)
                         self.active_command = None
                 finally:
-                    if op.automatic:
+                    if op.authorization:
                         self.execution_lock.release()
         if op.batch_turn is not None and isinstance(response, dict) and response.get("ok"):
             # Every per-item lock is released here, so the rest of the batch
@@ -1006,7 +1080,7 @@ class DeskServer(ThreadingHTTPServer):
         # Operations waiting behind another command must recheck their bridge before starting.
         # Auto-approved work reserves the lock at dispatch instead of waiting
         # behind another operation. Its caller releases the reservation.
-        with nullcontext() if op.automatic else self.execution_lock:
+        with nullcontext() if op.authorization else self.execution_lock:
             authorized = True
             if op.bridge:
                 with self.work_lock:
@@ -1017,15 +1091,14 @@ class DeskServer(ThreadingHTTPServer):
                         # A batch turn object survives even a stopped bridge,
                         # so the item result is never lost.
                         turn = op.batch_turn
-                    if op.automatic:
-                        rule = self.engine.command_rule(op.state)
-                        authorized = (not self.closing and self.mode == "all"
-                                      and self.allowlist.match(rule["command"], rule["cwd"]) == rule)
+                    if op.authorization:
+                        authorized = self._command_authorized(op)
             started = time.monotonic()
             bridge_kind = op.bridge.kind if op.bridge else "manual"
             try:
                 if not authorized:
-                    result = {"tool": op.tool, "executed": False, "error": "白名单授权已变化，请重新提交命令并核对。"}
+                    label = "Git" if op.authorization == "git" else "白名单"
+                    result = {"tool": op.tool, "executed": False, "error": f"{label}授权已变化，请重新提交命令并核对。"}
                     outcome = "error"
                 else:
                     if op.cancel_event is None:
@@ -1056,8 +1129,8 @@ class DeskServer(ThreadingHTTPServer):
                     # batch-level summary event.
                     self.diagnostics.record("tool", code, tool=op.tool, bridge=bridge_kind,
                                             duration_ms=int((time.monotonic() - started) * 1000))
-            if op.automatic and authorized:
-                result["authorization"] = "allowlist"
+            if op.authorization and authorized:
+                result["authorization"] = op.authorization
             receipt = {"result": result}
             if op.remember_revision is not None:
                 with self.work_lock:

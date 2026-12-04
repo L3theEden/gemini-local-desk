@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from localdesk.engine import Engine
 from localdesk.protocol import (BatchFormatError, classify_bridge_message, instructions, parse_bridge_request,
@@ -27,7 +28,6 @@ class BatchWireTests(unittest.TestCase):
     def test_structural_problems_reject_the_whole_array(self):
         cases = [
             batch(("read", {"path": "a"})),
-            "[]",
             batch(("search", {}), ("command", {"command": "ls", "surprise": 1})),
             batch(("search", {}), ("ask_user", {})),
             batch(("search", {}), ("edit", {"path": "a", "old_text": "x", "new_text": "y"})),
@@ -101,6 +101,22 @@ class BatchServerTests(unittest.TestCase):
         self.api("bridge/ack", bridge=self.bridge, id="replay")
         self.assertRaises(RequestError, self.api, "bridge/request", bridge=self.bridge, id="replay", text=body)
 
+    def test_batch_read_rows_identify_bad_parameters_and_keep_working(self):
+        item = {"path": "a.md", "bad_key": 1}
+        reply = self.api("bridge/request", bridge=self.bridge, id="invalid-read-args",
+                         text=batch(("read", item), ("read", {"path": "b.md", "max_lines": 1})))
+        self.assertEqual(reply["state"], "pending")
+        failed, pending = self.tool_rows()
+        self.assertIn("a.md", failed["title"])
+        self.assertIn("bad_key", failed["tool_error"])
+        self.assertEqual(json.loads(failed["raw_request"]), {"tool": "read", "args": item})
+        self.assertIn("b.md", pending["title"])
+        failed_result, success = self.results(self.api("execute", id=reply["preview"]["id"]))
+        self.assertEqual(failed_result["code"], "tool_preview_error")
+        self.assertEqual(success["text"], "beta content")
+        events = self.api("diagnostics/export", events=[])["events"]
+        self.assertTrue(any(event["code"] == "execution_error" and event.get("tool") == "batch" for event in events))
+
     def test_ask_mode_presents_items_sequentially(self):
         reply = self.api("bridge/request", bridge=self.bridge, id="seq",
                          text=batch(("read", {"path": "a.md"}), ("read", {"path": "b.md"}), ("list", {})))
@@ -157,6 +173,32 @@ class BatchServerTests(unittest.TestCase):
         self.assertLessEqual(len(second.get("text", "")), 1024)
         self.assertTrue(third.get("batch_truncated"))
         self.api("bridge/ack", bridge=self.bridge, id="big")
+
+    def test_batch_budget_keeps_settled_command_status(self):
+        content = "x" * 32_300
+        (self.root / "big.md").write_text(content, encoding="utf-8")
+        self.api("policy", mode="read")
+        reply = self.api("bridge/request", bridge=self.bridge, id="large-command-output",
+                         text=batch(("read", {"path": "big.md"}),
+                                    ("command", {"command": "echo first"}),
+                                    ("command", {"command": "echo second"})))
+        outputs = [{"exit_code": code, "timed_out": False, "output": "y" * (32 * 1024)} for code in (0, 2)]
+        with patch.object(self.desk.engine, "execute", side_effect=outputs) as execute:
+            for index in (2, 3):
+                self.assertEqual(reply["preview"]["index"], index)
+                reply = self.api("execute", id=reply["preview"]["id"])
+            self.assertEqual(execute.call_count, 2)
+
+        self.assertLessEqual(len(reply["reply"].encode("utf-8")), 32 * 1024)
+        read, success, failure = self.results(reply)
+        self.assertEqual(read["text"], content)
+        self.assertEqual((success["exit_code"], failure["exit_code"]), (0, 2))
+        for receipt in (success, failure):
+            self.assertTrue(receipt["batch_truncated"])
+            self.assertTrue(receipt["output_truncated"])
+            self.assertNotIn("executed", receipt)
+        self.assertEqual(self.api("bridge/status", bridge=self.bridge)["last"]["outcome"], "error")
+        self.api("bridge/ack", bridge=self.bridge, id="large-command-output")
 
     def test_stopping_discards_a_waiting_batch_without_leftovers(self):
         reply = self.api("bridge/request", bridge=self.bridge, id="stop-me",

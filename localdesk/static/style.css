@@ -76,8 +76,11 @@ details[open]>summary .disclose {transform:rotate(180deg)}
 .quiet {color:var(--accent);font-size:12px;padding:5px 8px}
 .side-connect {width:100%;margin-top:2px;border-radius:9px;font-size:12px;padding:7px 10px}
 #policy-options {border:none;padding:0 4px;margin:0;display:grid;grid-template-columns:1fr 1fr;gap:7px 4px}
-#policy-options label {display:flex;align-items:center;gap:6px;color:var(--secondary);font-size:12px;cursor:pointer;min-height:23px}
-#policy-options label:has(input:checked) {color:var(--accent);font-weight:600}
+#policy-options label,.git-auto-setting label {display:flex;align-items:center;gap:6px;color:var(--secondary);font-size:12px;cursor:pointer;min-height:23px}
+#policy-options label:has(input:checked),.git-auto-setting label:has(input:checked) {color:var(--accent);font-weight:600}
+.git-auto-setting {border-top:1px solid var(--line);margin:8px 4px 0;padding-top:7px}
+.git-auto-setting label:has(input:disabled) {cursor:default;color:var(--muted)}
+.git-auto-setting .side-hint {margin:4px 0 0}
 input[type=radio],input[type=checkbox] {width:15px;height:15px;accent-color:var(--blue);margin:0}
 .setting {border-top:1px solid var(--line)}
 .setting>summary {display:flex;align-items:center;gap:9px;font-size:13px;color:var(--secondary);min-height:42px;padding:7px 5px}
@@ -175,7 +178,7 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .tool-icon,.approval-icon {display:grid;place-items:center;width:28px;height:28px;border-radius:8px;flex:none;background:var(--well);color:var(--secondary)}
 .tool-name {font-size:14px;font-weight:560;overflow-wrap:anywhere;min-width:0}
 .tool-status {margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--secondary)}
-.tool-status svg {width:14px;height:14px}
+.tool-status svg {flex:none;width:14px;height:14px}
 .tool-status[data-state=executed] {color:var(--aqua)}
 .tool-status[data-state=pending],.tool-status[data-state=running] {color:var(--amber)}
 .tool-status[data-state=error],.tool-status[data-state=failed] {color:var(--danger)}
@@ -327,6 +330,13 @@ dialog form {margin-top:9px;text-align:right}
   #composer {border-radius:19px;padding:12px 11px 9px 14px}
   #opening-question {min-height:37px}
   .shortcut {display:none}
+}
+@media (max-width:480px) {
+  .tool-card>.tool-summary {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 9px;padding:8px 11px}
+  .tool-summary .tool-icon {grid-area:1 / 1 / 3 / 2}
+  .tool-summary .tool-name {grid-area:1 / 2;line-height:1.4}
+  .tool-summary .tool-status {grid-area:2 / 2;margin-left:0;overflow-wrap:anywhere}
+  .tool-summary .disclose {grid-area:1 / 3 / 3 / 4}
 }
 @media (max-height:645px) {
   #welcome {padding:12px 0 16px}

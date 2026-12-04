@@ -57,7 +57,7 @@ class CommandWireTests(unittest.TestCase):
     def test_first_and_follow_up_guidance_show_the_exact_wire_format(self):
         self.assertIn(COMMAND_MARKER + "\n{}\ngit status --short", COMMAND_GUIDE)
         self.assertIn(COMMAND_GUIDE, instructions([]))
-        self.assertIn("再次批准", COMMAND_GUIDE)
+        self.assertIn("默认逐条审批", COMMAND_GUIDE)
 
     def test_native_and_server_use_the_same_result_echo_identity(self):
         message = COMMAND_MARKER + '\n{"cwd":"."}\necho x  '

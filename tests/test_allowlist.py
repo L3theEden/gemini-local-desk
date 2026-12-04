@@ -96,6 +96,80 @@ class DeskAllowlistTests(unittest.TestCase):
         self.call("allowlist/remove", entry="git --version")
         self.assertEqual(self.request("removed-preset")["state"], "pending")
 
+    def test_explicit_git_grant_runs_git_chains_and_leaves_shell_requests_pending(self):
+        self.assertFalse(self.call("session")["git_auto"])
+        with self.assertRaises(ValueError):
+            self.call("git-auto", enabled=True)
+        self.call("policy", mode="all")
+        self.assertTrue(self.call("git-auto", enabled=True)["git_auto"])
+        self.assertFalse(self.make_server().dispatch("/api/session", {})["git_auto"])
+        self.assertFalse(self.store.exists())
+
+        def run(key, command):
+            result = json.loads(self.request(key, command)["reply"])["result"]
+            self.assertEqual(result["authorization"], "git")
+            self.acknowledge(key)
+            return result
+
+        result = run("git-init", "git init -q && git status --short && git --version")
+        self.assertEqual(result["exit_code"], 0, result["output"])
+        self.assertTrue((self.root / ".git").is_dir())
+        self.assertIn("git version", result["output"])
+        failed = run("git-first-failure", "git rev-parse --verify refs/heads/nonexistent && git --version")
+        self.assertNotEqual(failed["exit_code"], 0)
+        self.assertNotIn("git version", failed["output"])
+
+        for index, command in enumerate(("git status && echo review", "git status | cat", "git -C .. status",
+                                          "git config user.name example", "git submodule foreach 'git status'")):
+            key = f"git-review-{index}"
+            with self.subTest(command=command):
+                pending = self.request(key, command)
+                self.assertEqual(pending["state"], "pending")
+                self.call("cancel", id=pending["preview"]["id"])
+                self.acknowledge(key)
+        self.assertIn("id", self.call("preview", text=self.command()))
+        self.call("policy", mode="read")
+        self.assertEqual(self.request("git-in-read")["state"], "pending")
+
+    def test_revoking_git_before_start_invalidates_the_specific_grant(self):
+        self.call("policy", mode="all")
+        self.call("git-auto", enabled=True)
+        perform = self.server._perform
+
+        def revoke(op, reply_to_transport):
+            self.call("git-auto", enabled=False)
+            self.call("git-auto", enabled=True)
+            return perform(op, reply_to_transport)
+
+        with patch.object(self.server, "_perform", side_effect=revoke), patch.object(self.server.engine, "execute") as execute:
+            result = json.loads(self.request("stale-git-grant")["reply"])["result"]
+            self.assertFalse(result["executed"])
+            self.assertIn("Git授权已变化", result["error"])
+            execute.assert_not_called()
+
+    def test_batch_uses_git_grant_per_item_and_resumes_after_shell_review(self):
+        self.call("policy", mode="all")
+        self.call("git-auto", enabled=True)
+        requests = [
+            json.loads(self.command("git init -q && git --version")),
+            json.loads(self.command("git status --short")),
+            json.loads(self.command("echo review")),
+            {"tool": "list", "args": {"path": "."}},
+        ]
+        reply = self.call("bridge/request", bridge=self.bridge, id="git-batch", text=json.dumps(requests))
+        self.assertEqual(reply["state"], "pending")
+        self.assertEqual((reply["preview"]["index"], reply["preview"]["total"]), (3, 4))
+        self.assertEqual(reply["preview"]["command"], "echo review")
+        self.assertTrue((self.root / ".git").is_dir())
+        self.call("cancel", id=reply["preview"]["id"])
+        settled = self.call("bridge/request", bridge=self.bridge, id="git-batch", text=json.dumps(requests))
+        first, second, shell, listing = [element["result"] for element in json.loads(settled["reply"])["results"]]
+        for result in (first, second):
+            self.assertEqual((result["authorization"], result["exit_code"]), ("git", 0))
+        self.assertTrue(shell["cancelled"])
+        self.assertIn({"name": "src", "type": "dir"}, listing["entries"])
+        self.assertIsNone(self.call("session")["command"])
+
     def test_batch_help_matches_single_help_and_reviews_batched_commands(self):
         self.call("allowlist/add-preset", preset="git-inspect")
         self.call("policy", mode="all")

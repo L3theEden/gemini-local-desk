@@ -21,10 +21,10 @@ OPERATIONS = frozenset({
     "command/result", "bridge/start", "bridge/resume", "bridge/status", "bridge/pair/begin",
     "bridge/pair/finish", "bridge/request", "bridge/classify", "bridge/answer", "bridge/activity",
     "bridge/delivered", "bridge/ack", "bridge/stop", "diagnostics/export", "diagnostics/event",
-    "allowlist/add", "allowlist/remove",
+    "allowlist/add", "allowlist/remove", "allowlist/add-preset", "git-auto",
 })
 _TOOLS = frozenset({"ask_user", "context", "list", "read", "search",
-                    "mkdir", "edit", "write", "command", "run", "tool_help"})
+                    "mkdir", "edit", "write", "command", "run", "tool_help", "batch"})
 _ERROR_CATEGORIES = ((FileNotFoundError, "not_found"), (PermissionError, "permission_denied"),
                      (TimeoutError, "timeout"), (ValueError, "invalid_value"),
                      (OSError, "os_error"), (TypeError, "type_error"))
