@@ -145,6 +145,12 @@ send.addEventListener("click", () => {
   if (text === "一次读取两个项目文件") {
     window.answer(JSON.stringify({tool:"read",args:{files:["src/help-example.py","missing.txt"]}}));
   }
+  if (text === "在同一批次执行两次检查") {
+    wireAnswer(JSON.stringify([
+      {tool:"command",args:{command:"echo first-check"}},
+      {tool:"command",args:{command:"echo second-check"}}
+    ]));
+  }
   if (text === "把报告偏好放在一组问题里") window.answer(JSON.stringify({tool:"ask_user",args:{questions:[
     {id:"format",question:"使用哪种格式？",options:["文档","表格"]},
     {id:"topics",question:"包含哪些内容？",options:["摘要","示例"],multiple:true}
@@ -158,7 +164,10 @@ send.addEventListener("click", () => {
   }
   try {
     const packet = JSON.parse(text);
-    if (packet.result?.code === "invalid_tool_request") {
+    if (Array.isArray(packet.results)) {
+      window.toolBatchReceipt = packet.results;
+      window.answer("已收到整批回执");
+    } else if (packet.result?.code === "invalid_tool_request") {
       window.formatReceipts.push(packet.result);
       if (window.feedbackMode === "repair") window.answer(${JSON.stringify(repairedRead)});
       else if (window.feedbackMode === "repeat") wireAnswer(window.invalidWire);
@@ -696,6 +705,15 @@ async function smoke() {
     assert.equal(batch.read_count, 1);
     assert.equal(batch.files[0].text, "# Tool guide smoke fixture\n");
     assert(batch.files[1].error && !Object.hasOwn(batch.files[1], "text"));
+    await sendQuestion("在同一批次执行两次检查");
+    for (const marker of ["first-check","second-check"]) {
+      await desk.locator("#review-detail").filter({hasText:"echo " + marker}).waitFor();
+      assert.equal(await chat.evaluate(() => window.toolBatchReceipt),undefined);
+      await confirm.click();
+    }
+    await answers.filter({hasText:"已收到整批回执"}).waitFor();
+    assert.deepEqual(await chat.evaluate(() => window.toolBatchReceipt.map(({result}) =>
+      [result.exit_code, result.output.trim()])), [[0,"first-check"],[0,"second-check"]]);
     await chat.evaluate(() => { window.matrix = true; });
     for (const test of wireCases) {
       const transfer = desk.waitForRequest(req => req.url().endsWith("/api/bridge/request") || req.url().endsWith("/api/bridge/answer"));
@@ -714,7 +732,10 @@ async function smoke() {
         await receipt;
       } else if (test.kind === "error") {
         assert(packet.url().endsWith("/request"), test.name + " must return a diagnostic to the same conversation");
-        assert.equal(body.text, test.text, test.name + " must preserve the original request");
+        // Chrome reconstructs fences around rendered code. CRLF and LF are
+        // equivalent delimiters, while every command character must survive.
+        assert.equal(body.text.replace(/\r\n/g,"\n"), test.text.replace(/\r\n/g,"\n"),
+          test.name + " must preserve the original request");
         await chat.waitForFunction(n => window.formatReceipts.length === n + 1, count);
         const feedback = await chat.evaluate(() => window.formatReceipts.at(-1));
         assert.equal(feedback.executed, false);

@@ -23,9 +23,9 @@ class ToolWireTests(unittest.TestCase):
         manual = instructions([], manual=True)
         expected = {
             "context": ("{}",), "list": ("{path?,limit?,offset?}", "next_offset"),
-            "search": ("{mode?,query?,glob?,path?,case_sensitive?,limit?,offset?}", "省略 query", "next_offset"),
+            "search": ("均必填字面 query", "glob 模式必填 glob，省略 query", "path、case_sensitive", "limit、offset", "next_offset"),
             "read": ("{path,start?,limit?}", "{path,offset_bytes,limit_bytes?,version?}", "{files:[...]}",
-                     "next_offset_bytes", "next_start"),
+                     "next_offset_bytes 作 offset_bytes 并带 version", "next_start 作 start"),
             "edit": ("{path,old_text,new_text}", "edits:[{old_text,new_text}"), "write": ("{path,content}",),
             "mkdir": ("{path}",), "ask_user": ("{questions:[{id,question,options,multiple?}",),
             "run": ("{task}", "当前未配置任务"), "tool_help": ("{}", "{tool}"),
@@ -41,18 +41,19 @@ class ToolWireTests(unittest.TestCase):
                 self.assertFalse(any(row.startswith(old + " ") for row in text.splitlines()))
             self.assertIn('"tool":"read","args":{"path":"README.md","start":1,"limit":40}', text)
             self.assertIn('"tool":"tool_help","args":', text)
-            self.assertIn("只发一个三行命令块", text)
-            self.assertIn("用 && 串联写在第三行", text)
-            self.assertIn("等上一条 result 回传后再发", text)
+            self.assertIn("单独调用 command 用一个三行命令块", text)
+            self.assertIn("用 && 串联步骤，前一步成功才继续", text)
+            self.assertIn("等回执再继续", text)
             self.assertNotIn("result.results", text)
         for text in (startup, pair):
             self.assertIn("顶层 results 数组", text)
-            self.assertIn('批内命令用 {"tool":"command","args":{"command":', text)
+            self.assertIn("批内 command 的 args 是 {command,cwd?,timeout_seconds?}", text)
         self.assertIn("手动传递请逐条发送", manual)
-        self.assertNotIn("批内命令", manual)
+        self.assertNotIn("批内 command", manual)
         self.assertNotIn("当前未配置任务", instructions(["verify"]))
         self.assertLess(len(reminder), 600)
         self.assertNotIn("read {path", reminder)
+        self.assertIn("批内命令用 JSON，回执见 results", reminder)
         self.assertIn("行数用 limit", reminder)
         self.assertEqual(reminder.split("\n\n")[-1], question)
         self.assertEqual(reminder.count("\n\n"), 1)
@@ -80,6 +81,10 @@ class ToolWireTests(unittest.TestCase):
             for example in [detail["example"], *detail.get("examples", [])]:
                 raw = example if isinstance(example, str) else json.dumps(example)
                 self.assertEqual(parse_request(raw), parse_bridge_request(raw))
+        command_help = tool_help({"tool": "command"}, [])
+        array = command_help["batch_example"]
+        self.assertEqual(parse_bridge_request(json.dumps(array))["items"], tuple(array))
+        self.assertIn("命令字符串须按 JSON 转义", command_help["usage"])
         batch = '{"tool":"read","args":{"files":["README.md"]}}'
         self.assertEqual(parse_bridge_request(batch), {"tool": "read", "args": {"files": ["README.md"]}})
         for removed in ("find", "grep", "read_many"):
