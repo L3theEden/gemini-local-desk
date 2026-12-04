@@ -23,8 +23,8 @@ class SearchTests(unittest.TestCase):
         file.write_bytes(text.encode("utf-8"))
         return file
 
-    def search(self, tool, **args):
-        _, plan = self.engine.preview({"tool": tool, "args": args})
+    def search(self, **args):
+        _, plan = self.engine.preview({"tool": "search", "args": args})
         return self.engine.execute(plan)
 
     def test_search_names_rank_before_pagination_without_opening_files(self):
@@ -39,15 +39,15 @@ class SearchTests(unittest.TestCase):
         self.file("mentions-only.txt", query)
         (self.root / "DemoWorkbookBuilderDocs").mkdir()
         with patch("localdesk.engine._read_file", side_effect=AssertionError("name search opened a file")):
-            first = self.search("search", query=query, limit=2)
+            first = self.search(query=query, limit=2)
             self.assertEqual((first["mode"], first["query"], first["next_offset"]), ("name", query, 2))
             self.assertEqual([m["path"] for m in first["matches"]], expected[:2])
-            second = self.search("search", query=query, offset=first["next_offset"])
+            second = self.search(query=query, offset=first["next_offset"])
             self.assertIsNone(second["next_offset"])
             self.assertEqual([m["path"] for m in second["matches"]],
                              [*expected[2:4], "DemoWorkbookBuilderDocs", expected[4]])
             self.assertIn({"path": "DemoWorkbookBuilderDocs", "type": "dir"}, second["matches"])
-            case = self.search("search", query=query, case_sensitive=True, path="z/deep")
+            case = self.search(query=query, case_sensitive=True, path="z/deep")
             self.assertEqual(case["matches"], [{"path": expected[1], "type": "file"}])
         self.assertFalse(first["scan_truncated"])
 
@@ -57,13 +57,13 @@ class SearchTests(unittest.TestCase):
         self.file("Projects/Module/StraßeTest.java")
         args = {"path": "Projects", "query": "STRASSE[TEST]", "glob": "module/*.java"}
         want = [{"path": "Projects/Module/Straße[test].JAVA", "type": "file"}]
-        self.assertEqual(self.search("search", **args)["matches"], want)
-        self.assertEqual(self.search("search", **args, case_sensitive=True)["matches"], [])
-        self.assertEqual(self.search("search", query="[test]", path=want[0]["path"])["matches"], want)
-        self.assertEqual(self.search("search", query="*.JAVA")["matches"], [])
-        self.assertEqual(self.search("search", query="absent")["matches"], [])
+        self.assertEqual(self.search(**args)["matches"], want)
+        self.assertEqual(self.search(**args, case_sensitive=True)["matches"], [])
+        self.assertEqual(self.search(query="[test]", path=want[0]["path"])["matches"], want)
+        self.assertEqual(self.search(query="*.JAVA")["matches"], [])
+        self.assertEqual(self.search(query="absent")["matches"], [])
 
-    def test_search_content_is_grep_compatible_and_reads_only_requested_scope(self):
+    def test_search_content_reads_only_requested_scope(self):
         self.file("Project/Src/impl.JAVA", "first\nStraße STRASSE\nlast Straße\n")
         self.file("Project/Src/README", "STRASSE")
         self.file("Project/Assets/unused.java", "STRASSE")
@@ -75,17 +75,17 @@ class SearchTests(unittest.TestCase):
             return original(path, *args, **kwargs)
         args = {"path": "Project", "query": "strasse", "glob": "src/**/*.java"}
         with patch.object(self.engine, "_list", side_effect=listing), patch.object(engine, "_read_file", wraps=engine._read_file) as opened:
-            first = self.search("search", mode="content", limit=1, **args)
+            first = self.search(mode="content", limit=1, **args)
         self.assertEqual(visited, ["Project", "Project/Src"])
         self.assertEqual(opened.call_count, 1)
         self.assertEqual(opened.call_args.args[2], "impl.JAVA")
-        second = self.search("search", mode="content", offset=first["next_offset"], **args)
-        legacy = self.search("grep", query="STRASSE", path="Project/Src/impl.JAVA", case_sensitive=False)
-        self.assertEqual(first["matches"] + second["matches"], legacy["matches"])
-        self.assertEqual([m["line"] for m in legacy["matches"]], [2, 3])
+        second = self.search(mode="content", offset=first["next_offset"], **args)
+        by_file = self.search(mode="content", query="STRASSE", path="Project/Src/impl.JAVA")
+        self.assertEqual(first["matches"] + second["matches"], by_file["matches"])
+        self.assertEqual([m["line"] for m in by_file["matches"]], [2, 3])
         self.assertEqual(first["mode"], "content")
         self.assertIsNone(second["next_offset"])
-        self.assertEqual(self.search("grep", **args, case_sensitive=False)["matches"], [])
+        self.assertEqual(self.search(mode="content", **args, case_sensitive=True)["matches"], [])
 
     def test_search_respects_protected_paths_and_reports_incomplete_name_scans(self):
         self.file("public/Report.txt")
@@ -98,13 +98,13 @@ class SearchTests(unittest.TestCase):
         if os.name == "posix":
             (self.root / "link-report.txt").symlink_to(outside)
         with self.assertRaises(ValueError):
-            self.search("search", query="report", path="../outside")
-        self.assertEqual(self.search("search", query="report")["matches"],
+            self.search(query="report", path="../outside")
+        self.assertEqual(self.search(query="report")["matches"],
                          [{"path": "public/Report.txt", "type": "file"}])
-        self.assertEqual(self.search("search", query="report", path="node_modules")["matches"],
+        self.assertEqual(self.search(query="report", path="node_modules")["matches"],
                          [{"path": "node_modules/report.txt", "type": "file"}])
         with patch.object(search, "NAME_MAX_DIRECTORIES", 1):
-            clipped = self.search("search", query="report")
+            clipped = self.search(query="report")
         self.assertEqual(clipped["matches"], [])
         self.assertTrue(clipped["scan_truncated"])
         self.assertIn("directories", clipped["scan_limits"])
@@ -119,15 +119,14 @@ class SearchTests(unittest.TestCase):
             self.file(source, f"class {stem} {{}}")
             self.file(f"service-{module:03d}/src/test/java/org/example/ServiceTest.java")
         with patch("localdesk.engine._read_file", side_effect=AssertionError("name search read content")):
-            found = self.search("search", query=symbol, limit=1)
+            found = self.search(query=symbol, limit=1)
         self.assertEqual(found["matches"], [{"path": source, "type": "file"}])
         self.assertGreater(found["scanned_directories"], 2000)
         self.assertFalse(found["scan_truncated"])
         self.assertNotIn("scan_hint", found)
-        for tool, args in [("find", {"pattern": symbol + ".java"}), ("grep", {"query": symbol}),
-                           ("search", {"query": symbol, "mode": "content"})]:
-            with self.subTest(tool=tool):
-                bounded = self.search(tool, **args)
+        for args in ({"mode": "glob", "glob": symbol + ".java"}, {"mode": "content", "query": symbol}):
+            with self.subTest(mode=args["mode"]):
+                bounded = self.search(**args)
                 self.assertEqual(bounded["matches"], [])
                 self.assertIn("directories", bounded["scan_limits"])
 
@@ -136,8 +135,8 @@ class SearchTests(unittest.TestCase):
             self.file(f"module-{i}/Report.java")
         for bound, reason in [("NAME_MAX_ENTRIES", "entries"), ("NAME_MAX_PER_DIRECTORY", "directory_entries")]:
             with self.subTest(bound=bound), patch.object(search, bound, 3):
-                partial = self.search("search", query="Report")
-                scoped = self.search("search", query="Report", path="module-4")
+                partial = self.search(query="Report")
+                scoped = self.search(query="Report", path="module-4")
                 self.assertIn(reason, partial["scan_limits"])
                 self.assertIn("path", partial["scan_hint"])
                 self.assertIn("glob", partial["scan_hint"])
@@ -149,42 +148,56 @@ class SearchTests(unittest.TestCase):
         self.file("b", "way too large")
         self.file("c", "ok")
         with patch.object(search, "MAX_BYTES", 5):
-            for tool, args in [("search", {"mode": "content"}), ("grep", {})]:
-                response = self.search(tool, query="ok", **args)
-                self.assertEqual([m["path"] for m in response["matches"]], ["c"])
-                self.assertIn("read_bytes", response["scan_limits"])
+            response = self.search(mode="content", query="ok")
+        self.assertEqual([m["path"] for m in response["matches"]], ["c"])
+        self.assertIn("read_bytes", response["scan_limits"])
 
     def test_filename_globs_are_relative_to_the_search_root(self):
         for path in ("main.py", "src/a.py", "src/pkg/b.py", "other/b.py"):
             self.file(path)
 
         def paths(pattern, path="."):
-            return {item["path"] for item in self.search("find", pattern=pattern, path=path)["matches"]}
+            return {item["path"] for item in self.search(mode="glob", glob=pattern, path=path)["matches"]}
 
-        self.assertEqual(self.search("find", path="src"), self.search("find", path="src", pattern="*"))
+        self.assertEqual(paths("*", "src"), {"src/a.py", "src/pkg", "src/pkg/b.py"})
         self.assertEqual(paths("**/*.py"), {"main.py", "src/a.py", "src/pkg/b.py", "other/b.py"})
         self.assertEqual(paths("src/*.py"), {"src/a.py"})
         self.assertEqual(paths("*.py", "src"), {"src/a.py", "src/pkg/b.py"})
         self.assertEqual(paths("./pkg/[ab].py", "src"), {"src/pkg/b.py"})
         self.assertEqual(paths("b.py", "src/pkg/b.py"), {"src/pkg/b.py"})
-        self.assertIn({"path": "src/pkg", "type": "dir"}, self.search("find", pattern="pkg")["matches"])
+        self.assertIn({"path": "src/pkg", "type": "dir"}, self.search(mode="glob", glob="pkg")["matches"])
 
-    def test_find_pagination_exhausts_stable_results_without_duplicates(self):
+    def test_glob_pagination_exhausts_stable_results_without_duplicates(self):
         for path in ("c.py", "B.py", "a.py", "src/a.py"):
             self.file(path)
-        first = self.search("find", pattern="*.py", limit=2)
+        first = self.search(mode="glob", glob="*.py", limit=2)
         self.assertEqual([m["path"] for m in first["matches"]], ["a.py", "B.py"])
         self.assertEqual(first["next_offset"], 2)
-        second = self.search("find", pattern="*.py", limit=2, offset=first["next_offset"])
+        second = self.search(mode="glob", glob="*.py", limit=2, offset=first["next_offset"])
         self.assertEqual([m["path"] for m in second["matches"]], ["c.py", "src/a.py"])
         self.assertIsNone(second["next_offset"])
         self.assertFalse(second["scan_truncated"])
-        self.assertEqual(self.search("find", pattern="*.py", offset=99)["matches"], [])
+        self.assertEqual(self.search(mode="glob", glob="*.py", offset=99)["matches"], [])
 
-    def test_grep_is_literal_one_hit_per_line_and_returns_real_source_columns(self):
+    def test_glob_honors_case_and_path_filter_without_opening_files(self):
+        for path in ("main.py", "src/a.py", "src/pkg/b.py", "src/pkg/c.PY",
+                     "src/.private.py", "node_modules/do-not-visit.py", "src/other.txt"):
+            self.file(path)
+        pattern = "src/**/*.py"
+        with patch("localdesk.engine._read_file", side_effect=AssertionError("glob search read file contents")):
+            first = self.search(mode="glob", glob=pattern, limit=1)
+            self.assertEqual((first["mode"], first["glob"], first["next_offset"]), ("glob", pattern, 1))
+            second = self.search(mode="glob", glob=pattern, offset=first["next_offset"])
+            self.assertEqual([item["path"] for item in first["matches"] + second["matches"]],
+                             ["src/a.py", "src/pkg/b.py"])
+            self.assertIsNone(second["next_offset"])
+            folded = self.search(mode="glob", path="src", glob="*.py", case_sensitive=False)
+            self.assertEqual([item["path"] for item in folded["matches"]], ["src/a.py", "src/pkg/b.py", "src/pkg/c.PY"])
+
+    def test_content_search_is_literal_one_hit_per_line_and_returns_real_source_columns(self):
         self.file("src/notes.txt", "Straße " * 25 + "NUDEL NUDEL\r\nregex.*literal\n" + "x" * 600 + "NUDEL")
         self.file("src/other.md", "NUDEL")
-        result = self.search("grep", query="nudel", glob="**/*.txt", path="src", case_sensitive=False)
+        result = self.search(mode="content", query="nudel", glob="**/*.txt", path="src", case_sensitive=False)
         self.assertEqual([(m["path"], m["line"]) for m in result["matches"]],
                          [("src/notes.txt", 1), ("src/notes.txt", 3)])
         for match, column in zip(result["matches"], [len("Straße " * 25) + 1, 601]):
@@ -193,18 +206,18 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(match["text"][local_offset:local_offset + 5], "NUDEL")
             self.assertTrue(match["line_truncated"])
             self.assertLessEqual(len(match["text"].encode("utf-8")), search.MAX_EXCERPT_BYTES)
-        self.assertFalse(self.search("grep", query="nudel")["matches"])
-        literal = self.search("grep", query=".*", path="src/notes.txt")["matches"]
+        self.assertFalse(self.search(mode="content", query="nudel", case_sensitive=True)["matches"])
+        literal = self.search(mode="content", query=".*", path="src/notes.txt")["matches"]
         self.assertEqual(len(literal), 1)
         self.assertEqual(literal[0]["line"], 2)
-        folded = self.search("grep", query="STRASSE", path="src/notes.txt", case_sensitive=False)
+        folded = self.search(mode="content", query="STRASSE", path="src/notes.txt", case_sensitive=False)
         self.assertEqual(folded["matches"][0]["column"], 1)
 
-    def test_grep_pages_resume_at_matches_on_same_file(self):
+    def test_content_search_pages_resume_at_matches_on_same_file(self):
         self.file("notes", ("to find\n" * 3) + "rest")
-        first = self.search("grep", query="find", limit=1)
+        first = self.search(mode="content", query="find", limit=1)
         self.assertEqual(first["matches"][0]["line"], 1)
-        result = self.search("grep", query="find", offset=first["next_offset"], limit=2)
+        result = self.search(mode="content", query="find", offset=first["next_offset"], limit=2)
         self.assertEqual([m["line"] for m in result["matches"]], [2, 3])
         self.assertIsNone(result["next_offset"])
 
@@ -221,17 +234,17 @@ class SearchTests(unittest.TestCase):
             (self.root / "linked-dir").symlink_to(self.root.parent, target_is_directory=True)
             os.mkfifo(self.root / "pipe")
         (self.root / "binary").write_bytes(b"secret\0")
-        listing = self.search("find", pattern="*")
+        listing = self.search(mode="glob", glob="*")
         self.assertEqual({m["path"] for m in listing["matches"]}, {"nested", "binary", "large.txt"})
-        huge = self.search("find", pattern="*.txt", path="large.txt")
+        huge = self.search(mode="glob", glob="*.txt", path="large.txt")
         self.assertEqual(huge["matches"], [{"path": "large.txt", "type": "file"}])
-        result = self.search("grep", query="secret")
+        result = self.search(mode="content", query="secret")
         self.assertEqual(result["matches"], [])
         self.assertEqual(result["skipped"], 2)
-        self.assertEqual(self.search("grep", query="secret", path="large.txt")["skipped"], 1)
+        self.assertEqual(self.search(mode="content", query="secret", path="large.txt")["skipped"], 1)
         for path in (".env", "../outside.txt", "hardlink"):
             with self.subTest(path=path), self.assertRaises((OSError, ValueError)):
-                self.search("grep", query="secret", path=path)
+                self.search(mode="content", query="secret", path=path)
 
     def test_generated_directories_preserve_budget_for_source_and_allow_explicit_scope(self):
         self.file("src/main.py", "needle")
@@ -239,32 +252,32 @@ class SearchTests(unittest.TestCase):
             self.file(f"node_modules/file{i}.js", "needle")
         self.file("src/__pycache__/cached", "needle")
         with patch.object(search, "MAX_FILES", 1):
-            result = self.search("grep", query="needle")
+            result = self.search(mode="content", query="needle")
         self.assertEqual([m["path"] for m in result["matches"]], ["src/main.py"])
         self.assertFalse(result["scan_truncated"])
         self.assertEqual(result["ignored_directories"], 2)
-        result = self.search("find", pattern="*.js")
+        result = self.search(mode="glob", glob="*.js")
         self.assertEqual(result["matches"], [])
-        self.assertEqual(len(self.search("find", pattern="*.js", path="node_modules")["matches"]), 8)
-        self.assertEqual(len(self.search("grep", query="needle", path="src/__pycache__")["matches"]), 1)
+        self.assertEqual(len(self.search(mode="glob", glob="*.js", path="node_modules")["matches"]), 8)
+        self.assertEqual(len(self.search(mode="content", query="needle", path="src/__pycache__")["matches"]), 1)
 
     def test_scan_bound_and_result_page_have_distinct_markers(self):
         for name in ("a", "b", "c", "d"):
             self.file(name, "12345")
         with patch.object(search, "MAX_PER_DIRECTORY", 2):
-            result = self.search("find", pattern="*")
+            result = self.search(mode="glob", glob="*")
             self.assertEqual(len(result["matches"]), 2)
             self.assertEqual(result["scanned_entries"], 2)
             self.assertIsNone(result["next_offset"])
             self.assertTrue(result["scan_truncated"])
             self.assertIn("directory_entries", result["scan_limits"])
         with patch.object(search, "MAX_BYTES", 5):
-            result = self.search("grep", query="1")
+            result = self.search(mode="content", query="1")
             self.assertEqual(len(result["matches"]), 1)
             self.assertIn("read_bytes", result["scan_limits"])
             self.assertIsNone(result["next_offset"])
         with patch.object(search, "MAX_FILES", 1):
-            result = self.search("grep", query="1", limit=1)
+            result = self.search(mode="content", query="1", limit=1)
             self.assertIn("files", result["scan_limits"])
             self.assertIsNone(result["next_offset"])
 
@@ -276,32 +289,35 @@ class SearchTests(unittest.TestCase):
             target.write_bytes(b"new content after listing")
             return listing
         with patch.object(self.engine, "_list", side_effect=list_then_grow):
-            result = self.search("grep", query="new")
+            result = self.search(mode="content", query="new")
         self.assertEqual(result["matches"], [])
         self.assertEqual(result["skipped"], 1)
 
     def test_search_preview_and_argument_validation(self):
         with patch.object(self.engine, "_directory", side_effect=AssertionError):
-            preview, _ = self.engine.preview({"tool": "grep", "args": {"query": "一行", "glob": "*.txt"}})
+            preview, _ = self.engine.preview({"tool": "search", "args": {"mode": "content",
+                                                                          "query": "一行", "glob": "*.txt"}})
             self.assertEqual(json.loads(preview["detail"])["query"], "一行")
-        cases = [("grep", {"query": ""}), ("grep", {"query": "a\nb"}), ("grep", {"query": "x" * 257}),
-                 ("search", {}), ("search", {"query": ""}), ("search", {"query": "x", "mode": "regex"}),
-                 ("search", {"query": "x", "mode": []}), ("search", {"query": "x", "glob": "../*"}),
-                 ("search", {"query": "x", "limit": 101}), ("search", {"query": "x", "case_sensitive": 0}),
-                 ("grep", {"query": "x", "case_sensitive": 1}), ("grep", {"query": "x", "offset": -1}),
-                 ("find", {"pattern": "../../outside"}), ("find", {"pattern": "/tmp/*"}), ("find", {"pattern": ""}),
-                 ("find", {"pattern": "*", "limit": False}), ("find", {"pattern": "*", "extra": 0})]
-        for tool, args in cases:
-            with self.subTest(tool=tool, args=args), self.assertRaises(ValueError):
-                self.engine.preview({"tool": tool, "args": args})
+        cases = [{}, {"query": ""}, {"mode": "content", "query": "a\nb"},
+                 {"mode": "content", "query": "x" * 257}, {"query": "x", "mode": "regex"},
+                 {"query": "x", "mode": []}, {"query": "x", "glob": "../*"},
+                 {"query": "x", "limit": 101}, {"query": "x", "case_sensitive": 0},
+                 {"mode": "glob"}, {"mode": "glob", "glob": "*.py", "query": "ambiguous"},
+                 {"mode": "content", "query": "x", "case_sensitive": 1}, {"query": "x", "offset": -1},
+                 {"mode": "glob", "glob": "../../outside"}, {"mode": "glob", "glob": "/tmp/*"},
+                 {"mode": "glob", "glob": ""}, {"mode": "glob", "glob": "*", "limit": False},
+                 {"mode": "glob", "glob": "*", "extra": 0}]
+        for args in cases:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.engine.preview({"tool": "search", "args": args})
 
     def test_limited_reply_size_has_usable_next_offset(self):
         descriptive = "x" * 125
         for i in range(55):
             self.file(f"{descriptive}{i}", " " * 20 + "q" * 150 + "\n")
         with patch.object(search, "MAX_RESULT_BYTES", 1750):
-            first = self.search("grep", query="q", limit=100)
-            second = self.search("grep", query="q", offset=first["next_offset"], limit=100)
+            first = self.search(mode="content", query="q", limit=100)
+            second = self.search(mode="content", query="q", offset=first["next_offset"], limit=100)
             self.assertGreater(len(first["matches"]), 0)
             self.assertEqual(first["next_offset"], len(first["matches"]))
             self.assertLess(len(json.dumps(first["matches"]).encode()), 1750)

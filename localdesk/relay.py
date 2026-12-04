@@ -11,7 +11,7 @@ from .chat import Chat, RequestError, request_bytes
 from .protocol import classify_bridge_message, tool_fingerprint, result_tool_fingerprints
 
 
-READ_TOOLS = frozenset({"context", "list", "find", "grep", "search", "read", "read_many"})
+READ_TOOLS = frozenset({"context", "list", "search", "read"})
 FILE_TOOLS = READ_TOOLS | {"mkdir", "edit", "write"}
 POLICIES = {
     "ask": frozenset(),

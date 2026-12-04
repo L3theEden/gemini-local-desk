@@ -7,15 +7,6 @@ import uuid
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
 from .mac_ax import MacBridgeError
-from .protocol import COMMAND_GUIDE, DISCOVERY_GUIDE
-
-
-def workspace_followup(text):
-    return ('这是同一 Local Desk 项目中的后续问题。查看目录用 {"tool":"list","args":{"path":"."}}，'
-            '读取文件用 {"tool":"read","args":{"path":"文件名"}}。需要工具时，填入实际相对路径，'
-            '单独发送完整请求并根据返回的内容作答。需要我做选择时，用 ask_user 一起提出相关问题，等我提交答案。'
-            '用户要求保存或新建文件时，用 write 提交 path 和完整 content，所缺目录会随写入创建。'
-            + COMMAND_GUIDE + '\n' + DISCOVERY_GUIDE + '\n\n' + text)
 
 
 def open_mac_chat():
@@ -192,7 +183,7 @@ class DesktopBridge:
                         self._resolve_approval(bridge, observation=observation)
                 if state["state"] == "done" or outbound:
                     tool_reply = state["state"] == "done"
-                    payload = state["reply"] if tool_reply else workspace_followup(outbound["text"])
+                    payload = state["reply"] if tool_reply else outbound["prompt"]
                     # Synchronize with stop: once it returns, no native send can begin.
                     with self.lock:
                         if stopped.is_set():

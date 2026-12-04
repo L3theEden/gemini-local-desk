@@ -268,7 +268,7 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(json.loads(row["result"]), {"result": full})
                 self.call("ack", id=key)
 
-    def test_read_many_history_fits_escaped_text_without_dropping_other_files(self):
+    def test_batch_read_history_fits_escaped_text_without_dropping_other_files(self):
         self.connect()
         self.api("policy", mode="read")
         paths = [f"观测-{n}.txt" for n in range(8)]
@@ -276,14 +276,16 @@ class ChatTests(unittest.TestCase):
         for path in paths[:-2]:
             (self.root / path).write_text(long, encoding="utf-8")
         (self.root / paths[-2]).write_text("短", encoding="utf-8")
-        completed = self.tool("batch", "read_many", files=paths)
-        full = json.loads(completed["reply"])["result"]["files"]
+        completed = self.tool("batch", "read", files=paths)
+        result = json.loads(completed["reply"])["result"]
+        self.assertEqual(result["tool"], "read")
+        full = result["files"]
         self.assertEqual([f["text"] for f in full[:-2]], [long] * 6)
         row = self.history()["messages"][-1]
         self.assertTrue(row["result_truncated"])
         self.assertLessEqual(len(row["result"].encode()), chat.MAX_TOOL_RESULT)
         stored = json.loads(row["result"])["result"]
-        self.assertEqual(stored["file_count"], 8)
+        self.assertEqual((stored["tool"], stored["file_count"]), ("read", 8))
         common = len(stored["files"][0]["text"])
         self.assertGreater(common, 0)
         self.assertLess(common, len(long))
@@ -294,12 +296,12 @@ class ChatTests(unittest.TestCase):
         larger = {"result": {**stored, "files": prefix(common + 1)}}
         self.assertGreater(len(json.dumps(larger, separators=(",", ":"), ensure_ascii=False).encode()), chat.MAX_TOOL_RESULT)
 
-    def test_read_many_history_reports_omitted_rows_when_only_metadata_exceeds_budget(self):
+    def test_batch_read_history_reports_omitted_rows_when_only_metadata_exceeds_budget(self):
         self.connect()
         self.api("policy", mode="read")
         paths = ["目录/" + ("测" * 30) + str(i) for i in range(8)]
         with patch.object(chat, "MAX_TOOL_RESULT", 600):
-            completed = self.tool("metadata", "read_many", files=paths)
+            completed = self.tool("metadata", "read", files=paths)
             full = json.loads(completed["reply"])["result"]["files"]
             row = self.history()["messages"][-1]
             self.assertTrue(row["result_truncated"])

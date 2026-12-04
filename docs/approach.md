@@ -32,11 +32,11 @@
 
 | 场景 | 对照与优先级 | 工作台用法 |
 | --- | --- | --- |
-| 知道类名，目录未知 | Pi 提供 `find`、`grep`、`ls`。工作台已有对应工具，但 1.4.0 的 Mac 追问和配对说明只教模型列目录、读路径。优先让模型直接找到目标。[Pi 内置工具源码](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) | 问「找出 DemoWorkbookBuilder 的源码」。`search(query)` 搜文件名，返回可直接读取的相对路径。文件名搜索只枚举目录项。 |
-| 从一段正文找实现 | Pi 提供文本搜索，Codex 的探索流程也使用 `rg` 定位匹配位置。[Pi 工具](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/grep.ts) · [Codex 探索与读取指南](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) | 用 `search(query, mode="content", glob="*.java")` 定位实现，或沿用 `grep`。工作台展示相对路径、行列、摘录和翻页位置。 |
-| 已知几处相关实现 | Codex 指南建议把互相独立的读取放在同一批。逐条往返 Gemini 会增加等待时间和审批次数。[Codex 批量读取指南](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) | 找到几个路径后，用 `read_many(files)` 在一张审批卡上列出范围，一次回传全部片段。每个文件单独核对版本，单项失败时保留其他项。 |
+| 知道类名，目录未知 | Pi 提供 `find`、`grep`、`ls`。优先让模型直接找到目标。[Pi 内置工具源码](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) | 问「找出 DemoWorkbookBuilder 的源码」。`search(query)` 搜文件名，返回可直接读取的相对路径。文件名搜索只枚举目录项。已知路径模式时可用 `search(mode="glob", glob="**/*.java")`。 |
+| 从一段正文找实现 | Pi 提供文本搜索，Codex 的探索流程也使用 `rg` 定位匹配位置。[Pi 工具](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/grep.ts) · [Codex 探索与读取指南](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) | 用 `search(query, mode="content", glob="*.java")` 定位实现。工作台展示相对路径、行列、摘录和翻页位置。 |
+| 已知几处相关实现 | Codex 指南建议把互相独立的读取放在同一批。逐条往返 Gemini 会增加等待时间和审批次数。[Codex 批量读取指南](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) | 找到几个路径后，用 `read(files)` 在一张审批卡上列出范围，一次回传全部片段。每个文件单独核对版本，单项失败时保留其他项。 |
 
-其余差异主要影响高级检索与跨文件修改。Pi 的 `grep` 可使用正则表达式并附带上下文行。工作台按固定文本搜索，拿到行号后可用 `read_many` 获取多处上下文。OpenAI 的补丁接口可表达创建、更新、删除文件。工作台提供 `write` 及按单文件审批的多处 `edit`，本版优先缩短定位与阅读的往返。[Pi 的 grep 定义](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/grep.ts) · [OpenAI 补丁工具](https://developers.openai.com/api/docs/guides/tools-apply-patch)
+其余差异主要影响高级检索与跨文件修改。Pi 的 `grep` 可使用正则表达式并附带上下文行。工作台按固定文本搜索，拿到行号后可用 `read` 的 `files` 参数获取多处上下文。OpenAI 的补丁接口可表达创建、更新、删除文件。工作台提供 `write` 及按单文件审批的多处 `edit`。[Pi 的 grep 定义](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/grep.ts) · [OpenAI 补丁工具](https://developers.openai.com/api/docs/guides/tools-apply-patch)
 
 ## 实际验证
 
@@ -50,7 +50,7 @@ v0.3.0 的工具选择参考了 Pi。Pi 默认启用读取、命令执行、精�
 
 Gemini Mac App 的临时聊天也完成了同一句首问的真机验证。工作台先连接冷柜巡检的合成项目，随后直接在 App 里提问，Gemini 说明了项目如何整理温度记录并生成异常巡检报告。[Mac 验证记录](mac-app.md#已验证的版本)
 
-另一轮官方网页测试使用独立的合成代码项目及固定的 `check` 任务。选「全部允许」后，用户在 Gemini 中要求把默认值从 12 改为 18 并运行检查。模型依次调用 `grep`、`read`、`edit`、`run`。过程中在网页的登录邀请点了一次「以后再说」，扩展在原聊天继续回传。磁盘中的 `src/interval.py` 最终为 `DEFAULT_WINDOW = 18`，检查任务实际返回退出码 0，Gemini 在最终答复中报告了改动和检查结果。
+另一轮早期版本的官方网页测试使用独立的合成代码项目及固定的 `check` 任务。选「全部允许」后，用户在 Gemini 中要求把默认值从 12 改为 18 并运行检查。模型依次调用当时的 `grep`、`read`、`edit`、`run`。过程中在网页的登录邀请点了一次「以后再说」，扩展在原聊天继续回传。磁盘中的 `src/interval.py` 最终为 `DEFAULT_WINDOW = 18`，检查任务实际返回退出码 0，Gemini 在最终答复中报告了改动和检查结果。
 
 v0.2.0 用真实 Gemini Mac App 临时聊天和合成项目验证了完整流程。在工作台设为「只读批准」后，模型先读取样例文件，自动获得结果，随后请求写入。核对磁盘确认审批前新文件尚未创建。批准一次后，文件内容与预期相符，模型也在原聊天中收到了第二次结果。
 

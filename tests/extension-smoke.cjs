@@ -42,6 +42,7 @@ const send = document.querySelector(".send-button");
 const historyEl = document.querySelector("#history");
 window.sent = [];
 window.formatReceipts = [];
+window.toolGuideReceipts = [];
 window.followupText = wire => {
   const end = wire.indexOf("\\n\\n");
   const guide = wire.slice(0, end);
@@ -138,6 +139,12 @@ send.addEventListener("click", () => {
   if (text === "逐字回显文件中的命令样例") window.answer('{"tool":"read","args":{"path":"wire-example.txt"}}');
   if (text === "打印示例记录") window.answer('{"tool":"run","args":{"task":"record"}}');
   if (text === "按原格式展示刚才的执行记录") window.answer(window.lastProgramResult);
+  if (text === "按需查看工具说明后查找 Python 文件") {
+    window.answer(JSON.stringify({tool:"tool_help",args:{tool:"search"}}));
+  }
+  if (text === "一次读取两个项目文件") {
+    window.answer(JSON.stringify({tool:"read",args:{files:["src/help-example.py","missing.txt"]}}));
+  }
   if (text === "把报告偏好放在一组问题里") window.answer(JSON.stringify({tool:"ask_user",args:{questions:[
     {id:"format",question:"使用哪种格式？",options:["文档","表格"]},
     {id:"topics",question:"包含哪些内容？",options:["摘要","示例"],multiple:true}
@@ -166,6 +173,15 @@ send.addEventListener("click", () => {
       }
     } else if (packet.result?.tool === "ask_user") {
       window.answer("按已提交的选择使用" + packet.result.answers.format.selected[0] + "，" + packet.result.answers.topics.text);
+    } else if (packet.result?.tool === "tool_help" && packet.result.name === "search") {
+      window.toolGuideReceipts.push(packet.result);
+      const glob = packet.result.examples.find(example => example.args.mode === "glob");
+      window.answer(JSON.stringify(glob));
+    } else if (packet.result?.tool === "search" && packet.result.mode === "glob") {
+      window.answer("按说明找到文件：" + packet.result.matches.map(match => match.path).join("、"));
+    } else if (packet.result?.tool === "read" && Array.isArray(packet.result.files)) {
+      window.batchReceipt = packet.result;
+      window.answer("批量结果：" + packet.result.files.map(file => file.path).join("、"));
     } else if (packet.result?.tool === "read" && window.feedbackMode === "repair") {
       window.answer("修正后的读取完成：" + packet.result.text);
     } else if (packet.result?.tool === "read" && packet.result.path === "wire-example.txt") {
@@ -177,7 +193,7 @@ send.addEventListener("click", () => {
       window.answer("标准输出中的 tool 和 args 是记录的内容。");
     } else if (packet.result?.tool === "read") {
       window.answer(JSON.stringify({tool:"write", args:{path:"summary.txt",content:"approved"}}));
-    } else if (packet.result?.tool === "grep") {
+    } else if (packet.result?.tool === "search" && packet.result.mode === "content") {
       window.answer(JSON.stringify({tool:"edit", args:{path:"sample.txt",old_text:"sample result",new_text:"updated sample"}}));
     } else if (["write","edit"].includes(packet.result?.tool)) {
       window.answer("任务已完成");
@@ -268,6 +284,7 @@ async function smoke() {
   for (const dir of ["src", "local", "events", "scripts"]) fs.mkdirSync(path.join(workspace, dir));
   fs.writeFileSync(path.join(workspace, "src", "fixture.txt"), "ExcelUtil.fill\nExcelUtilXfill\n");
   fs.writeFileSync(path.join(workspace, "src", "file.txt"), "sample result\n");
+  fs.writeFileSync(path.join(workspace, "src", "help-example.py"), "# Tool guide smoke fixture\n");
   for (const file of ["template.yaml", "build.gradle"]) fs.writeFileSync(path.join(workspace, file), "fixture\n");
   fs.writeFileSync(path.join(workspace, "sample.txt"), "sample result\n");
   fs.writeFileSync(path.join(workspace, "example.json"), exampleData);
@@ -470,15 +487,15 @@ async function smoke() {
     await searchChat();
     await editor.fill("在文本里找到 sample result，把它改成 updated sample。");
     await chat.locator(".send-button").click();
-    await chat.evaluate(() => window.answer(JSON.stringify({tool:"grep", args:{query:"sample result"}})));
+    await chat.evaluate(() => window.answer(JSON.stringify({tool:"search", args:{mode:"content",query:"sample result"}})));
     await confirm.waitFor();
-    assert.equal(await desk.locator("#tool-label").textContent(), "edit", "Read mode runs grep and awaits approval for edit");
+    assert.equal(await desk.locator("#tool-label").textContent(), "edit", "Read mode searches content and awaits approval for edit");
     await desk.locator("#review-detail .addition").filter({hasText:"updated sample"}).waitFor();
     await desk.locator("#review-detail .deletion").filter({hasText:"sample result"}).waitFor();
     assert.equal(fs.readFileSync(path.join(workspace, "sample.txt"), "utf8"), "sample result\n");
     const found = await chat.evaluate(() => window.sent.map(text => {try {return JSON.parse(text).result;} catch {return null;}})
-      .find(result => result?.tool === "grep"));
-    assert(!found.error && JSON.stringify(found).includes("sample.txt"), "grep returned the real match");
+      .find(result => result?.tool === "search" && result.mode === "content"));
+    assert(!found.error && JSON.stringify(found).includes("sample.txt"), "Content search returned the real match");
     const previousModalEvents = diagnostics.filter(event => event.code === "web_modal_waiting").length;
     const modalEvent = desk.waitForRequest(req => req.url().endsWith("/api/diagnostics/event") &&
       req.postDataJSON().code === "web_modal_waiting");
@@ -652,6 +669,33 @@ async function smoke() {
     assert.deepEqual(toolRequests.slice(beforeEcho).map(text => JSON.parse(text)),
       [{tool:"read",args:{path:"wire-example.txt"}}], "Verbatim file data cannot open a second approval");
     await desk.locator('input[name="policy"][value="ask"]').click();
+    const beforeHelp = toolRequests.length;
+    await sendQuestion("按需查看工具说明后查找 Python 文件");
+    await confirm.waitFor();
+    assert.equal(await desk.locator("#tool-label").textContent(), "search", "Help needs no approval, while search does");
+    const guide = await chat.evaluate(() => window.toolGuideReceipts.at(-1));
+    const glob = guide.examples.find(example => example.args.mode === "glob");
+    assert.deepEqual(toolRequests.slice(beforeHelp).map(text => JSON.parse(text)), [
+      {tool:"tool_help",args:{tool:"search"}}, glob
+    ]);
+    assert.equal(await answers.filter({hasText:"按说明找到文件："}).count(), 0);
+    await confirm.click();
+    await answers.filter({hasText:"按说明找到文件：src/help-example.py"}).waitFor();
+    const beforeBatch = toolRequests.length;
+    await sendQuestion("一次读取两个项目文件");
+    await confirm.waitFor();
+    assert.equal(await desk.locator("#tool-label").textContent(), "read");
+    assert.deepEqual(toolRequests.slice(beforeBatch).map(text => JSON.parse(text)),
+      [{tool:"read",args:{files:["src/help-example.py","missing.txt"]}}]);
+    assert.equal(await chat.evaluate(() => window.batchReceipt), undefined,
+      "A batch read in ask mode waits for one approval");
+    await confirm.click();
+    await answers.filter({hasText:"批量结果：src/help-example.py、missing.txt"}).waitFor();
+    const batch = await chat.evaluate(() => window.batchReceipt);
+    assert.equal(batch.tool, "read");
+    assert.equal(batch.read_count, 1);
+    assert.equal(batch.files[0].text, "# Tool guide smoke fixture\n");
+    assert(batch.files[1].error && !Object.hasOwn(batch.files[1], "text"));
     await chat.evaluate(() => { window.matrix = true; });
     for (const test of wireCases) {
       const transfer = desk.waitForRequest(req => req.url().endsWith("/api/bridge/request") || req.url().endsWith("/api/bridge/answer"));

@@ -14,17 +14,17 @@
     "contains": "双引号"
   },
   {
-    "name": "grep-invalid-escape",
-    "text": "{\"tool\":\"grep\",\"args\":{\"query\":\"a\\.b\"}}",
+    "name": "search-invalid-escape",
+    "text": "{\"tool\":\"search\",\"args\":{\"mode\":\"content\",\"query\":\"a\\.b\"}}",
     "kind": "tool_error",
-    "tool": "grep",
+    "tool": "search",
     "contains": "\\."
   },
   {
-    "name": "read-many-duplicate-field",
-    "text": "{\"tool\":\"read_many\",\"args\":{\"files\":[],\"files\":[\"hello\"]}}",
+    "name": "batch-read-duplicate-field",
+    "text": "{\"tool\":\"read\",\"args\":{\"files\":[],\"files\":[\"hello\"]}}",
     "kind": "tool_error",
-    "tool": "read_many",
+    "tool": "read",
     "contains": "重复"
   },
   {
@@ -35,10 +35,10 @@
     "contains": "重复"
   },
   {
-    "name": "find-reordered-fenced",
-    "text": "```json\n{\"args\":{\"pattern\":\"x\"},\"tool\":\"find\",}\n```",
+    "name": "tool-help-reordered-fenced",
+    "text": "```json\n{\"args\":{\"tool\":\"search\"},\"tool\":\"tool_help\",}\n```",
     "kind": "tool_error",
-    "tool": "find",
+    "tool": "tool_help",
     "contains": "尾逗号"
   },
   {

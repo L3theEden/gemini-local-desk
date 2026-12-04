@@ -14,7 +14,25 @@ class BatchReadTests(unittest.TestCase):
         self.desk = Engine(self.root, {})
 
     def batch(self, files):
-        return self.desk.preview({"tool": "read_many", "args": {"files": files}})
+        return self.desk.preview({"tool": "read", "args": {"files": files}})
+
+    def test_batch_read_previews_all_files_and_preserves_their_order(self):
+        for name in ("first", "second"):
+            (self.root / name).write_bytes(b"one\ntwo\n")
+        files = [{"path": "second", "start": 2}, "first", "absent"]
+        preview, plan = self.batch(files)
+        self.assertIn("批量读取", preview["title"])
+        actual = self.desk.execute(plan)
+        self.assertEqual(actual["read_count"], 2)
+        self.assertEqual([row["path"] for row in actual["files"]], ["second", "first", "absent"])
+        self.assertEqual(actual["files"][0]["text"], "two\n")
+        for field, value in (("path", "first"), ("start", 1), ("limit", 10), ("offset_bytes", 0)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "只接受 files"):
+                self.desk.preview({"tool": "read", "args": {"files": files, field: value}})
+
+    def test_old_batch_tool_name_has_no_engine_entry(self):
+        with self.assertRaisesRegex(ValueError, "未知工具"):
+            self.desk.preview({"tool": "read_many", "args": {"files": ["first"]}})
 
     def test_one_preview_pins_each_file_and_missing_files_stay_missing(self):
         for name in ("first", "second"):

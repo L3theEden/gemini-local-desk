@@ -63,8 +63,8 @@ class ChatDouble:
         self.marker = None
         self.closed.set()
 
-    def ask(self, tool, **args):
-        self.messages.put(json.dumps({"tool": tool, "args": args}))
+    def ask(self, name, **args):
+        self.messages.put(json.dumps({"tool": name, "args": args}))
 
 
 class DesktopBridgeTests(unittest.TestCase):
@@ -335,6 +335,17 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual((self.root / "note.txt").read_text(), "changed")
         self.server.dispatch("/api/bridge/stop", {"bridge":self.bridge})
         self.assertTrue(self.chat.closed.wait(4))
+
+    def test_native_tool_help_uses_normal_result_ack_in_ask_mode(self):
+        self.chat.ask("tool_help", tool="read")
+        result = self.chat.results.get(timeout=4)
+        self.assertEqual(result["tool"], "tool_help")
+        self.assertIn("files", json.dumps(result, ensure_ascii=False))
+        self.wait_for(lambda: self.status()["state"] == "idle")
+        self.assertFalse(self.server.pending)
+        self.chat.ask("command", command="echo unchanged")
+        self.wait_for(lambda: self.status().get("preview"))
+        self.assertEqual(self.status()["preview"]["tool"], "command")
 
     def test_uncertain_native_send_stops_without_reexecuting(self):
         self.server.diagnostics = Mock()

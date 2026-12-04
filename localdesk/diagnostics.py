@@ -22,8 +22,8 @@ OPERATIONS = frozenset({
     "bridge/pair/finish", "bridge/request", "bridge/classify", "bridge/answer", "bridge/activity",
     "bridge/delivered", "bridge/ack", "bridge/stop", "diagnostics/export", "diagnostics/event",
 })
-_TOOLS = frozenset({"ask_user", "context", "list", "read", "read_many", "find", "grep", "search",
-                    "mkdir", "edit", "write", "command", "run"})
+_TOOLS = frozenset({"ask_user", "context", "list", "read", "search",
+                    "mkdir", "edit", "write", "command", "run", "tool_help"})
 _ERROR_CATEGORIES = ((FileNotFoundError, "not_found"), (PermissionError, "permission_denied"),
                      (TimeoutError, "timeout"), (ValueError, "invalid_value"),
                      (OSError, "os_error"), (TypeError, "type_error"))

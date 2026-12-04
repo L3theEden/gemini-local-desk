@@ -75,7 +75,7 @@ def _history_result(result, reply):
     shown, truncated = _clip(reply, MAX_TOOL_RESULT)
     if not truncated:
         return shown, False
-    collections = {"list": "entries", "find": "matches", "grep": "matches", "search": "matches", "read_many": "files"}
+    collections = {"list": "entries", "search": "matches", "read": "files"}
     collection = collections.get(result.get("tool"))
     if collection and isinstance(result.get(collection), list):
         compact = json.dumps({"result": result}, ensure_ascii=False, separators=(",", ":"))

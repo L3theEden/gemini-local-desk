@@ -24,14 +24,11 @@ MAX_BYTES = 4 * 1024 * 1024
 MAX_RESULT_BYTES = 24 * 1024
 MAX_EXCERPT_BYTES = 512
 GENERATED_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "dist", "vendor"})
-FIELDS = {"find": {"path", "pattern", "offset", "limit"},
-          "grep": {"path", "query", "glob", "case_sensitive", "offset", "limit"},
-          "search": {"path", "query", "mode", "glob", "case_sensitive", "offset", "limit"}}
+_FIELDS = {"path", "query", "mode", "glob", "case_sensitive", "offset", "limit"}
 
 
 @dataclass(frozen=True)
 class SearchPlan:
-    tool: str
     mode: str
     path: str
     pattern: str
@@ -41,12 +38,17 @@ class SearchPlan:
     limit: int
 
 
-def prepare(tool, args):
+def prepare(args):
     from .engine import _integer, _relative
-    if not isinstance(args, dict) or set(args) - FIELDS[tool]:
+    if not isinstance(args, dict) or set(args) - _FIELDS:
         raise ValueError("搜索参数格式不正确。")
     path = _relative(args.get("path", "."), allow_root=True)
-    pattern = args.get("pattern" if tool == "find" else "glob", "*")
+    mode = args.get("mode", "name")
+    if mode not in ("name", "content", "glob"):
+        raise ValueError("mode 必须是 name（名称）、content（正文）或 glob（路径模式）。")
+    if mode == "glob" and ("glob" not in args or "query" in args):
+        raise ValueError("glob 模式需要 glob 参数，请把路径模式写在 glob 中。")
+    pattern = args.get("glob", "*")
     if not isinstance(pattern, str) or not pattern or len(pattern.encode("utf-8")) > 256:
         raise ValueError("匹配模式必须是 1 至 256 字节的 glob。")
     if pattern.startswith("./"):
@@ -55,28 +57,22 @@ def prepare(tool, args):
     if (len(parts) > 32 or any(p in ("", ".", "..") for p in parts)
             or any(ord(c) < 32 or c in ":\\\x7f" for c in pattern)):
         raise ValueError("glob 请使用搜索目录内的相对模式，分隔符为 /。")
-    mode = args.get("mode", {"find": "glob", "grep": "content", "search": "name"}[tool])
-    if tool == "search" and mode not in ("name", "content"):
-        raise ValueError("mode 必须是 name（名称）或 content（正文）。")
     query = args.get("query", "")
-    case = args.get("case_sensitive", tool != "search")
-    if tool != "find" and (not isinstance(query, str) or not 1 <= len(query.encode("utf-8")) <= 256
-                           or any(c in query for c in "\n\r\x00")):
+    case = args.get("case_sensitive", mode == "glob")
+    if mode != "glob" and (not isinstance(query, str) or not 1 <= len(query.encode("utf-8")) <= 256
+                            or any(c in query for c in "\n\r\x00")):
         raise ValueError("query 必须是 1 至 256 字节的单行固定文本。")
     if type(case) is not bool:
         raise ValueError("case_sensitive 必须是布尔值。")
     offset = _integer(args.get("offset", 0), 0, MAX_BYTES, "offset")
     limit = _integer(args.get("limit", 25), 1, 100, "limit")
-    plan = SearchPlan(tool, mode, path, pattern, query, case, offset, limit)
-    detail = {"path": path, "offset": offset, "limit": limit}
-    if tool == "find":
+    plan = SearchPlan(mode, path, pattern, query, case, offset, limit)
+    detail = {"path": path, "offset": offset, "limit": limit, "mode": mode, "case_sensitive": case, "glob": pattern}
+    if mode == "glob":
         title = f"查找文件或目录 · {path}"
-        detail["pattern"] = pattern
     else:
         title = f"查找名称 · {path}" if mode == "name" else f"搜索文件正文 · {path}"
-        detail.update(query=query, glob=pattern, case_sensitive=case)
-        if tool == "search":
-            detail["mode"] = mode
+        detail["query"] = query
     return {"title": title, "detail": json.dumps(detail, ensure_ascii=False, indent=2)}, plan
 
 
@@ -142,7 +138,7 @@ class _Walk:
         self.max_entries, self.max_per_directory, self.max_directories = (
             (NAME_MAX_ENTRIES, NAME_MAX_PER_DIRECTORY, NAME_MAX_DIRECTORIES) if plan.mode == "name"
             else (MAX_ENTRIES, MAX_PER_DIRECTORY, MAX_DIRECTORIES))
-        self.fold_glob = plan.tool == "search" and not plan.case_sensitive
+        self.fold_glob = not plan.case_sensitive
         self.pattern = (plan.pattern.casefold() if self.fold_glob else plan.pattern).split("/")
         self.scanned = self.skipped = self.directories = self.files = self.bytes = 0
         self.ignored = 0
@@ -285,10 +281,12 @@ def execute(engine, plan):
     result = {"path": plan.path, "matches": page, "offset": plan.offset,
               "next_offset": next_offset, "scan_truncated": bool(walk.limits),
               "scan_limits": sorted(walk.limits), "scanned_entries": walk.scanned, "skipped": walk.skipped,
-              "ignored_directories": walk.ignored}
-    if plan.tool == "search":
-        result.update(mode=plan.mode, query=plan.query, scanned_directories=walk.directories)
-        if plan.mode == "name" and walk.limits:
-            result["scan_hint"] = (f"名称搜索已扫描 {walk.directories} 个目录、{walk.scanned} 个条目，结果可能不完整。"
-                                   "可将 path 指向具体模块或源码目录，或在 glob 中限定目录前缀。")
+              "ignored_directories": walk.ignored, "mode": plan.mode, "scanned_directories": walk.directories}
+    if plan.mode == "glob":
+        result["glob"] = plan.pattern
+    else:
+        result["query"] = plan.query
+    if plan.mode == "name" and walk.limits:
+        result["scan_hint"] = (f"名称搜索已扫描 {walk.directories} 个目录、{walk.scanned} 个条目，结果可能不完整。"
+                               "可将 path 指向具体模块或源码目录，或在 glob 中限定目录前缀。")
     return result

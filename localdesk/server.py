@@ -11,7 +11,7 @@ from importlib.resources import files
 
 from . import __version__, questions
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
-from .protocol import COMMAND_GUIDE, DISCOVERY_GUIDE, decode, instructions, parse_bridge_request, parse_request
+from .protocol import decode, followup, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
@@ -164,7 +164,10 @@ class DeskServer(ThreadingHTTPServer):
                 response = self._prepare({"tool": "write", "args": {"path": path, "content": content}},
                                          always_review=True)
             elif route == "/api/preview":
-                response = self._prepare(parse_request(body["text"]))
+                request = parse_request(body["text"])
+                if request["tool"] == "tool_help":
+                    return {"result": self._tool_help(request["args"])}
+                response = self._prepare(request)
             elif route == "/api/cancel":
                 key = body["id"]
                 ticket = self.pending.get(key) if isinstance(key, str) else None
@@ -173,9 +176,9 @@ class DeskServer(ThreadingHTTPServer):
                 bridge = self._match(body["bridge"], allow_stopped=route == "/api/bridge/status")
                 if route == "/api/bridge/status":
                     status = bridge.status(self.mode)
-                    if bridge.kind == "web" and "outbound" in status:
+                    if "outbound" in status:
                         outbound = status["outbound"]
-                        outbound["prompt"] = COMMAND_GUIDE + "\n\n" + outbound["text"]
+                        outbound["prompt"] = followup(outbound["text"], self.session_info["tasks"])
                     return status
                 if route == "/api/bridge/ack":
                     return bridge.ack(body["id"])
@@ -251,10 +254,7 @@ class DeskServer(ThreadingHTTPServer):
                 pair = self.pairing
                 if not pair or pair.previous_id != previous_id or pair.expires <= now or replace == pair.id:
                     reply = "GLD-" + secrets.token_hex(12).upper()
-                    prompt = ('请将当前聊天连接到 Gemini Local Desk。后续操作本机项目时，单独返回工具请求，例如 '
-                              '{"tool":"list","args":{"path":"."}}。读文件用 read(path)，写文件用 write(path, content)，'
-                              '等工作台返回 result 后再作答。\n' + COMMAND_GUIDE + '\n' + DISCOVERY_GUIDE
-                              + '\n本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
+                    prompt = pairing_instructions(self.session_info["tasks"], reply)
                     pair = MacPairing(secrets.token_urlsafe(24), previous_id, prompt, reply, now + self.pairing_ttl)
                     self.pairing = pair
                 return {"id": pair.id, "prompt": pair.prompt, "expires_in": max(1, int(pair.expires - now))}
@@ -447,6 +447,11 @@ class DeskServer(ThreadingHTTPServer):
                            "error": diagnostic["error"]}, "failed")
             return turn.snapshot()
         try:
+            if tool == "tool_help":
+                result = self._tool_help(request["args"])
+                turn.title = "查看工具说明"
+                bridge.finish(result, "executed")
+                return turn.snapshot()
             response = self._prepare(request, bridge)
         except Exception as exc:
             self.diagnostics.record("tool", "preview_error", tool=tool, bridge=bridge.kind, error=exc)
@@ -460,6 +465,10 @@ class DeskServer(ThreadingHTTPServer):
         turn.preview = response
         bridge.chat.tool(turn.entry, "pending", preview_id=response["id"])
         return turn.snapshot()
+
+    def _tool_help(self, args):
+        # Static protocol metadata does not read the project or consume an approval ticket.
+        return {**tool_help(args, self.session_info["tasks"]), "tool": "tool_help"}
 
     def _prepare(self, request, bridge=None, *, always_review=False):
         tool = request["tool"]

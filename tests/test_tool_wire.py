@@ -4,17 +4,53 @@ import unittest
 
 from localdesk.protocol import (
     CommandFormatError, ToolFormatError, classify_bridge_message, command_fingerprint,
-    parse_bridge_request, parse_request, result_command_fingerprints, result_tool_fingerprints,
-    tool_fingerprint,
+    followup, instructions, pairing_instructions, parse_bridge_request, parse_request,
+    result_command_fingerprints, result_tool_fingerprints, tool_fingerprint, tool_help,
 )
 
 
 CASES = json.loads(Path(__file__).with_name("tool-wire-cases.json").read_text(encoding="utf-8"))
-TOOLS = {"context", "list", "read", "read_many", "search", "find", "grep", "write", "edit",
-         "mkdir", "run", "ask_user", "command"}
+TOOLS = {"context", "list", "read", "search", "write", "edit", "mkdir", "run", "ask_user", "command", "tool_help"}
 
 
 class ToolWireTests(unittest.TestCase):
+    def test_default_guides_only_expand_common_tools_and_link_to_optional_help(self):
+        question = "核对正文"
+        startup = instructions([], question=question)
+        reminder = followup(question, [])
+        pair = pairing_instructions([], "GLD-SAMPLE")
+        for text in (startup, pair):
+            self.assertLess(len(text), 1600)
+            for name in ("context", "list", "search", "read", "edit", "write"):
+                self.assertIn('"tool":"' + name + '"', text)
+            for name in ("ask_user", "mkdir", "run", "find", "grep", "read_many"):
+                self.assertNotIn(f'"tool":"{name}","args":', text)
+            self.assertIn('"tool":"tool_help","args":', text)
+        self.assertLess(len(reminder), 600)
+        self.assertEqual(reminder.split("\n\n")[-1], question)
+        self.assertEqual(reminder.count("\n\n"), 1)
+        self.assertTrue(pair.endswith("\nGLD-SAMPLE"))
+
+    def test_help_examples_and_batched_read_use_the_same_tool_name(self):
+        names = {entry["name"] for entry in tool_help({}, [])["tools"]}
+        self.assertNotIn("run", names)
+        self.assertFalse({"find", "grep", "read_many"} & names)
+        self.assertFalse(tool_help({"tool": "run"}, [])["available"])
+        run = tool_help({"tool": "run"}, ["unit-test"])
+        self.assertTrue(run["available"])
+        self.assertEqual(run["example"]["args"]["task"], "unit-test")
+        for name in (*names, "run"):
+            detail = tool_help({"tool": name}, ["unit-test"])
+            for example in [detail["example"], *detail.get("examples", [])]:
+                raw = example if isinstance(example, str) else json.dumps(example)
+                self.assertEqual(parse_request(raw), parse_bridge_request(raw))
+        batch = '{"tool":"read","args":{"files":["README.md"]}}'
+        self.assertEqual(parse_bridge_request(batch), {"tool": "read", "args": {"files": ["README.md"]}})
+        for removed in ("find", "grep", "read_many"):
+            with self.subTest(tool=removed), self.assertRaisesRegex(ValueError, "已知工具"):
+                tool_help({"tool": removed}, [])
+        self.assertEqual(classify_bridge_message('{"tool":"tool_help","args":[]}')["kind"], "tool_error")
+
     def test_shared_classification_and_diagnostics(self):
         self.assertEqual(len(CASES), len({case["name"] for case in CASES}))
         diagnosed_tools = set()
@@ -79,11 +115,12 @@ class ToolWireTests(unittest.TestCase):
         read = '{"tool":"read","args":{"path":"a"}}'
         invalid = '{"tool":"write","args":[]}'
         keys = {tool_fingerprint(read), tool_fingerprint(invalid)}
-        result = {"tool": "read_many", "files": [{"text": read}, {"text": invalid}, {"error":invalid}]}
+        result = {"tool": "read", "files": [{"text": read}, {"text": invalid}, {"error":invalid}]}
         self.assertEqual(result_tool_fingerprints(result), keys)
+        self.assertEqual(result_tool_fingerprints({"files": result["files"]}), keys)
         self.assertEqual(result_tool_fingerprints({"tool":"run","output": read, "stdout": invalid}), keys)
         for result in ({"tool":"list","text":read}, {"result":{"text":read}}, {"output":"\nExample:\n"+read},
-                       {"tool":"read_many","files":[{"error":invalid}]}, {"tool":"read","stderr":invalid}):
+                       {"tool":"read","files":[{"error":invalid}]}, {"tool":"read","stderr":invalid}):
             with self.subTest(result=result):
                 self.assertEqual(result_tool_fingerprints(result), set())
 

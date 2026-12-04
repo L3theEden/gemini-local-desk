@@ -158,7 +158,7 @@ const ChatView = (() => {
     flush();
     return parent;
   }
-  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",search:"search",read_many:"book",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
+  const toolIcons = {context:"book",list:"folder",search:"search",read:"book",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
   const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",interrupted:"运行已中止",error:"未成功",expired:"已过期",stopped:"已停止"};
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
@@ -367,7 +367,7 @@ const ChatView = (() => {
     const processTool = row.tool === "run" || row.tool === "command";
     const status = error ? (result?.code === "tool_preview_error" ? "预览未通过" : "请求格式错误")
       : listed ? (entries ? `已列出 ${result.entry_count ?? entries.length} 项` : "清单缺失")
-      : row.tool === "read_many" && Array.isArray(result?.files) ? `已读取 ${result.read_count}/${result.file_count ?? result.files.length} 项`
+      : row.tool === "read" && Array.isArray(result?.files) ? `已读取 ${result.read_count}/${result.file_count ?? result.files.length} 项`
       : row.tool === "ask_user" && row.state === "pending" ? "待回答"
       : row.tool === "ask_user" && row.state === "executed" ? "已回答"
       : row.tool === "ask_user" && row.state === "cancelled" ? "已取消"

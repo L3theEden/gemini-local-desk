@@ -504,10 +504,10 @@ class Engine:
         if not isinstance(request, dict) or set(request) != {"tool", "args"}:
             raise ValueError("请求必须只包含 tool 和 args。")
         tool, args = request["tool"], request["args"]
-        if isinstance(tool, str) and tool in search.FIELDS:
-            return search.prepare(tool, args)
-        if tool == "read_many":
-            return self._preview_read_many(args)
+        if tool == "search":
+            return search.prepare(args)
+        if tool == "read" and isinstance(args, dict) and "files" in args:
+            return self._preview_read_batch(args)
         fields = {"context": set(), "mkdir": {"path"}, "list": {"path", "limit", "offset"},
                   "read": {"path", "start", "limit", "offset_bytes", "limit_bytes", "version"},
                   "write": {"path", "content"}, "edit": {"path", "old_text", "new_text", "edits"}, "run": {"task"},
@@ -590,9 +590,9 @@ class Engine:
                       parent_identity=(parent.st_dev, parent.st_ino), missing_parents=tuple(missing or ()),
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
 
-    def _preview_read_many(self, args):
+    def _preview_read_batch(self, args):
         if not isinstance(args, dict) or set(args) != {"files"}:
-            raise ValueError("read_many 需要 files 列表。")
+            raise ValueError("批量读取只接受 files 列表。")
         files = args["files"]
         if not isinstance(files, list) or not 1 <= len(files) <= 8:
             raise ValueError("files 应包含 1 至 8 项。")

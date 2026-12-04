@@ -361,9 +361,12 @@ async function run() {
     await resultCard.locator(":scope > summary").click();
     await resultCard.locator(".discovery-result").getByText("notes.md",{exact:true}).waitFor();
     await peer("ack",{id:"lookup"});
-    await peer("request",{id:"read-group",text:JSON.stringify({tool:"read_many",args:{files:["notes.md","absent.md"]}})});
-    await page.locator("#execute").click(); await completedTool("read-group");
-    const batchCard = feed.locator('[data-tool="read_many"] .tool-card');
+    await peer("request",{id:"read-group",text:JSON.stringify({tool:"read",args:{files:["notes.md","absent.md"]}})});
+    await page.locator("#execute").click();
+    const batch = JSON.parse((await completedTool("read-group")).reply).result;
+    assert.equal(batch.tool,"read");
+    assert.deepEqual(batch.files.map(file=>file.path),["notes.md","absent.md"]);
+    const batchCard = feed.locator('[data-tool="read"] .tool-card').filter({hasText:"批量读取"});
     await batchCard.locator(":scope > summary").click();
     await batchCard.getByText("notes.md · 第 1 行起",{exact:true}).click();
     await batchCard.locator("pre").filter({hasText:"待校准"}).waitFor();

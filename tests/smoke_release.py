@@ -69,9 +69,10 @@ def main():
             api("bridge/ack", {"bridge": bridge, "id": "first"})
             assert api("bridge/status", {"bridge": bridge})["state"] == "idle"
 
-            def turn(tool, args, *, approval=False):
+            def turn(tool, args, *, approval=False, message=None):
                 text = json.dumps({"tool": tool, "args": args})
-                state = api("bridge/request", {"bridge": bridge, "id": tool, "text": text})
+                key = message or tool
+                state = api("bridge/request", {"bridge": bridge, "id": key, "text": text})
                 if approval:
                     assert state["state"] == "pending"
                     if tool == "edit":
@@ -82,18 +83,33 @@ def main():
                 assert state["state"] == "done", state
                 result = json.loads(state["reply"])["result"]
                 assert "error" not in result, result
-                api("bridge/ack", {"bridge": bridge, "id": tool})
+                api("bridge/ack", {"bridge": bridge, "id": key})
                 return result
 
-            found = turn("find", {"pattern": "*.py"})
+            assert '"tool":"tool_help"' in first["prompt"]
+            read_help = turn("tool_help", {"tool": "read"})
+            example = next(x for x in read_help["examples"] if "files" in x["args"])
+            assert example["tool"] == "read"
+            found = turn("search", {"glob": "*.py", "mode": "glob"}, message="glob-search")
+            assert found["tool"] == "search" and found["mode"] == "glob"
             assert found["matches"] == [{"path": "settings.py", "type": "file"}]
             assert turn("search", {"query": "SETT"})["matches"] == [{"path": "settings.py", "type": "file"}]
-            files = turn("read_many", {"files": ["sample.txt", {"path": "settings.py", "start": 2}]})["files"]
+            batch = {"files": ["sample.txt", {"path": "settings.py", "start": 2}]}
+            result = turn("read", batch, message="batch-read")
+            assert result["tool"] == "read"
+            files = result["files"]
             assert [f["text"] for f in files] == ["standalone ✓", "UNITS = 'hours'\n"]
-            matches = turn("grep", {"query": "SHIFTS", "glob": "*.py"})
+            matches = turn("search", {"mode": "content", "query": "SHIFTS", "glob": "*.py"}, message="content-search")
             hit, = matches["matches"]
             assert (hit["path"], hit["line"], hit["text"]) == ("settings.py", 1, "SHIFTS = 12")
             assert turn("read", {"path": "settings.py", "offset_bytes": 0})["text"] == "SHIFTS = 12\nUNITS = 'hours'\n"
+            for tool, args in (("find", {"pattern": "*.py"}), ("grep", {"query": "SHIFTS"}), ("read_many", batch)):
+                removed = api("bridge/request", {"bridge": bridge, "id": tool,
+                                                "text": json.dumps({"tool": tool, "args": args})})
+                assert removed["state"] == "done" and "preview" not in removed
+                error = json.loads(removed["reply"])["result"]
+                assert error["executed"] is False and "未知工具" in error["error"]
+                api("bridge/ack", {"bridge": bridge, "id": tool})
             edits = [{"old_text":"SHIFTS = 12","new_text":"SHIFTS = 18"},
                      {"old_text":"UNITS = 'hours'","new_text":"UNITS = 'days'"}]
             turn("edit", {"path": "settings.py", "edits": edits}, approval=True)

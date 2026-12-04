@@ -47,7 +47,12 @@ class DeskIntegrationTests(unittest.TestCase):
     def test_round_trip_and_simultaneous_approval(self):
         status, session = self.post("session", {})
         self.assertEqual(status, 200)
-        self.assertIn("check", session["prompt"])
+        self.assertIn('"tool":"tool_help"', session["prompt"])
+        self.assertNotIn("check", session["prompt"])
+        status, help_result = self.post("preview", {"text": '{"tool":"tool_help","args":{"tool":"run"}}'})
+        self.assertEqual(status, 200)
+        self.assertEqual(help_result["result"]["tasks"], ["check"])
+        self.assertNotIn(sys.executable, json.dumps(help_result))
         request = self.preview("write", path="note.txt", content="你好\n")
         self.assertFalse((self.root / "note.txt").exists())
         with concurrent.futures.ThreadPoolExecutor(2) as pool:

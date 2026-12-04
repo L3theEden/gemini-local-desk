@@ -13,8 +13,8 @@ from localdesk.protocol import CommandFormatError, parse_bridge_request, parse_r
 from localdesk.server import DeskServer, RequestError
 
 
-def request(tool, **args):
-    return json.dumps({"tool": tool, "args": args})
+def request(name, **args):
+    return json.dumps({"tool": name, "args": args})
 
 
 class RelayTests(unittest.TestCase):
@@ -31,6 +31,51 @@ class RelayTests(unittest.TestCase):
 
     def start(self):
         return self.api("bridge/start", kind="web")["id"]
+
+    def test_both_transports_share_opening_followup_and_pairing_guide(self):
+        self.desk._mac_available = lambda: True
+        self.desk.on_bridge_pair = lambda *_: None
+        prompts = []
+        for kind in ("mac", "web"):
+            start = self.api("bridge/start", kind=kind, question="先确认项目")
+            key = start["id"]
+            self.api("bridge/answer", bridge=key, id=start["question_id"], text="已连接")
+            self.api("chat/send", bridge=key, id="question", text="查看项目")
+            outbound = self.api("bridge/status", bridge=key)["outbound"]
+            self.assertEqual(outbound["text"], "查看项目")
+            self.assertTrue(outbound["prompt"].endswith("\n\n查看项目"))
+            self.assertIn("LOCALDESK_COMMAND_V1\n{}\n", outbound["prompt"])
+            prompts.append((start["prompt"], outbound["prompt"]))
+            self.api("bridge/stop", bridge=key)
+        self.assertEqual(prompts[0], prompts[1])
+        pair = self.api("bridge/pair/begin")
+        for guide in (pair["prompt"], *prompts[0]):
+            self.assertIn('"tool":"tool_help"', guide)
+            self.assertIn('"tool":"read"', guide)
+        self.assertRegex(pair["prompt"].splitlines()[-1], r"^GLD-[A-F0-9]{24}$")
+
+    def test_tool_help_returns_static_data_without_files_or_an_approval_ticket(self):
+        with patch.object(self.desk.engine, "preview", side_effect=AssertionError("engine preview called")), \
+                patch.object(self.desk.engine, "execute", side_effect=AssertionError("engine execute called")):
+            key = self.start()
+            manual = self.api("preview", text=request("tool_help", tool="ask_user"))["result"]
+            self.assertEqual(manual["tool"], "tool_help")
+            self.assertIn("questions", json.dumps(manual, ensure_ascii=False))
+            done = self.send(key, "show-help", "tool_help", tool="ask_user")
+            self.assertEqual(done["state"], "done")
+            self.assertEqual(json.loads(done["reply"])["result"], manual)
+            self.assertFalse(self.desk.pending)
+            self.api("bridge/ack", bridge=key, id="show-help")
+            bad = self.send(key, "bad-help", "tool_help", tool="unsupported-tool")
+            self.assertEqual(bad["state"], "done")
+            result = json.loads(bad["reply"])["result"]
+            self.assertEqual(result["code"], "tool_preview_error")
+            self.assertIs(result["executed"], False)
+            self.api("bridge/ack", bridge=key, id="bad-help")
+            self.assertEqual(self.api("bridge/status", bridge=key)["state"], "idle")
+        pending = self.send(key, "command-after-help", "command", command="echo approved")
+        self.assertEqual(pending["state"], "pending")
+        self.assertEqual(pending["preview"]["tool"], "command")
 
     def test_format_feedback_is_idempotent_bounded_and_leaves_approval_intact(self):
         opening = self.api("bridge/start", kind="web", question="保存摘要")
@@ -71,8 +116,8 @@ class RelayTests(unittest.TestCase):
     def test_preview_failures_for_all_tools_return_reasons_without_execution(self):
         key = self.start()
         self.api("policy", mode="all")
-        for tool in ("context", "list", "search", "find", "grep", "read", "read_many", "edit",
-                     "mkdir", "write", "ask_user", "run", "command", "unknown_tool"):
+        for tool in ("context", "list", "search", "read", "edit",
+                     "mkdir", "write", "ask_user", "run", "command", "tool_help", "unknown_tool"):
             with self.subTest(tool=tool):
                 raw = request(tool, unsupported_field=True)
                 reply = self.api("bridge/request", bridge=key, id=tool, text=raw)
@@ -84,6 +129,27 @@ class RelayTests(unittest.TestCase):
                 self.assertFalse(self.desk.pending)
                 self.api("bridge/ack", bridge=key, id=tool)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_removed_tools_never_preview_or_execute_on_either_transport(self):
+        self.desk._mac_available = lambda: True
+        for kind in ("mac", "web"):
+            key = self.api("bridge/start", kind=kind)["id"]
+            self.api("policy", mode="all")
+            with patch.object(self.desk.engine, "execute", side_effect=AssertionError("unexpected execution")):
+                for tool, args in (("find", {"pattern": "*"}), ("grep", {"query": "example"}),
+                                   ("read_many", {"files": ["example.txt"]})):
+                    with self.subTest(transport=kind, tool=tool):
+                        raw = request(tool, **args)
+                        with self.assertRaisesRegex(ValueError, "未知工具"):
+                            self.api("preview", text=raw)
+                        reply = self.send(key, tool, tool, **args)
+                        result = json.loads(reply["reply"])["result"]
+                        self.assertEqual(reply["state"], "done")
+                        self.assertIs(result["executed"], False)
+                        self.assertIn("未知工具", result["error"])
+                        self.assertFalse(self.desk.pending)
+                        self.api("bridge/ack", bridge=key, id=tool)
+            self.api("bridge/stop", bridge=key)
 
     def test_malformed_unicode_round_trips_in_feedback_and_final_diagnostic(self):
         opening = self.api("bridge/start", kind="web", question="校验工具原文")
@@ -109,7 +175,7 @@ class RelayTests(unittest.TestCase):
         (self.root / "sample.txt").write_bytes((line_message + "\n").encode())
         for tool, args in (
             ("read", {"path": "sample.txt"}),
-            ("read_many", {"files": [{"path": "sample.txt"}]}),
+            ("read", {"files": [{"path": "sample.txt"}]}),
             ("command", {"command": "type sample.txt" if sys.platform == "win32" else "cat sample.txt"}),
         ):
             with self.subTest(tool=tool):
@@ -307,8 +373,8 @@ class RelayTests(unittest.TestCase):
         self.assertRaises(RequestError, self.api, "command/stop", id=one)
         self.assertTrue(self.api("cancel", id=two)["result"]["cancelled"])
 
-    def send(self, bridge, message, tool, **args):
-        return self.api("bridge/request", bridge=bridge, id=message, text=request(tool, **args))
+    def send(self, bridge, message, name, **args):
+        return self.api("bridge/request", bridge=bridge, id=message, text=request(name, **args))
 
     def test_interrupted_command_saves_local_receipt_only_in_original_session(self):
         old = self.start()
