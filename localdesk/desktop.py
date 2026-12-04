@@ -209,8 +209,11 @@ class DesktopBridge:
                         continue
                     waiting_since, delay_reported = None, False
                     classification = call("classify", text=text)
-                    if classification["kind"] != "request":
-                        fields = {"command_candidate": True} if classification["kind"] == "command_error" else {}
+                    kind = classification["kind"]
+                    retry = classification.get("retry") is True and not chat.awaiting_reply
+                    if kind != "request" and not retry:
+                        flags = {"command_error": "command_candidate", "tool_error": "tool_candidate"}
+                        fields = {flags[kind]: True} if kind in flags else {}
                         call("answer", id=state.get("question_id") or uuid.uuid4().hex, text=text, **fields)
                         if chat.awaiting_reply:
                             call("activity", state="generating")

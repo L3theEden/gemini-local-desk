@@ -1,0 +1,227 @@
+[
+  {
+    "name": "read-trailing-comma",
+    "text": "{\"tool\":\"read\",\"args\":{\"path\":\"src/file.txt\",}}",
+    "kind": "tool_error",
+    "tool": "read",
+    "contains": "尾逗号"
+  },
+  {
+    "name": "write-unescaped-quotes",
+    "text": "{\"tool\":\"write\",\"args\":{\"path\":\"note\",\"content\":\"say \"hello\"\"}}",
+    "kind": "tool_error",
+    "tool": "write",
+    "contains": "双引号"
+  },
+  {
+    "name": "grep-invalid-escape",
+    "text": "{\"tool\":\"grep\",\"args\":{\"query\":\"a\\.b\"}}",
+    "kind": "tool_error",
+    "tool": "grep",
+    "contains": "\\."
+  },
+  {
+    "name": "read-many-duplicate-field",
+    "text": "{\"tool\":\"read_many\",\"args\":{\"files\":[],\"files\":[\"hello\"]}}",
+    "kind": "tool_error",
+    "tool": "read_many",
+    "contains": "重复"
+  },
+  {
+    "name": "list-repeated-declaration",
+    "text": "{\"tool\":\"list\",\"tool\":\"list\",\"args\":{}}",
+    "kind": "tool_error",
+    "tool": "list",
+    "contains": "重复"
+  },
+  {
+    "name": "find-reordered-fenced",
+    "text": "```json\n{\"args\":{\"pattern\":\"x\"},\"tool\":\"find\",}\n```",
+    "kind": "tool_error",
+    "tool": "find",
+    "contains": "尾逗号"
+  },
+  {
+    "name": "search-wrong-args-type",
+    "text": "{\"args\":[],\"tool\":\"search\"}",
+    "kind": "tool_error",
+    "tool": "search",
+    "contains": "args"
+  },
+  {
+    "name": "context-missing-args",
+    "text": "{\"tool\":\"context\"}",
+    "kind": "tool_error",
+    "tool": "context",
+    "contains": "缺少 args"
+  },
+  {
+    "name": "mkdir-extra-field",
+    "text": "{\"tool\":\"mkdir\",\"args\":{},\"maybe\":true}",
+    "kind": "tool_error",
+    "tool": "mkdir",
+    "contains": "顶层"
+  },
+  {
+    "name": "edit-unescaped-newline",
+    "text": "{\"tool\":\"edit\",\"args\":{\"new_text\":\"a\nb\"}}",
+    "kind": "tool_error",
+    "tool": "edit",
+    "contains": "U+000A"
+  },
+  {
+    "name": "run-single-quotes",
+    "text": "{'tool':'run','args':{'task':'checks'}}",
+    "kind": "tool_error",
+    "tool": "run",
+    "contains": "双引号"
+  },
+  {
+    "name": "ask-user-lone-surrogate-key",
+    "text": "{\"tool\":\"ask_user\",\"args\":{\"questions\":[{\"\\udfff\":\"question\"}]}}",
+    "kind": "tool_error",
+    "tool": "ask_user",
+    "contains": "U+DFFF"
+  },
+  {
+    "name": "write-lone-surrogate-value",
+    "text": "{\"tool\":\"write\",\"args\":{\"content\":\"\\ud800\",\"path\":\"note\"}}",
+    "kind": "tool_error",
+    "tool": "write",
+    "contains": "U+D800"
+  },
+  {
+    "name": "tool-null",
+    "text": "{\"args\":{},\"tool\":null}",
+    "kind": "tool_error",
+    "tool": "tool",
+    "contains": "字符串"
+  },
+  {
+    "name": "tool-list",
+    "text": "{\"tool\":[\"read\"],\"args\":{}}",
+    "kind": "tool_error",
+    "tool": "tool",
+    "contains": "字符串"
+  },
+  {
+    "name": "unknown-name-with-lone-surrogate",
+    "text": "{\"tool\":\"unknown-\\ud800\",\"args\":{}}",
+    "kind": "tool_error",
+    "tool": "tool",
+    "contains": "U+D800"
+  },
+  {
+    "name": "command-invalid-keeps-kind",
+    "text": "{\"tool\":\"command\",\"args\":{\"command\":\"echo C:\\example\"}}",
+    "kind": "command_error",
+    "contains": "转义"
+  },
+  {
+    "name": "read-after-retry",
+    "text": "{\"tool\":\"read\",\"args\":{\"path\":\"src/file.txt\"}}",
+    "kind": "request",
+    "request": {
+      "tool": "read",
+      "args": {
+        "path": "src/file.txt"
+      }
+    }
+  },
+  {
+    "name": "write-valid-surrogate-pair",
+    "text": "{\"tool\":\"write\",\"args\":{\"path\":\"note\",\"content\":\"\\ud800\\udc00\"}}",
+    "kind": "request",
+    "request": {
+      "tool": "write",
+      "args": {
+        "path": "note",
+        "content": "𐀀"
+      }
+    }
+  },
+  {
+    "name": "unknown-complete-goes-to-engine",
+    "text": "{\"tool\":\"custom_tool\",\"args\":{}}",
+    "kind": "request",
+    "request": {
+      "tool": "custom_tool",
+      "args": {}
+    }
+  },
+  {
+    "name": "unknown-malformed",
+    "text": "{\"tool\":\"custom_tool\",\"args\":{},}",
+    "kind": "answer"
+  },
+  {
+    "name": "incomplete-object",
+    "text": "{\"tool\":\"write\",\"args\":{\"path\":\"x\"}",
+    "kind": "answer"
+  },
+  {
+    "name": "unfinished-fence",
+    "text": "```json\n{\"tool\":\"read\",\"args\":{},}",
+    "kind": "answer"
+  },
+  {
+    "name": "answer-with-example",
+    "text": "例如：\n```json\n{\"tool\":\"read\",\"args\":{},}\n```",
+    "kind": "answer"
+  },
+  {
+    "name": "result-envelope",
+    "text": "{\"result\":{\"tool\":\"read\",\"args\":{},}}",
+    "kind": "answer"
+  },
+  {
+    "name": "result-and-tool",
+    "text": "{\"tool\":\"read\",\"result\":{\"text\":\"example\"},\"args\":{},}",
+    "kind": "answer"
+  },
+  {
+    "name": "nested-only",
+    "text": "{\"example\":{\"tool\":\"read\",\"args\":{},}}",
+    "kind": "answer"
+  },
+  {
+    "name": "array-of-requests",
+    "text": "[{\"tool\":\"read\",\"args\":{},}]",
+    "kind": "answer"
+  },
+  {
+    "name": "wrong-language",
+    "text": "```python\n{\"tool\":\"read\",\"args\":{},}\n```",
+    "kind": "answer"
+  },
+  {
+    "name": "two-separate-objects",
+    "text": "{\"tool\":\"read\",\"args\":{},}\n{\"tool\":\"read\",\"args\":{}}",
+    "kind": "answer"
+  },
+  {
+    "name": "conflicting-declarations",
+    "text": "{\"tool\":\"read\",\"tool\":\"write\",\"args\":{}}",
+    "kind": "answer"
+  },
+  {
+    "name": "trailing-commentary",
+    "text": "{\"tool\":\"read\",\"args\":{},}\n此处存在错误",
+    "kind": "answer"
+  },
+  {
+    "name": "quoted-python-example",
+    "text": "{'sample': {'tool':'read','args':{}}}",
+    "kind": "answer"
+  },
+  {
+    "name": "mixed-pseudo-output",
+    "text": "{'tool':'run','args':{}}\n{'result':'example'}",
+    "kind": "answer"
+  },
+  {
+    "name": "unidentified-invalid-unicode",
+    "text": "{\"example\":\"\\ud800\"}",
+    "kind": "answer"
+  }
+]

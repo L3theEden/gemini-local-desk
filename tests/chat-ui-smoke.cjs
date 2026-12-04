@@ -407,18 +407,83 @@ async function run() {
     assert.equal(echoedRow.command_error,undefined);
     const echoCard = feed.locator('[data-message-id="'+echoedRow.id+'"]');
     await echoCard.getByText(corrected,{exact:true}).waitFor();
-    assert.equal(await echoCard.locator("[data-resend-command]").count(),0);
+    assert.equal(await echoCard.locator("[data-resend-request]").count(),0);
     assert.equal(await retry.count(),0);
     assert.equal(await feed.locator(".command-format-error").count(),0);
+    async function rejectedRequests(round, name, texts, command=false) {
+      const kind = command ? "command_error" : "tool_error";
+      for (const [i,text] of texts.entries()) {
+        const classification = await peer("classify",{text});
+        assert.equal(classification.kind,kind);
+        assert.equal(classification.retry,i < 2);
+        if (i === 2) {
+          await peer("answer",{id:round,text,[command ? "command_candidate" : "tool_candidate"]:true});
+          return (await api("chat/history",{})).messages.at(-1);
+        }
+        const id = name + "-" + i;
+        const returned = await peer("request",{id,text});
+        assert.equal(returned.state,"done");
+        assert.equal(JSON.parse(returned.reply).result.code,"invalid_tool_request");
+        const row = (await api("chat/history",{})).messages.at(-1);
+        assert.equal(row.role,"tool"); assert.equal(row.state,"failed");
+        const card = feed.locator('[data-message-id="'+row.id+'"]');
+        const warning = card.locator(".tool-format-error"); await warning.waitFor();
+        assert.equal(await warning.textContent(),row[kind]);
+        assert.equal(await card.locator("[data-resend-request]").count(),0);
+        assert.equal(await page.locator("#execute").isVisible(),false);
+        if (i === 0) {
+          await card.getByText("查看原文",{exact:true}).click();
+          await page.waitForFunction(({id,size})=>document.querySelector('[data-message-id="'+id+'"] .answer-raw')?.textContent.length === size,
+            {id:row.id,size:text.length});
+          assert.equal(await card.locator(".answer-raw").textContent(),text);
+          if (text.length > 96 * 1024) assert.equal(row.raw_truncated,true);
+        }
+        await peer("ack",{id});
+        await card.getByText("错误说明已发回原聊天，可供 Gemini 修正请求。",{exact:true}).waitFor();
+      }
+    }
+
+    const invalidRead = '{"tool":"read","args":[]}';
+    const largeRead = '{"tool":"read","args":[' + " ".repeat(97 * 1024) + ']}';
+    const readRound = await ask("先读取这份记录");
+    const invalid = await rejectedRequests(readRound,"invalid-read",[largeRead,invalidRead,invalidRead]);
+    assert.equal(invalid.role,"assistant"); assert.equal(invalid.tool_name,"read");
+    const invalidRow = feed.locator('[data-message-id="'+invalid.id+'"]');
+    const correctTool = invalidRow.getByRole("button",{name:"让 Gemini 修正工具请求"});
+    await correctTool.waitFor(); assert.equal(await invalidRow.locator(".tool-format-error").textContent(),invalid.tool_error);
+    await invalidRow.getByRole("button",{name:"查看原文"}).click();
+    assert.equal(await invalidRow.locator(".answer-raw").textContent(),invalidRead);
+    const readSent = page.waitForResponse(r=>r.url().endsWith("/api/chat/send") && r.status() === 200);
+    await correctTool.click(); await readSent;
+    const correction = (await peer("status")).outbound;
+    assert(correction.text.includes(invalid.tool_error) && !correction.text.includes("LOCALDESK_COMMAND_V1"));
+    await peer("delivered",{id:correction.id});
+    await peer("request",{id:"valid-read",text:JSON.stringify({tool:"read",args:{path:"notes.md"}})});
+    assert.match(JSON.parse((await completedTool("valid-read")).reply).result.text,/已校准/);
+    await peer("ack",{id:"valid-read"}); await peer("answer",{id:correction.id,text:"已成功读取记录。"});
+    await correctTool.waitFor({state:"hidden"});
+
+    const missingRound = await ask("读取一份项目内缺失的文件");
+    const missingRequest = JSON.stringify({tool:"read",args:{path:"not-in-demo.txt"}});
+    const missing = await peer("request",{id:"missing-read",text:missingRequest});
+    const previewError = JSON.parse(missing.reply).result;
+    assert.equal(previewError.code,"tool_preview_error"); assert.equal(previewError.executed,false);
+    const missingRow = (await api("chat/history",{})).messages.at(-1);
+    const missingCard = feed.locator('[data-message-id="'+missingRow.id+'"]');
+    await missingCard.getByText("预览未通过",{exact:true}).waitFor();
+    assert.equal(await missingCard.locator(".tool-format-error").textContent(),previewError.error);
+    await missingCard.getByText("查看原文",{exact:true}).click();
+    assert.equal(await missingCard.locator(".answer-raw").textContent(),missingRequest);
+    await peer("ack",{id:"missing-read"}); await peer("answer",{id:missingRound,text:"未找到指定文件。"});
+
     const badEscape = String.raw`{"tool":"command","args":{"command":"grep -nE 'Example\.render' sample.txt","cwd":"."}}`;
     const escapeRound = await ask("定位示例调用");
-    await peer("answer",{id:escapeRound,text:badEscape,command_candidate:true});
-    await feed.locator(".command-format-error").filter({hasText:String.raw`无效的 JSON 转义 \.`}).waitFor();
+    const escaped = await rejectedRequests(escapeRound,"invalid-command",[badEscape,badEscape,badEscape],true);
+    await feed.locator('[data-message-id="'+escaped.id+'"] .command-format-error').filter({hasText:String.raw`无效的 JSON 转义 \.`}).waitFor();
     assert.equal((await peer("status")).state,"idle");
     assert.equal(await page.locator("#execute").isVisible(),false);
     await retry.waitFor();
-    const oldRetry = feed.locator("[data-role=assistant]").last().locator("[data-resend-command]");
-    const oldRow = await oldRetry.getAttribute("data-resend-command");
+    const oldRow = await retry.getAttribute("data-resend-request");
     // Simulate a second controller advancing the conversation before the next poll.
     await page.route("**/api/chat/history",r => r.request().postDataJSON().after !== undefined ?
       r.fulfill({json:{unchanged:true}}) : r.continue());
@@ -433,14 +498,13 @@ async function run() {
     assert.equal((await peer("status")).outbound,undefined);
     await page.unroute("**/api/chat/history");
     await feed.getByText("继续原聊天。",{exact:true}).waitFor();
-    assert.equal(await feed.locator('[data-resend-command="'+oldRow+'"]').isVisible(),false);
+    assert.equal(await feed.locator('[data-resend-request="'+oldRow+'"]').isVisible(),false);
 
     const reissue = await ask("重新准备项目检查");
     const rawLine = 'echo "fixture only" && ' + shellLine(reissueName) + "   ";
     const rejectedWire = ["LOCALDESK_COMMAND_V1",'{"cwd":"资料","unknown":true}',rawLine].join("\n");
     const correctedWire = ["LOCALDESK_COMMAND_V1",'{"cwd":"资料"}',rawLine].join("\n");
-    await peer("answer",{id:reissue,text:rejectedWire,command_candidate:true});
-    const rejected = (await api("chat/history",{})).messages.at(-1);
+    const rejected = await rejectedRequests(reissue,"invalid-wire",[rejectedWire,rejectedWire,rejectedWire],true);
     assert.equal(rejected.role,"assistant"); assert.equal(rejected.text,rejectedWire);
     assert.match(rejected.command_error,/命令格式错误，尚未执行/);
     assert.match(rejected.command_error,/LOCALDESK_COMMAND_V1\n/);
@@ -456,7 +520,7 @@ async function run() {
     await rejectedRow.getByRole("button",{name:"收起原文"}).click();
     assert.equal(await rejectedRow.locator(".answer-raw").count(),0);
     await retry.waitFor();
-    const sourceMessage = await retry.getAttribute("data-resend-command");
+    const sourceMessage = await retry.getAttribute("data-resend-request");
     await input.fill("保留这份未发送的草稿");
     const questionPosts = [];
     const capture = r => {if (r.url().endsWith("/api/chat/send")) questionPosts.push(r.postDataJSON());};

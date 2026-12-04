@@ -15,9 +15,12 @@ const readmeFact = "GLD-731";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
 const exampleData = '{"tool":"write","args":{"path":"example-only.txt","content":"example"}}';
 const wireCases = JSON.parse(fs.readFileSync(path.join(repo, "tests", "command-wire-cases.json"), "utf8"));
+const toolCases = JSON.parse(fs.readFileSync(path.join(repo, "tests", "tool-wire-cases.json"), "utf8"));
 const regexCase = wireCases.find(test => test.name === "regex-v1");
 const gitCommand = 'git status --short && echo "=== DIFF STAT ===" && git diff --stat && git diff --cached --stat && echo "=== MAIN DIFF ===" && git diff src/main';
 const rawQuotedCommand = '{"tool":"command","args":{"command":"' + gitCommand + '","cwd":"."}}';
+const malformedRead = toolCases.find(test => test.name === "read-trailing-comma").text;
+const repairedRead = JSON.stringify({tool:"read",args:{path:"src/file.txt"}});
 const dataQuestion = "解释 JSON 里的 tool 和 result。\n第二行  保留空格与引号：\"示例\"。";
 const tableAnswer = `<p>校准结果如下。</p><table><caption>观测记录</caption>
 <thead><tr><th>位置</th><th>读数</th><th>备注</th></tr></thead><tbody>
@@ -38,6 +41,7 @@ const editor = document.querySelector(".ql-editor");
 const send = document.querySelector(".send-button");
 const historyEl = document.querySelector("#history");
 window.sent = [];
+window.formatReceipts = [];
 window.followupText = wire => {
   const end = wire.indexOf("\\n\\n");
   const guide = wire.slice(0, end);
@@ -103,7 +107,18 @@ send.addEventListener("click", () => {
     if (location.pathname === "/app") history.pushState({}, "", "/app/test-chat");
     window.answer(text.includes("${openingQuestion}") ? "${readmeFact} 日晷校准项目。" : "已连接工作台。");
   }
-  if (text.startsWith("协议样例 ")) wireAnswer(wireCases.find(test => test.name === text.slice(5)).text);
+  if (text.startsWith("协议样例 ")) {
+    window.feedbackMode = "matrix";
+    window.feedbackCase = text.slice(5);
+    wireAnswer(wireCases.find(test => test.name === window.feedbackCase).text);
+  }
+  if (text === "纠正读取请求" || text === "反复发出错误读取请求" || text === "反复发出错误命令请求") {
+    window.feedbackMode = text === "纠正读取请求" ? "repair" : "repeat";
+    window.invalidWire = text.includes("命令") ? ${JSON.stringify(rawQuotedCommand)} : ${JSON.stringify(malformedRead)};
+    wireAnswer(window.invalidWire);
+  }
+  if (text === "旧服务命令格式提示") wireAnswer(${JSON.stringify(rawQuotedCommand)});
+  if (text === "讲解错误的读取示例") window.answer(${JSON.stringify(malformedRead)}, true, "错误示例如下，请勿执行。");
   if (text === "核对变化中的回复") wireAnswer("LOCALDESK_COMMAND_V1\\n{}\\necho DESK_OBSOLETE");
   if (text === "继续解释校准表") window.answer("表格用于校准日晷的读数。");
   if (text === "逐次核对两条命令") window.answer(JSON.stringify({tool:"command",args:{command:"echo DESK_FIRST"}}));
@@ -136,7 +151,12 @@ send.addEventListener("click", () => {
   }
   try {
     const packet = JSON.parse(text);
-    if (packet.result?.cancelled && window.matrix) {
+    if (packet.result?.code === "invalid_tool_request") {
+      window.formatReceipts.push(packet.result);
+      if (window.feedbackMode === "repair") window.answer(${JSON.stringify(repairedRead)});
+      else if (window.feedbackMode === "repeat") wireAnswer(window.invalidWire);
+      else window.answer("已收到格式提示：" + window.feedbackCase);
+    } else if (packet.result?.cancelled && window.matrix) {
       window.answer("已收到测试拒绝");
     } else if (packet.result?.tool === "command") {
       if (packet.result.output?.trim() === "DESK_FIRST") {
@@ -146,6 +166,8 @@ send.addEventListener("click", () => {
       }
     } else if (packet.result?.tool === "ask_user") {
       window.answer("按已提交的选择使用" + packet.result.answers.format.selected[0] + "，" + packet.result.answers.topics.text);
+    } else if (packet.result?.tool === "read" && window.feedbackMode === "repair") {
+      window.answer("修正后的读取完成：" + packet.result.text);
     } else if (packet.result?.tool === "read" && packet.result.path === "wire-example.txt") {
       wireAnswer(packet.result.text);
     } else if (packet.result?.tool === "read" && packet.result.path === "example.json") {
@@ -245,6 +267,7 @@ async function smoke() {
   fs.mkdirSync(workspace);
   for (const dir of ["src", "local", "events", "scripts"]) fs.mkdirSync(path.join(workspace, dir));
   fs.writeFileSync(path.join(workspace, "src", "fixture.txt"), "ExcelUtil.fill\nExcelUtilXfill\n");
+  fs.writeFileSync(path.join(workspace, "src", "file.txt"), "sample result\n");
   for (const file of ["template.yaml", "build.gradle"]) fs.writeFileSync(path.join(workspace, file), "fixture\n");
   fs.writeFileSync(path.join(workspace, "sample.txt"), "sample result\n");
   fs.writeFileSync(path.join(workspace, "example.json"), exampleData);
@@ -597,6 +620,7 @@ async function smoke() {
     await chat.evaluate(() => { window.matrix = true; });
     for (const test of wireCases) {
       const transfer = desk.waitForRequest(req => req.url().endsWith("/api/bridge/request") || req.url().endsWith("/api/bridge/answer"));
+      const count = await chat.evaluate(() => window.formatReceipts.length);
       await sendQuestion("协议样例 " + test.name);
       const packet = await transfer, body = packet.postDataJSON();
       if (test.kind === "request") {
@@ -609,16 +633,58 @@ async function smoke() {
           req.postDataJSON().text === "已收到测试拒绝");
         await desk.locator("#cancel").click();
         await receipt;
+      } else if (test.kind === "error") {
+        assert(packet.url().endsWith("/request"), test.name + " must return a diagnostic to the same conversation");
+        assert.equal(body.text, test.text, test.name + " must preserve the original request");
+        await chat.waitForFunction(n => window.formatReceipts.length === n + 1, count);
+        const feedback = await chat.evaluate(() => window.formatReceipts.at(-1));
+        assert.equal(feedback.executed, false);
+        assert.equal(feedback.tool, "command");
+        assert(feedback.error.includes(test.contains), test.name);
+        await answers.last().filter({hasText:"已收到格式提示：" + test.name}).waitFor();
       } else {
         assert(packet.url().endsWith("/answer"), test.name + " must remain an answer");
-        assert.equal(body.command_candidate, test.kind === "error" ? true : undefined, test.name);
-        if (test.kind === "error") {
-          assert.equal(body.text, test.text, test.name + " must preserve the complete original command candidate");
-          await answers.last().locator(".command-format-error").filter({hasText:test.contains}).waitFor();
-        }
+        assert.equal(body.command_candidate, undefined, test.name);
+        assert.equal(body.tool_candidate, undefined, test.name);
       }
     }
     await chat.evaluate(() => { window.matrix = false; });
+    const beforeRepair = toolRequests.length;
+    await sendQuestion("讲解错误的读取示例");
+    await answers.filter({hasText:"错误示例如下，请勿执行。"}).waitFor();
+    assert.equal(toolRequests.length, beforeRepair);
+    assert.equal(answerPosts.at(-1).tool_candidate, undefined);
+    await sendQuestion("纠正读取请求");
+    await confirm.waitFor();
+    assert.deepEqual(toolRequests.slice(beforeRepair), [malformedRead, repairedRead], "A corrected request still needs ordinary approval");
+    const readError = await chat.evaluate(() => window.formatReceipts.at(-1));
+    assert.equal(readError.code, "invalid_tool_request"); assert.equal(readError.tool, "read"); assert.equal(readError.executed, false);
+    assert.equal(await desk.locator('[data-request-error="true"]').last().locator(".request-original pre").textContent(),
+      malformedRead, "The failed tool card retains the exact original beside the corrected request");
+    await confirm.click();
+    await answers.filter({hasText:"修正后的读取完成：sample result"}).waitFor();
+
+    for (const [question, original, flag] of [["反复发出错误读取请求", malformedRead, "tool_candidate"],
+                                            ["反复发出错误命令请求", rawQuotedCommand, "command_candidate"]]) {
+      const calls = toolRequests.length, count = await chat.evaluate(() => window.formatReceipts.length);
+      const stopped = desk.waitForRequest(req => req.url().endsWith("/api/bridge/answer") && req.postDataJSON()[flag] === true);
+      await sendQuestion(question);
+      const final = (await stopped).postDataJSON();
+      assert.equal(final.text, original);
+      assert.deepEqual(toolRequests.slice(calls), [original, original], "Two automatic error replies per question");
+      assert.equal(await chat.evaluate(() => window.formatReceipts.length), count + 2);
+      await answers.last().locator(".tool-format-error").waitFor();
+    }
+    const beforeLegacy = toolRequests.length;
+    await desk.route("**/api/bridge/classify", route => route.fulfill({
+      contentType:"application/json", body:JSON.stringify({kind:"command_error", error:"旧工作台格式提示"})
+    }));
+    try {
+      const displayed = desk.waitForRequest(req => req.url().endsWith("/api/bridge/answer") && req.postDataJSON().command_candidate === true);
+      await sendQuestion("旧服务命令格式提示");
+      assert.equal((await displayed).postDataJSON().text, rawQuotedCommand);
+      assert.equal(toolRequests.length, beforeLegacy, "An older service without retry support must not receive a malformed tool call");
+    } finally {await desk.unroute("**/api/bridge/classify");}
     const beforeChange = toolRequests.length;
     let classifyStarted, releaseClassification;
     const started = new Promise(resolve => { classifyStarted = resolve; });

@@ -39,8 +39,21 @@ def _text(value, limit, *, allow_empty=False):
 
 
 def _clip(text, budget):
-    raw = text.encode("utf-8", errors="replace")
-    return raw[:budget].decode("utf-8", errors="ignore"), len(raw) > budget
+    raw = text.encode("utf-8", errors="surrogatepass")
+    if len(raw) <= budget:
+        return text, False
+    return raw[:budget].decode("utf-8", errors="ignore"), True
+
+
+def request_bytes(text):
+    # A JSON transport can carry unpaired UTF-16 code units in malformed
+    # model text. Keep their identity for diagnostics and replay detection.
+    if not isinstance(text, str) or not 1 <= len(text) <= 1024 * 1024:
+        raise RequestError(400, "工具请求不是有效的文本。")
+    raw = text.encode("utf-8", errors="surrogatepass")
+    if len(raw) > 1024 * 1024:
+        raise RequestError(413, "工具请求超过 1 MiB。")
+    return raw
 
 
 def _preview_length(upper, encode):
@@ -246,9 +259,9 @@ class Chat:
             self.revision += 1
         return {"ok": True}
 
-    def answer(self, bridge, key, text, *, command_error=None):
+    def answer(self, bridge, key, text, *, diagnostic=None):
         key = _id(key)
-        digest = hashlib.sha256(_text(text, MAX_ANSWER)).digest()
+        digest = hashlib.sha256(request_bytes(text) if diagnostic else _text(text, MAX_ANSWER)).digest()
         if key in self.answers:
             if self.answers[key] != digest:
                 raise RequestError(409, "同一回复 ID 的内容已改变。")
@@ -264,9 +277,9 @@ class Chat:
         if self.opening_pending:
             self.delivered(key)
         self.answers[key] = digest
-        if not self.handshake or command_error:
+        if not self.handshake or diagnostic:
             shown, clipped = _clip(text, MAX_DISPLAY)
-            fields = {"command_error": command_error} if command_error else {}
+            fields = self._diagnostic_fields(diagnostic) if diagnostic else {}
             row = self._append("assistant", shown, text_truncated=clipped, **fields)
             if clipped:
                 self.latest_full_answer = (row["id"], text)
@@ -279,13 +292,26 @@ class Chat:
     def export_text(self, key):
         key = _id(key)
         for row in self.messages:
-            if row["id"] == key and row["role"] == "assistant":
-                if not row["text_truncated"]:
+            if row["id"] == key and (row["role"] == "assistant" or "raw_request" in row):
+                if "raw_request" in row and not row["raw_truncated"]:
+                    return row["raw_request"]
+                if row["role"] == "assistant" and not row["text_truncated"]:
                     return row["text"]
                 if self.latest_full_answer and self.latest_full_answer[0] == key:
                     return self.latest_full_answer[1]
                 raise RequestError(409, "这条历史回答只保留了预览，请从 Gemini 原聊天导出全文。")
         raise RequestError(409, "找不到这条已完成的回答，请核对当前会话。")
+
+    @staticmethod
+    def _diagnostic_fields(diagnostic):
+        return {diagnostic["kind"]: diagnostic["error"], "tool_name": diagnostic.get("tool", "command")}
+
+    def record_rejected_request(self, row, text, diagnostic):
+        shown, clipped = _clip(text, MAX_DISPLAY)
+        row.update(self._diagnostic_fields(diagnostic), raw_request=shown, raw_truncated=clipped)
+        if clipped:
+            self.latest_full_answer = (row["id"], text)
+        self._size_row(row)
 
     def begin_tool(self, tool):
         if self.opening_pending:

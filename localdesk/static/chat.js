@@ -327,35 +327,66 @@ const ChatView = (() => {
     return {html:body.innerHTML,limited};
   }
 
-  function toolCard(row) {
+  function requestWarning(reason, command) {
+    const warning = node("div","tool-format-error" + (command ? " command-format-error" : ""));
+    warning.setAttribute("role","note");
+    warning.append(icon("warning"),node("p","",reviewText(reason)));
+    return warning;
+  }
+  function originalRequest(row, bridge, loadSource) {
+    const disclosure = node("details","request-original"), output = node("pre","answer-raw",row.raw_request);
+    const status = node("p","history-note"), copy = node("button","quiet","复制原文");
+    status.setAttribute("role","status");
+    copy.type = "button"; copy.dataset.copyRequestRaw = ""; copy.disabled = !!row.raw_truncated;
+    disclosure.append(node("summary","","查看原文"),output,status,copy);
+    let loading = false;
+    disclosure.addEventListener("toggle",async () => {
+      if (!disclosure.open || !copy.disabled || loading) return;
+      loading = true; status.textContent = "正在读取完整原文…";
+      try {
+        const full = await loadSource(bridge.id,row.id);
+        output.textContent = full.text; copy.disabled = false; status.textContent = "";
+      } catch (error) {
+        status.textContent = "这里只能显示请求原文的开头。" + error.message;
+      } finally {loading = false;}
+    });
+    return disclosure;
+  }
+  function toolCard(row, bridge, loadSource) {
     const card = node("details","tool-card"), summary = node("summary"), glyph = node("span","tool-icon");
     glyph.append(icon(toolIcons[row.tool] || "file"));
     const badge = node("span","tool-status"), arrow = node("span","disclose"), body = node("div","tool-body");
     badge.dataset.state = row.state;
     let result;
     try { result = JSON.parse(row.result).result; } catch { /* A shortened result remains available as plain text. */ }
+    const error = row.tool_error || row.command_error;
     const entries = Array.isArray(result?.entries) ? result.entries : null;
     const listed = row.state === "executed" && (row.tool === "list" || (row.tool === "context" && entries));
     if (listed) card.dataset.directory = "true";
     if (listed && entries && typeof result.path === "string") card.dataset.listedPath = result.path;
     const processTool = row.tool === "run" || row.tool === "command";
-    const status = listed ? (entries ? `已列出 ${result.entry_count ?? entries.length} 项` : "清单缺失")
+    const status = error ? (result?.code === "tool_preview_error" ? "预览未通过" : "请求格式错误")
+      : listed ? (entries ? `已列出 ${result.entry_count ?? entries.length} 项` : "清单缺失")
       : row.tool === "read_many" && Array.isArray(result?.files) ? `已读取 ${result.read_count}/${result.file_count ?? result.files.length} 项`
       : row.tool === "ask_user" && row.state === "pending" ? "待回答"
       : row.tool === "ask_user" && row.state === "executed" ? "已回答"
       : row.tool === "ask_user" && row.state === "cancelled" ? "已取消"
       : processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
-    badge.append(icon(row.state === "executed" ? "check" : row.state === "error" ? "warning" : "clock"), status);
+    badge.append(icon(row.state === "executed" ? "check" : error || row.state === "error" ? "warning" : "clock"), status);
     arrow.append(icon("chevron"));
     summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
     card.append(summary,body);
-    if (row.detail && !listed && row.tool !== "ask_user") {
+    if (row.detail && !listed && !error && row.tool !== "ask_user") {
       const output = node("pre","output");
       detail(output,row.tool,row.detail);
       body.append(node("h3","","操作预览"),output);
       if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
     }
-    if (listed) {
+    if (error) {
+      card.dataset.requestError = "true";
+      body.append(requestWarning(error,row.tool === "command" || !!row.command_error));
+      if (typeof row.raw_request === "string") body.append(originalRequest(row,bridge,loadSource));
+    } else if (listed) {
       body.append(directoryView(result,row.result_truncated));
       if (row.tool === "context") {
         const data = node("details","context-data");
@@ -380,7 +411,9 @@ const ChatView = (() => {
       if (row.result_truncated) body.append(node("p","","聊天记录仅显示部分输出。"));
       if (result?.output_truncated || result?.truncated) body.append(node("p","","工具采集的输出已截断。"));
     }
-    if (row.delivery) body.append(node("p","delivery-note",({delivered:"结果已发回原聊天",pending:"正在回传结果",undelivered:"结果未回传",unconfirmed:"结果是否送达尚未确认，请核对原聊天。"})[row.delivery]));
+    const delivery = error ? {delivered:"错误说明已发回原聊天，可供 Gemini 修正请求。",pending:"正在将错误说明发回原聊天。",undelivered:"错误说明未能发回原聊天。",unconfirmed:"错误说明是否送达尚未确认，请核对原聊天。"}
+      : {delivered:"结果已发回原聊天",pending:"正在回传结果",undelivered:"结果未回传",unconfirmed:"结果是否送达尚未确认，请核对原聊天。"};
+    if (row.delivery) body.append(node("p","delivery-note",delivery[row.delivery]));
     if (!body.childNodes.length) body.append(node("p","","正在等待操作详情。"));
     return card;
   }
@@ -406,21 +439,22 @@ const ChatView = (() => {
   });
   function assistantRow(el, message, bridge, loadSource) {
     const text = typeof message.text === "string" ? message.text : "";
-    const commandError = typeof message.command_error === "string" && message.command_error;
+    const error = message.tool_error || message.command_error;
+    const isCommand = !!message.command_error || message.tool_name === "command";
     const label = node("div","author"), body = node("div","answer-body");
     label.append(node("i","avatar-spark"),"Gemini",node("small","",bridge?.kind === "mac" ? "来自 Mac App" : "来自原网页聊天"));
     const note = node("p","history-note"), actions = node("div","answer-actions");
     note.setAttribute("role","status");
     const toggle = node("button","quiet"), save = node("button","quiet","保存为 .md");
     toggle.type = save.type = "button"; save.dataset.saveMarkdown = message.id; save.prepend(icon("file"));
-    const copyRaw = commandError ? node("button","quiet","复制原文") : null;
-    if (copyRaw) {copyRaw.type = "button"; copyRaw.dataset.copyCommandRaw = "";}
+    const copyRaw = error ? node("button","quiet","复制原文") : null;
+    if (copyRaw) {copyRaw.type = "button"; copyRaw.dataset.copyRequestRaw = "";}
     let raw = false, full = null, loading = null;
-    const path = message.text_truncated ? null : pathOnlyValue(text);
+    const path = message.text_truncated || error ? null : pathOnlyValue(text);
     const rawBlock = value => node("pre","answer-raw",value);
     function show(wantRaw) {
       raw = wantRaw;
-      body.hidden = !!commandError && !raw;
+      body.hidden = !!error && !raw;
       note.textContent = message.text_truncated && (!raw || full === null) ? "此回复仅显示部分内容。" : "";
       try {
         if (body.hidden) body.replaceChildren();
@@ -430,7 +464,7 @@ const ChatView = (() => {
         raw = true; body.replaceChildren(rawBlock(full ?? text));
         note.textContent = "这条回复的排版暂不可用，已显示原文。";
       }
-      toggle.textContent = raw ? (commandError ? "收起原文" : "显示排版") : "查看原文";
+      toggle.textContent = raw ? (error ? "收起原文" : "显示排版") : "查看原文";
       if (copyRaw) {
         toggle.setAttribute("aria-expanded",String(raw));
         copyRaw.hidden = !raw;
@@ -451,13 +485,10 @@ const ChatView = (() => {
     }
     toggle.onclick = () => show(!raw);
     show(false); el.append(label,body);
-    if (commandError) {
-      const warning = node("div","command-format-error");
-      warning.setAttribute("role","note");
-      warning.append(icon("warning"),node("p","",reviewText(commandError)));
-      body.before(warning);
-      const group = node("div","command-retry"), button = node("button","secondary","让 Gemini 重发命令");
-      button.type = "button"; button.dataset.resendCommand = message.id;
+    if (error) {
+      body.before(requestWarning(error,isCommand),node("p","history-note","自动纠错已暂停。你可以核对原文，再让 Gemini 修正请求。"));
+      const group = node("div","request-retry"), button = node("button","secondary",isCommand ? "让 Gemini 重发命令" : "让 Gemini 修正工具请求");
+      button.type = "button"; button.dataset.resendRequest = message.id;
       group.hidden = true;
       group.append(button);
       el.append(group);
@@ -503,14 +534,16 @@ const ChatView = (() => {
         }
       } else if (m.role === "tool") {
         let card;
-        try {card = toolCard(m);}
+        try {card = toolCard(m,bridge,loadSource);}
         catch {
           card = node("details","tool-card");
           card.append(node("summary","tool-name","工具回执 · 查看原文"),node("pre","output",m.result || m.detail || m.text));
         }
         const previous = cached?.el.querySelector(".tool-card");
-        const listed = !!card.dataset.directory;
-        card.open = choices[m.id]?.card ?? (listed && !previous?.dataset.directory ? true : !!previous?.open);
+        const newlyDetailed = (card.dataset.directory && !previous?.dataset.directory) || (card.dataset.requestError && !previous?.dataset.requestError);
+        card.open = choices[m.id]?.card ?? (!!newlyDetailed || !!previous?.open);
+        const raw = card.querySelector(".request-original");
+        if (raw && previous?.querySelector(".request-original")?.open) raw.open = true;
         const more = card.querySelector(".directory-more");
         if (more) more.open = choices[m.id]?.more ?? !!previous?.querySelector(".directory-more")?.open;
         el.append(card);

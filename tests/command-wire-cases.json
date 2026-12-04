@@ -363,5 +363,43 @@
         "command": "grep -rnE 'LegacyTemplate|MiitV3|dynamicBlockFillExcel|miit-xlsx-template|ExcelUtil\\.fill' src/ local/ events/ scripts/ README.md template.yaml build.gradle 2>/dev/null || echo 'NO_RESIDUAL_REFERENCES'"
       }
     }
+  },
+  {
+    "name": "ax-fenced-blank-before-close",
+    "text": "```text\nLOCALDESK_COMMAND_V1\n{}\ngrep -n 'check' README.md  \n\n```\n",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -n 'check' README.md  "
+      }
+    }
+  },
+  {
+    "name": "ax-bare-terminal-blank",
+    "text": "LOCALDESK_COMMAND_V1\n{}\ngrep -n 'check' README.md  \n\n",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -n 'check' README.md  "
+      }
+    }
+  },
+  {
+    "name": "ax-fenced-whitespace-only-rows",
+    "text": "```text\nLOCALDESK_COMMAND_V1\n{}\ngrep -n 'check' README.md  \n \t\n```\n\n",
+    "kind": "request",
+    "request": {
+      "tool": "command",
+      "args": {
+        "command": "grep -n 'check' README.md  "
+      }
+    }
+  },
+  {
+    "name": "ax-fenced-fourth-line-after-blank",
+    "text": "```text\nLOCALDESK_COMMAND_V1\n{}\ngrep -n 'check' README.md  \n\n# do something else\n```",
+    "kind": "ordinary"
   }
 ]

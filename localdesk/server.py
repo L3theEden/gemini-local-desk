@@ -78,7 +78,7 @@ class DeskServer(ThreadingHTTPServer):
             raise RequestError(404, "未知接口。")
         optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
-                    "/api/chat/send": {"after_message"}, "/api/bridge/answer": {"command_candidate"}}.get(route, set())
+                    "/api/chat/send": {"after_message"}, "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
         if route == "/api/bridge/start":
@@ -182,11 +182,12 @@ class DeskServer(ThreadingHTTPServer):
                 if route == "/api/bridge/classify":
                     return bridge.classify(body["text"])
                 if route == "/api/bridge/answer":
-                    candidate = body.get("command_candidate", False)
-                    if type(candidate) is not bool:
-                        raise RequestError(400, "command_candidate 必须是布尔值。")
-                    error = bridge.classify(body["text"]).get("error") if candidate else None
-                    return bridge.chat.answer(bridge, body["id"], body["text"], command_error=error)
+                    flags = [body.get(key, False) for key in ("command_candidate", "tool_candidate")]
+                    if any(type(flag) is not bool for flag in flags):
+                        raise RequestError(400, "工具候选标记必须是布尔值。")
+                    verdict = bridge.classify(body["text"]) if any(flags) else None
+                    diagnostic = verdict if verdict and "error" in verdict else None
+                    return bridge.chat.answer(bridge, body["id"], body["text"], diagnostic=diagnostic)
                 if route == "/api/bridge/activity":
                     return bridge.chat.set_activity(body["state"], body.get("id"), body.get("text"), bridge)
                 response = self._accept(bridge, body["id"], body["text"])
@@ -384,16 +385,37 @@ class DeskServer(ThreadingHTTPServer):
         previous, fingerprint = bridge.start_turn(message_id, text)
         if previous:
             return previous
-        request = parse_bridge_request(text)
-        tool = request["tool"]
+        try:
+            request = parse_bridge_request(text)
+        except ValueError:
+            diagnostic = bridge.classify(text)
+            if "error" not in diagnostic:
+                raise
+            if not diagnostic["retry"]:
+                raise RequestError(409, "连续两次格式错误已反馈，请保留原文并等待用户确认。")
+            retries = bridge.consecutive_format_errors() + 1
+            tool = diagnostic.get("tool", "command")
+            request = None
+        else:
+            tool = request["tool"]
         turn = bridge.turn = Turn(message_id, fingerprint, tool, tool)
         turn.entry = bridge.chat.begin_tool(tool)
         bridge.seen.add(message_id)
+        if request is None:
+            bridge.format_error_count = retries
+            bridge.format_error_sequence = bridge.chat.sequence
+            bridge.chat.record_rejected_request(turn.entry, text, diagnostic)
+            turn.title = "命令格式错误，尚未执行" if tool == "command" else f"{tool} 请求格式错误，尚未执行"
+            bridge.finish({"tool": tool, "code": "invalid_tool_request", "executed": False,
+                           "error": diagnostic["error"]}, "failed")
+            return turn.snapshot()
         try:
             response = self._prepare(request, bridge)
         except Exception as exc:
             reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具无法生成预览。"
-            bridge.finish({"tool": tool, "error": reason}, "error")
+            kind = "command_error" if tool == "command" else "tool_error"
+            bridge.chat.record_rejected_request(turn.entry, text, {"kind": kind, "tool": tool, "error": reason})
+            bridge.finish({"tool": tool, "error": reason, "code": "tool_preview_error", "executed": False}, "error")
             return turn.snapshot()
         if isinstance(response, Operation):
             return response

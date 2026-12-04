@@ -140,10 +140,11 @@ function resizeField() { field.style.height = "auto"; field.style.height = Math.
 function clearFieldIf(text) {
   if (field.value.trim() === text) {field.value = ""; resizeField();}
 }
-function currentCommandReply(history, bridgeId, messageId) {
+function currentErrorReply(history, bridgeId, messageId) {
   const latest = history.messages.at(-1);
-  return !!bridgeId && history.bridge?.id === bridgeId && history.can_send &&
-    latest?.role === "assistant" && latest.id === messageId && !!latest.command_error;
+  if (bridgeId && history.bridge?.id === bridgeId && history.can_send && latest?.role === "assistant" &&
+      latest.id === messageId && (latest.tool_error || latest.command_error)) return latest;
+  return null;
 }
 function controls() {
   const current = bridge?.kind || source || "web";
@@ -156,8 +157,8 @@ function controls() {
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
   $("send-message").disabled = locked || busy || !input || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
   $("send-message").title = active ? "发送消息" : continueMac ? "请先接回原聊天" : "连接并发送";
-  for (const button of $("messages").querySelectorAll("[data-resend-command]")) {
-    button.parentElement.hidden = locked || !currentCommandReply(historyData,bridge?.id,button.dataset.resendCommand);
+  for (const button of $("messages").querySelectorAll("[data-resend-request]")) {
+    button.parentElement.hidden = locked || !currentErrorReply(historyData,bridge?.id,button.dataset.resendRequest);
     button.disabled = busy || !!ticket || button.parentElement.hidden;
   }
   const phaseLabel = phase === "approval" && ticket?.tool === "ask_user" ? "等待回答" : stateNames[phase];
@@ -454,17 +455,21 @@ const openPairDialog = createMacPairing(api,async () => {
 });
 $("mac-pair").onclick = $("error-pair").onclick = () => {if (ready && !bridge && !localOffline) openPairDialog();};
 $("mac-start").onclick = start; $("web-connect").onclick = start; $("bridge-stop").onclick = stop; $("activity-stop").onclick = stop;
+function correctionPrompt(reply) {
+  if (reply.command_error || reply.tool_name === "command") return "请用三行重发紧邻本消息的上一条命令。第一行只写 LOCALDESK_COMMAND_V1。第二行写 JSON 对象，只放原请求的 cwd 和 timeout_seconds，默认值可写 {}。第三行逐字照抄原来的单行命令，保留引号、反斜杠和空格。直接回复这三行。若上一条回复不是命令请求，请告诉我。等待我在本机核对并批准后再继续。";
+  return "请依据工作台的错误说明修正紧邻本消息的上一个工具请求。保留原目的，按工具协议单独发送一个完整的 JSON 请求，并等待实际工具结果。\n\n" + reply.tool_error;
+}
 async function send(retryMessage = null) {
-  const retry = retryMessage !== null;
-  if (retry) {
-    if (!ready || localOffline || task || changingPolicy || ticket || !currentCommandReply(historyData,bridge?.id,retryMessage)) return;
+  const retry = retryMessage && currentErrorReply(historyData,bridge?.id,retryMessage);
+  if (retryMessage !== null) {
+    if (!retry || !ready || localOffline || task || changingPolicy || ticket) return;
   } else {
     if ($("send-message").disabled || !field.reportValidity()) return;
     if (!bridge) {await start(); return;}
   }
   const bridgeId = bridge.id;
-  const text = retry ? "请用三行重发紧邻本消息的上一条命令。第一行只写 LOCALDESK_COMMAND_V1。第二行写 JSON 对象，只放原请求的 cwd 和 timeout_seconds，默认值可写 {}。第三行逐字照抄原来的单行命令，保留引号、反斜杠和空格。直接回复这三行。若上一条回复不是命令请求，请告诉我。等待我在本机核对并批准后再继续。" : field.value.trim();
-  const id = retry ? "resend-command-" + retryMessage :
+  const text = retry ? correctionPrompt(retry) : field.value.trim();
+  const id = retry ? "resend-request-" + retryMessage :
     lastSend?.text === text && lastSend.bridge === bridgeId ? lastSend.id : crypto.randomUUID();
   const outgoing = {id,text,bridge:bridgeId};
   if (retry) outgoing.after_message = retryMessage;
@@ -481,9 +486,9 @@ async function send(retryMessage = null) {
 }
 $("composer").addEventListener("submit",e => {e.preventDefault(); void send();});
 $("messages").addEventListener("click",event => {
-  const button = event.target.closest("[data-resend-command]");
-  if (button && !button.disabled && !button.parentElement.hidden) void send(button.dataset.resendCommand);
-  const copy = event.target.closest("[data-copy-command-raw]");
+  const button = event.target.closest("[data-resend-request]");
+  if (button && !button.disabled && !button.parentElement.hidden) void send(button.dataset.resendRequest);
+  const copy = event.target.closest("[data-copy-request-raw]");
   if (copy && !copy.disabled && !copy.hidden) {
     const original = copy.closest("article").querySelector(".answer-raw");
     if (original) void copyText(original.textContent);

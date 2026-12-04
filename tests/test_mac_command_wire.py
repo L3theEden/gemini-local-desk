@@ -23,6 +23,7 @@ else:
 
 
 CASES = json.loads(Path(__file__).with_name("command-wire-cases.json").read_text(encoding="utf-8"))
+TOOL_CASES = json.loads(Path(__file__).with_name("tool-wire-cases.json").read_text(encoding="utf-8"))
 
 
 class MacCommandWireTests(unittest.TestCase):
@@ -79,6 +80,7 @@ class MacCommandWireTests(unittest.TestCase):
             for name in ("README.md", "template.yaml", "build.gradle"):
                 (root / name).touch()
             (root / "src" / "example.txt").write_text("ExcelUtil.fill\nExcelUtilXfill\n", encoding="utf-8")
+            (root / "src" / "file.txt").touch()
             window, native = ChatWindow(), MacChat()
             native.settle_seconds = 0
             with DeskServer(Engine(root, {}), root, {}) as desk, patch.object(
@@ -102,7 +104,7 @@ class MacCommandWireTests(unittest.TestCase):
                         key = api("bridge/start", kind="mac", question="compare wire formats")["id"]
                     window.model("ready")
                     until(lambda: api("chat/history")["can_send"])
-                    for case in CASES:
+                    for case in CASES + TOOL_CASES:
                         with self.subTest(name=case["name"]):
                             raw, kind = case["text"], case["kind"]
                             # Use ask for the file-tool compatibility case. Commands must
@@ -112,22 +114,36 @@ class MacCommandWireTests(unittest.TestCase):
                             before = process.call_count
                             window.user(case["name"])
                             window.rows.children.append(code_response(raw))
-                            if kind != "request":
+                            error_field = {"error":"command_error", "command_error":"command_error",
+                                           "tool_error":"tool_error"}.get(kind)
+                            if case["name"] == "unknown-complete-goes-to-engine":
+                                error_field = "tool_error"
+                            if kind != "request" or error_field:
                                 def answer():
                                     row = api("chat/history")["messages"][-1]
+                                    if error_field:
+                                        return row if row.get("raw_request") == raw and row.get("delivery") == "delivered" else None
                                     return row if row["role"] == "assistant" and row["text"] == raw else None
                                 row = until(answer)
                                 self.assertIsNone(api("bridge/status", bridge=key).get("preview"))
                                 self.assertEqual(process.call_count, before)
-                                if kind == "error":
-                                    self.assertIn("命令格式错误，尚未执行", row["command_error"])
-                                    self.assertIn(case["contains"], row["command_error"])
-                                    self.assertIn("LOCALDESK_COMMAND_V1", row["command_error"])
+                                if error_field:
+                                    error = row[error_field]
+                                    self.assertIn(case.get("contains", "未知工具"), error)
+                                    if error_field == "command_error":
+                                        self.assertIn("命令格式错误，尚未执行", error)
+                                        self.assertIn("LOCALDESK_COMMAND_V1", error)
                                     with self.assertRaises(ValueError) as manual:
                                         api("preview", text=raw)
-                                    self.assertEqual(str(manual.exception), row["command_error"])
+                                    self.assertEqual(str(manual.exception), error)
+                                    reply = json.loads(native.receipt_rows[-1][1])["result"]
+                                    self.assertEqual(reply["error"], error)
+                                    self.assertFalse(reply["executed"])
+                                    window.model("format feedback received " + case["name"])
+                                    until(lambda: api("chat/history")["can_send"])
                                 else:
                                     self.assertNotIn("command_error", row)
+                                    self.assertNotIn("tool_error", row)
                                 continue
                             args = case["request"]["args"]
                             card = until(lambda: api("bridge/status", bridge=key).get("preview"))

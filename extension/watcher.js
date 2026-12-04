@@ -301,10 +301,13 @@
     return text && text.length <= 512 * 1024 ? text : null;
   }
   async function classify(s, text) {
-    const {kind} = await rpc(s, "classify", {text});
-    if (!["request", "command_error", "answer"].includes(kind)) throw Error("工作台未能辨认回复格式，请核对版本。");
-    return kind;
+    const {kind, retry} = await rpc(s, "classify", {text});
+    if (!["request", "command_error", "tool_error", "answer"].includes(kind)) throw Error("工作台未能辨认回复格式，请核对版本。");
+    // Older services can display an invalid command but cannot return a format
+    // error to Gemini. Only send such a request with explicit server support.
+    return {kind, retry: retry === true};
   }
+  const formatError = kind => kind === "command_error" || kind === "tool_error";
 
   function handshakeTurn(s) {
     // Only examine turns appended after start, stopping at the first old node.
@@ -371,9 +374,10 @@
     await rpc(s, "activity", {state, id, text});
     s.lastActivity = {state, id, text, at:Date.now()};
   }
-  async function acceptAnswer(s, id, text, position, commandCandidate = false) {
+  async function acceptAnswer(s, id, text, position, kind = "answer") {
     if (new TextEncoder().encode(text).length > 256 * 1024) throw Error("Gemini 的回复太长，请在原聊天查看完整内容。");
-    await rpc(s, "answer", {id, text, ...(commandCandidate ? {command_candidate:true} : {})});
+    const flags = kind === "command_error" ? {command_candidate:true} : kind === "tool_error" ? {tool_candidate:true} : {};
+    await rpc(s, "answer", {id, text, ...flags});
     s.processed = position;
     s.answering = null;
     s.candidate = null;
@@ -457,14 +461,14 @@
       const wire = standaloneWireText(prior);
       const original = answerText(finalBodies(prior));
       if (!original || echoedToolResult(s, previousPosition, original)) throw Error("本地问题等待答复时，Gemini 网页已进入其他轮次。");
-      const kind = wire ? await classify(s, wire) : "answer";
+      const {kind} = wire ? await classify(s, wire) : {kind:"answer"};
       if (session !== s || !checkRoute(s)) return;
       if (wire) {
         const latest = olderModel(s, previousPosition);
         if (!latest || standaloneWireText(latest) !== wire) return;
       }
       if (kind === "request") throw Error("原聊天已进入下一轮，先前的工具请求已失效。");
-      await acceptAnswer(s, s.answering.id, kind === "command_error" ? wire : original, previousPosition, kind === "command_error");
+      await acceptAnswer(s, s.answering.id, formatError(kind) ? wire : original, previousPosition, kind);
     }
     const model = last(modelSelector);
     const current = model && !s.oldModels.has(model) && (user.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -500,22 +504,21 @@
         return;
       }
       if (now - s.candidate.since < 750) return;
-      if (wire && !s.candidate.kind) {
-        s.candidate.kind = await classify(s, wire);
+      if (wire && !s.candidate.classification) {
+        s.candidate.classification = await classify(s, wire);
         // Re-read the bound position, completion state and wire on the next tick
         // before submitting anything. The page can change while the RPC runs.
         return;
       }
-      const kind = s.candidate.kind;
-      if (kind === "request") {
+      const {kind, retry} = s.candidate.classification || {kind:"answer"};
+      if (kind === "request" || (formatError(kind) && retry)) {
         const id = crypto.randomUUID();
         s.processed = position;
         s.pending = {id, position, userText:userText(user), text};
         await rpc(s, "request", {id,text});
       } else {
-        const commandError = kind === "command_error";
         await acceptAnswer(s, s.answering?.id || (s.id + ":reply:" + position),
-          commandError ? text : answerText(bodies), position, commandError);
+          formatError(kind) ? text : answerText(bodies), position, kind);
       }
       return;
     }

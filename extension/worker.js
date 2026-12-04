@@ -98,6 +98,7 @@ async function handle(message, sender) {
     case "answer":
       body.id = message.id; body.text = message.text;
       if (message.command_candidate === true) body.command_candidate = true;
+      if (message.tool_candidate === true) body.tool_candidate = true;
       break;
     case "request": body.id = message.id; body.text = message.text; break;
     case "delivered":

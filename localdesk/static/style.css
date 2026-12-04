@@ -157,7 +157,7 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .tool-status svg {width:14px;height:14px}
 .tool-status[data-state=executed] {color:var(--aqua)}
 .tool-status[data-state=pending],.tool-status[data-state=running] {color:var(--amber)}
-.tool-status[data-state=error] {color:var(--danger)}
+.tool-status[data-state=error],.tool-status[data-state=failed] {color:var(--danger)}
 .tool-card .disclose {margin-left:0}
 .tool-body {padding:0 14px 14px}
 .tool-body h3 {font-size:12px;color:var(--secondary);font-weight:550;margin:10px 0 4px}
@@ -264,10 +264,13 @@ dialog form {margin-top:9px;text-align:right}
 .answer-actions {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-top:8px}
 .answer-actions .quiet {display:inline-flex;align-items:center;gap:5px;padding-left:2px;color:var(--muted)}
 .answer-actions svg {width:15px;height:15px}
-.command-retry {margin-top:10px}
-.command-format-error {display:flex;gap:9px;padding:12px 14px;border-left:3px solid var(--amber);border-radius:8px;background:var(--warn-bg);color:var(--amber)}
-.command-format-error svg {flex:none;margin-top:2px}
-.command-format-error p {min-width:0;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.55}
+.request-retry {margin-top:10px}
+.tool-format-error {display:flex;gap:9px;padding:12px 14px;border-left:3px solid var(--amber);border-radius:8px;background:var(--warn-bg);color:var(--amber)}
+.tool-format-error svg {flex:none;margin-top:2px}
+.tool-format-error p {min-width:0;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.55;color:inherit}
+.request-original {margin-top:8px}
+.request-original>summary {width:fit-content;max-width:100%;font-size:13px}
+.request-original pre {max-height:35vh;overflow:auto}
 .docs-guide {flex:1 1 10em}
 .docs-guide[open] summary>svg {transform:rotate(180deg)}
 .docs-instructions {padding:8px 12px;border-left:2px solid var(--line);color:var(--secondary);font-size:13px}

@@ -31,6 +31,32 @@ _SPACE_ENTITIES = ("&#x20;", "&#32;", "&nbsp;", "&#xa0;", "&#160;")
 
 COMMAND_MARKER = "LOCALDESK_COMMAND_V1"
 _COMMAND_EXAMPLE = COMMAND_MARKER + "\n{}\ngit status --short"
+_TOOL_EXAMPLES = {
+    "context": {},
+    "list": {"path": "."},
+    "read": {"path": "README.md"},
+    "read_many": {"files": ["README.md", "notes.txt"]},
+    "search": {"query": "README"},
+    "find": {"pattern": "*.py", "path": "."},
+    "grep": {"query": "example", "path": "."},
+    "write": {"path": "notes.txt", "content": "正文"},
+    "edit": {"path": "notes.txt", "old_text": "原文", "new_text": "新文本"},
+    "mkdir": {"path": "docs"},
+    "run": {"task": "已登记的任务名"},
+    "ask_user": {"questions": [{"id": "format", "question": "选择格式", "options": ["文本", "表格"]}]},
+}
+_KNOWN_TOOLS = frozenset(_TOOL_EXAMPLES) | {"command"}
+
+
+class ToolFormatError(ValueError):
+    """A complete standalone message identified a known tool but is not a request."""
+
+    def __init__(self, tool, detail):
+        self.tool = tool
+        name = tool if tool in _TOOL_EXAMPLES else "read"
+        example = json.dumps({"tool": name, "args": _TOOL_EXAMPLES[name]}, ensure_ascii=False, separators=(",", ":"))
+        super().__init__(f"工具请求格式错误，尚未执行。{tool}：{detail}\n请让 Gemini 单独重发完整 JSON。格式示例：\n"
+                         f"{example}\n请按用户原要求保留实际路径、内容和参数，仅修正格式。")
 
 
 class CommandFormatError(ValueError):
@@ -63,7 +89,7 @@ def _check_command(args, *, lines=False):
     return {"tool": "command", "args": args}
 
 
-def _line_command(text):
+def _command_lines(text):
     if COMMAND_MARKER not in text:
         return None
     # Only CRLF/LF are layout here. Unicode separators and tabs inside the
@@ -72,60 +98,113 @@ def _line_command(text):
     lines = text.replace("\r\n", "\n").split("\n")
     if lines[-1] == "":
         lines.pop()
-    if len(lines) == 5 and re.fullmatch(r"```(?:text|plaintext|plain)?[ \t]*", lines[0], re.I) and lines[-1].rstrip(" \t") == "```":
+    while len(lines) > 3 and not lines[-1].strip(" \t"):
+        lines.pop()
+    if len(lines) >= 5 and re.fullmatch(r"```(?:text|plaintext|plain)?[ \t]*", lines[0], re.I) and lines[-1].rstrip(" \t") == "```":
         lines = lines[1:-1]
+        while len(lines) > 3 and not lines[-1].strip(" \t"):
+            lines.pop()
     if len(lines) != 3 or lines[0] != COMMAND_MARKER:
         return None
+    return lines
+
+
+def _line_command(lines):
     try:
         opts = decode(lines[1])
     except ValueError as error:
         raise CommandFormatError("第二行必须是一个严格的 JSON 对象，例如 {}。") from error
     if not isinstance(opts, dict) or set(opts) - {"cwd", "timeout_seconds"}:
         raise CommandFormatError("第二行必须是 JSON 对象，只可含 cwd 和 timeout_seconds。")
-    return _check_command({"command": lines[2], **opts}, lines=True)
+    args = {"command": lines[2], **opts}
+    issue = _invalid_text(args)
+    if issue:
+        raise CommandFormatError(issue)
+    return _check_command(args, lines=True)
 
 
-def _command_envelope(source):
-    """Detect a whole legacy command even when escapes inside a string are invalid."""
-    if not (re.match(r'^\s*\{\s*"tool"\s*:\s*"command"\s*,\s*"args"\s*:', source)
-            or (re.match(r'^\s*\{\s*"args"\s*:', source)
-                and re.search(r',\s*"tool"\s*:\s*"command"\s*\}\s*$', source))):
-        return False
+_NAME_FIELD = re.compile(r"""(["'])tool\1[ \r\n\t]*:[ \r\n\t]*(["'])([a-z_]+)\2""")
+_RESULT_FIELD = re.compile(r"""(["'])result\1[ \r\n\t]*:""")
+
+
+def _declared_tool(source):
+    """Identify a top-level literal tool in one closed object. Never salvage its contents."""
+    if not source.startswith("{") or not source.endswith("}"):
+        return None
     stack = []
-    quoted = escaped = False
+    quote = ""
+    escaped = False
+    previous = ""
+    tool = None
     for i, ch in enumerate(source):
-        if quoted:
+        if quote:
             if escaped:
                 escaped = False
             elif ch == "\\":
                 escaped = True
-            elif ch == '"':
-                quoted = False
-        elif ch == '"':
-            quoted = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in " \r\n\t":
+            continue
+        if ch in ("'", '"'):
+            if len(stack) == 1 and previous in ("{", ","):
+                if _RESULT_FIELD.match(source, i):
+                    return None
+                match = _NAME_FIELD.match(source, i)
+                if match:
+                    name = match[3]
+                    if name not in _KNOWN_TOOLS or (tool is not None and name != tool):
+                        return None
+                    tool = name
+            quote = ch
         elif ch in "{[":
             stack.append(ch)
         elif ch in "}]":
             if not stack or stack.pop() != ("{" if ch == "}" else "["):
-                return False
+                return None
             if not stack:
-                return not source[i + 1:].strip()
-    return False
+                return tool if i == len(source) - 1 else None
+        previous = ch
+    return None
 
 
-def _json_command_error(source, error):
+def _invalid_text(obj):
+    pending = [obj]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError as error:
+                return f"文本含无效 Unicode 字符 U+{ord(value[error.start]):04X}（孤立代理码位）。"
+        elif isinstance(value, dict):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return None
+
+
+def _format_error(tool, detail):
+    return CommandFormatError(detail) if tool == "command" else ToolFormatError(tool, detail)
+
+
+def _json_error_detail(source, error):
     cause = error.__cause__
     if isinstance(cause, json.JSONDecodeError):
         if "control character" in cause.msg:
-            return CommandFormatError(f"JSON 字符串中含有未转义的控制字符 U+{ord(source[cause.pos]):04X}。")
+            return f"JSON 字符串中含有未转义的控制字符 U+{ord(source[cause.pos]):04X}。"
         if "escape" in cause.msg:
-            if "uXXXX" in cause.msg:
-                token = r"\u"
-            else:
-                token = source[cause.pos:cause.pos + 2]
-            return CommandFormatError(f"无效的 JSON 转义 {token}。JSON 字符串中的字面反斜杠必须写成两个反斜杠。")
-        return CommandFormatError(r'命令 JSON 无效。字符串中的双引号要写成 \"，字面反斜杠要写成 \\。')
-    return CommandFormatError(str(error))
+            token = r"\u" if "uXXXX" in cause.msg else source[cause.pos:cause.pos + 2]
+            token = token.encode("utf-8", "backslashreplace").decode("utf-8")
+            return f"无效的 JSON 转义 {token}。JSON 字符串中的字面反斜杠必须写成两个反斜杠。"
+        if "trailing comma" in cause.msg or (source[cause.pos:cause.pos + 1] in ("}", "]")
+                                             and source[:cause.pos].rstrip().endswith(",")):
+            return f"第 {cause.lineno} 行第 {cause.colno} 列附近有多余的尾逗号。"
+        return (f"第 {cause.lineno} 行第 {cause.colno} 列的 JSON 无效。"
+                r'字符串中的双引号要写成 \"，字面反斜杠要写成 \\。')
+    return str(error)
 
 
 def _message_text(text):
@@ -143,12 +222,7 @@ def _message_text(text):
     return text[:end].lstrip()
 
 
-def _parse(text, *, manual):
-    if not isinstance(text, str):
-        raise ValueError("工具消息必须是文本。")
-    raw_command = _line_command(text)
-    if raw_command is not None:
-        return raw_command
+def _json_body(text, *, manual):
     source = _message_text(text)
     standalone = True
     if not source.startswith("{"):
@@ -162,20 +236,47 @@ def _parse(text, *, manual):
         if not standalone and not manual:
             raise ValueError("自动连接仅接收独立的工具消息。")
         source = source[fences[0].end():fences[1].start()].strip()
+    return source, standalone
+
+
+def _parse(text, *, manual):
+    if not isinstance(text, str):
+        raise ValueError("工具消息必须是文本。")
+    lines = _command_lines(text)
+    if lines is not None:
+        return _line_command(lines)
+    source, standalone = _json_body(text, manual=manual)
     try:
         req = decode(source)
     except ValueError as error:
-        if standalone and _command_envelope(source):
-            raise _json_command_error(source, error) from error
+        tool = _declared_tool(source) if standalone else None
+        if tool:
+            raise _format_error(tool, _json_error_detail(source, error)) from error
         raise
-    if not isinstance(req, dict) or set(req) != {"tool", "args"}:
+    if not isinstance(req, dict) or "result" in req:
         raise ValueError("请求必须包含 tool 和 args 两个字段。")
-    if req["tool"] == "command":
+    tool = req.get("tool")
+    if not isinstance(tool, str):
+        if standalone and set(req) == {"tool", "args"}:
+            raise ToolFormatError("tool", "tool 必须为工具名字符串。")
+        raise ValueError("tool 必须为工具名。")
+    issue = None
+    if set(req) != {"tool", "args"}:
+        issue = "缺少 args 对象。" if "args" not in req else "顶层只允许 tool 和 args 两个字段。"
+    elif not isinstance(req["args"], dict):
+        issue = "args 必须是 JSON 对象。"
+    else:
+        issue = _invalid_text(req)
+    if issue:
+        if standalone and tool in _KNOWN_TOOLS:
+            raise _format_error(tool, issue)
+        if standalone and set(req) == {"tool", "args"} and isinstance(req["args"], dict):
+            raise ToolFormatError("tool", issue)
+        raise ValueError(issue)
+    if tool == "command":
         if not standalone:
             raise ValueError("命令必须独立发送。")
         return _check_command(req["args"])
-    if not isinstance(req["tool"], str) or not isinstance(req["args"], dict):
-        raise ValueError("tool 必须为工具名，args 必须为 JSON 对象。")
     return req
 
 
@@ -192,6 +293,8 @@ def classify_bridge_message(text):
         parse_bridge_request(text)
     except CommandFormatError as error:
         return {"kind": "command_error", "error": str(error)}
+    except ToolFormatError as error:
+        return {"kind": "tool_error", "tool": error.tool, "error": str(error)}
     except ValueError:
         return {"kind": "answer"}
     return {"kind": "request"}
@@ -209,7 +312,23 @@ def command_fingerprint(text):
     return hashlib.sha256(payload.encode("ascii")).digest()
 
 
-def result_command_fingerprints(result, *, tool=None):
+def tool_fingerprint(text):
+    """Match whole requests by tool/args, or whole invalid requests by their exact source."""
+    try:
+        req = parse_bridge_request(text)
+    except (CommandFormatError, ToolFormatError):
+        lines = _command_lines(text)
+        source = "\n".join(lines) if lines is not None else _json_body(text, manual=False)[0]
+        # Only framing is removed. Invalid strings are never decoded to infer an action.
+        payload = b"invalid\x00" + source.encode("utf-8", errors="surrogatepass")
+    except ValueError:
+        return None
+    else:
+        payload = b"request\x00" + json.dumps(req, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(payload).digest()
+
+
+def _result_fingerprints(result, tool, fingerprint):
     """Inspect only complete output or read text returned by the local tools."""
     if not isinstance(result, dict):
         return set()
@@ -227,10 +346,18 @@ def result_command_fingerprints(result, *, tool=None):
     keys = set()
     for body in bodies:
         if isinstance(body, str):
-            key = command_fingerprint(body)
+            key = fingerprint(body)
             if key is not None:
                 keys.add(key)
     return keys
+
+
+def result_command_fingerprints(result, *, tool=None):
+    return _result_fingerprints(result, tool, command_fingerprint)
+
+
+def result_tool_fingerprints(result, *, tool=None):
+    return _result_fingerprints(result, tool, tool_fingerprint)
 
 
 DISCOVERY_GUIDE = ('只知道文件名、类名或片段时，先用 {"tool":"search","args":{"query":"文件名片段"}} 跨目录定位。'

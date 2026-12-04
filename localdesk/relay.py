@@ -7,8 +7,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .chat import Chat, RequestError
-from .protocol import classify_bridge_message, command_fingerprint, result_command_fingerprints
+from .chat import Chat, RequestError, request_bytes
+from .protocol import classify_bridge_message, tool_fingerprint, result_tool_fingerprints
 
 
 READ_TOOLS = frozenset({"context", "list", "find", "grep", "search", "read", "read_many"})
@@ -51,24 +51,30 @@ class Bridge:
     resumed_from: Optional[str] = None
     pairing_id: Optional[str] = None
     echo_turn: Optional[int] = None
-    echo_commands: set = field(default_factory=set)
+    echoed_requests: set = field(default_factory=set)
+    format_error_count: int = 0
+    format_error_sequence: Optional[int] = None
     max_turns = 1024
 
     def _is_result_echo(self, text):
-        return (bool(self.echo_commands) and self.echo_turn == self.chat.sequence
-                and command_fingerprint(text) in self.echo_commands)
+        return (bool(self.echoed_requests) and self.echo_turn == self.chat.sequence
+                and tool_fingerprint(text) in self.echoed_requests)
+
+    def consecutive_format_errors(self):
+        return self.format_error_count if self.format_error_sequence == self.chat.sequence else 0
 
     def classify(self, text):
         if self._is_result_echo(text):
             return {"kind": "answer"}
-        return classify_bridge_message(text)
+        verdict = classify_bridge_message(text)
+        if verdict["kind"] in ("command_error", "tool_error"):
+            verdict["retry"] = self.consecutive_format_errors() < 2
+        return verdict
 
     def start_turn(self, message_id, text):
         if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
             raise RequestError(400, "模型回复需要有效的消息 ID。")
-        if not isinstance(text, str) or not 1 <= len(text) <= 1024 * 1024:
-            raise RequestError(400, "工具请求不是有效的文本。")
-        fingerprint = hashlib.sha256(text.encode("utf-8")).digest()
+        fingerprint = hashlib.sha256(request_bytes(text)).digest()
         if self.turn and self.turn.id == message_id:
             if self.turn.fingerprint != fingerprint:
                 raise RequestError(409, "同一消息 ID 的请求内容已改变。")
@@ -120,7 +126,7 @@ class Bridge:
             # the sequence. Retrying an earlier ACK cannot install a stale guard.
             self.echo_turn = self.chat.sequence
             result = json.loads(self.turn.reply)["result"]
-            self.echo_commands = result_command_fingerprints(result, tool=self.turn.tool)
+            self.echoed_requests = result_tool_fingerprints(result, tool=self.turn.tool)
             self.turn = None
         return {"ok": True}
 

@@ -849,6 +849,34 @@ class MacChatTests(unittest.TestCase):
             self.assertEqual(chat.poll(), "新问题的回答")
             self.assertIsNone(chat.poll())
 
+    def test_slow_outgoing_receipt_still_requires_two_matching_samples(self):
+        sent = "只发送一次的问题"
+        baseline = self.turns + [(role, f"历史消息 {n}") for n in range(44) for role in ("user", "assistant")]
+        complete = baseline + [("user", sent), ("assistant", "回答已出现")]
+        foreign = [("user", "其他聊天"), *complete[1:]]
+        for second in (complete, baseline, foreign):
+            with self.subTest(second_sample=second[-1], same_chat=second is not foreign):
+                chat = MacChat()
+                chat.marker, chat.ax, chat.last = self.chat.marker, self.chat.ax, _signature(baseline)
+                editor = Node("AXTextArea", AXValue="")
+                button = Node("AXButton", AXIdentifier="send_button", AXEnabled=True)
+                button.press = Mock()
+                pane = Node("AXGroup", button)
+                chat._view = Mock(side_effect=[(editor, self.pane, baseline), (editor, self.pane, baseline),
+                                               (editor, pane, baseline), (editor, pane, complete), (editor, pane, second)])
+                # Both post-click AX reads take longer than the original eight-second window.
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=[0, 0, 9, 18]), \
+                        patch("localdesk.mac_chat.time.sleep"):
+                    if second is complete:
+                        self.assertTrue(chat.send(sent))
+                        self.assertEqual(chat.posted_user, _signature(complete, len(baseline) + 1))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "已点击发送一次"):
+                            chat.send(sent)
+                        self.assertIsNone(chat.posted_user)
+                self.assertEqual(chat._view.call_count, 5)
+                button.press.assert_called_once_with()
+
     def test_changed_bound_chat_cannot_confirm_outgoing_even_if_text_matches(self):
         chat = self.chat
         chat.last = _signature(self.turns)

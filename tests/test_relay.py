@@ -32,6 +32,76 @@ class RelayTests(unittest.TestCase):
     def start(self):
         return self.api("bridge/start", kind="web")["id"]
 
+    def test_format_feedback_is_idempotent_bounded_and_leaves_approval_intact(self):
+        opening = self.api("bridge/start", kind="web", question="保存摘要")
+        key = opening["id"]
+        raw = '{"tool":"write","args":{"path":"summary.md","content":"test",}}'
+        for attempt in ("bad-1", "bad-2"):
+            verdict = self.api("bridge/classify", bridge=key, text=raw)
+            self.assertEqual((verdict["kind"], verdict["tool"], verdict["retry"]), ("tool_error", "write", True))
+            body = dict(bridge=key, id=attempt, text=raw)
+            received = self.api("bridge/request", **body)
+            self.assertEqual(self.api("bridge/request", **body), received)
+            self.assertEqual(received["state"], "done")
+            result = json.loads(received["reply"])["result"]
+            self.assertEqual(result, {"tool":"write", "error":verdict["error"], "code":"invalid_tool_request", "executed":False})
+            row = self.api("chat/history")["messages"][-1]
+            self.assertEqual((row["role"], row["tool_error"], row["raw_request"]), ("tool", result["error"], raw))
+            self.assertEqual(self.api("exports/source", bridge=key, id=row["id"])["text"], raw)
+            self.assertFalse(self.desk.pending)
+            self.assertFalse((self.root / "summary.md").exists())
+            self.api("bridge/ack", bridge=key, id=attempt)
+        self.assertFalse(self.api("bridge/classify", bridge=key, text=raw)["retry"])
+        with self.assertRaisesRegex(RequestError, "两次"):
+            self.api("bridge/request", bridge=key, id="over-limit", text=raw)
+        self.api("bridge/answer", bridge=key, id=opening["question_id"], text=raw, tool_candidate=True)
+        row = self.api("chat/history")["messages"][-1]
+        self.assertEqual((row["role"], row["tool_name"], row["text"]), ("assistant", "write", raw))
+        self.assertIn("tool_error", row)
+        self.api("chat/send", bridge=key, id="manual-retry", text="请修正上一条请求", after_message=row["id"])
+        self.api("bridge/delivered", bridge=key, id="manual-retry")
+        self.assertTrue(self.api("bridge/classify", bridge=key, text=raw)["retry"])
+        ticket = self.send(key, "corrected", "write", path="summary.md", content="test")["preview"]["id"]
+        self.assertFalse((self.root / "summary.md").exists())
+        self.api("execute", id=ticket)
+        self.assertEqual((self.root / "summary.md").read_text(), "test")
+        with self.assertRaises(RequestError):
+            self.api("execute", id=ticket)
+
+    def test_preview_failures_for_all_tools_return_reasons_without_execution(self):
+        key = self.start()
+        self.api("policy", mode="all")
+        for tool in ("context", "list", "search", "find", "grep", "read", "read_many", "edit",
+                     "mkdir", "write", "ask_user", "run", "command", "unknown_tool"):
+            with self.subTest(tool=tool):
+                raw = request(tool, unsupported_field=True)
+                reply = self.api("bridge/request", bridge=key, id=tool, text=raw)
+                result = json.loads(reply["reply"])["result"]
+                self.assertEqual((reply["state"], result["tool"], result["executed"]), ("done", tool, False))
+                self.assertIn(result["code"], {"tool_preview_error", "invalid_tool_request"})
+                self.assertTrue(result["error"])
+                self.assertEqual(self.api("chat/history")["messages"][-1]["raw_request"], raw)
+                self.assertFalse(self.desk.pending)
+                self.api("bridge/ack", bridge=key, id=tool)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_malformed_unicode_round_trips_in_feedback_and_final_diagnostic(self):
+        opening = self.api("bridge/start", kind="web", question="校验工具原文")
+        key = opening["id"]
+        raw = '{"tool":"write","args":{"path":"note","content":"' + chr(0xD800) + '"}}'
+        for attempt in ("one", "two"):
+            feedback = self.api("bridge/request", bridge=key, id=attempt, text=raw)
+            result = json.loads(feedback["reply"])["result"]
+            self.assertFalse(result["executed"])
+            self.assertIn("U+D800", result["error"])
+            row = self.api("chat/history")["messages"][-1]
+            self.assertEqual(self.api("exports/source", bridge=key, id=row["id"])["text"], raw)
+            self.api("bridge/ack", bridge=key, id=attempt)
+        self.api("bridge/answer", bridge=key, id=opening["question_id"], text=raw, tool_candidate=True)
+        row = self.api("chat/history")["messages"][-1]
+        self.assertEqual(row["text"], raw)
+        self.assertFalse((self.root / "note").exists())
+
     def test_only_the_next_reply_can_echo_a_delivered_command_shaped_tool_result(self):
         cmd = "echo fixture-only  "
         line_message = 'LOCALDESK_COMMAND_V1\n{"cwd":".","timeout_seconds":60}\n' + cmd

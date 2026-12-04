@@ -7,8 +7,8 @@ import sys
 import time
 
 from .mac_ax import MacAX
-from .protocol import (COMMAND_MARKER, _message_text, command_fingerprint, decode,
-                       parse_bridge_request, result_command_fingerprints)
+from .protocol import (COMMAND_MARKER, _message_text, tool_fingerprint, decode,
+                       parse_bridge_request, result_tool_fingerprints)
 
 
 _RESPONSE_TEXT_BUTTONS = {
@@ -264,7 +264,7 @@ def _quotes_posted_result(user_text, reply):
         return False
     if not isinstance(envelope, dict) or set(envelope) != {"result"} or not isinstance(envelope["result"], dict):
         return False
-    return command_fingerprint(reply) in result_command_fingerprints(envelope["result"])
+    return tool_fingerprint(reply) in result_tool_fingerprints(envelope["result"])
 
 
 def _stable_history(first, second):
@@ -426,7 +426,9 @@ class MacChat:
                     seen = False
             else:
                 seen = False
-            if time.monotonic() >= deadline:
+            # A single AX read of a long chat may use the entire wait. A first
+            # match earns one confirming read; a missing or changed receipt ends it.
+            if time.monotonic() >= deadline and not seen:
                 raise ValueError("已点击发送一次，但未能确认 Gemini 收到消息。请核对原聊天最后一条消息，再重新连接。")
             time.sleep(0.15)
 
