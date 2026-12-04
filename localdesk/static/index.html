@@ -144,6 +144,21 @@
   </main>
   <span id="bridge-last" class="sr-only"></span>
   <div id="feedback" role="status" class="toast" hidden></div>
+  <dialog id="markdown-dialog" aria-labelledby="markdown-title">
+    <h2 id="markdown-title">保存 Markdown 回复</h2>
+    <form id="markdown-form">
+      <label for="markdown-path">项目内的文件路径</label>
+      <input id="markdown-path" type="text" required autocomplete="off" spellcheck="false" aria-describedby="markdown-hint">
+      <p id="markdown-hint">例如 报告/读数.md。确认保存时会一并创建缺少的子目录。</p>
+      <p id="markdown-status" role="status"></p>
+      <pre id="markdown-diff" class="output" hidden></pre>
+      <div class="dialog-buttons">
+        <button id="markdown-close" class="secondary" type="button">取消</button>
+        <button id="markdown-preview" class="primary" type="submit">预览保存</button>
+        <button id="markdown-confirm" class="primary" type="button" hidden>确认保存</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="copy-dialog" aria-labelledby="dialog-title"><h2 id="dialog-title">手动复制</h2><label for="copy-text">请复制下方已选中的文本。</label><textarea id="copy-text" rows="7" readonly></textarea><form method="dialog"><button class="primary">完成</button></form></dialog>
 </body>
 </html>

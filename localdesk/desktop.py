@@ -12,6 +12,7 @@ def workspace_followup(text):
     return ('这是同一 Local Desk 项目中的后续问题。查看目录用 {"tool":"list","args":{"path":"."}}，'
             '读取文件用 {"tool":"read","args":{"path":"文件名"}}。需要工具时，填入实际相对路径，'
             '单独发送完整请求并根据返回的内容作答。需要我做选择时，用 ask_user 一起提出相关问题，等我提交答案。'
+            '用户要求保存或新建文件时，用 write 提交 path 和完整 content，所缺目录会随写入创建。'
             '需要运行项目命令时，通过 command 提交命令原文，等我批准后再根据结果回答。\n\n' + text)
 
 

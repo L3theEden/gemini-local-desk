@@ -55,6 +55,8 @@ class DeskServer(ThreadingHTTPServer):
     def dispatch(self, route, body):
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
+                  "/api/exports/markdown": {"bridge", "id", "path"},
+                  "/api/exports/source": {"bridge", "id"},
                   "/api/execute": {"id"}, "/api/cancel": {"id"},
                   "/api/questions/pending": {"id"}, "/api/questions/submit": {"id", "answers"},
                   "/api/command/stop": {"id"}, "/api/command/result": {"id"},
@@ -127,7 +129,18 @@ class DeskServer(ThreadingHTTPServer):
                 return self._manual_question(body["id"])
             if route == "/api/questions/submit":
                 return self._answer_questions(body["id"], body["answers"])
-            if route == "/api/preview":
+            if route == "/api/exports/source":
+                bridge = self._match(body["bridge"], allow_stopped=True)
+                return {"text": bridge.chat.export_text(body["id"])}
+            if route == "/api/exports/markdown":
+                bridge = self._match(body["bridge"], allow_stopped=True)
+                path = body["path"]
+                if not isinstance(path, str) or not path.lower().endswith(".md"):
+                    raise RequestError(400, "请使用项目内以 .md 结尾的文件名。")
+                content = bridge.chat.export_text(body["id"])
+                response = self._prepare({"tool": "write", "args": {"path": path, "content": content}},
+                                         always_review=True)
+            elif route == "/api/preview":
                 response = self._prepare(parse_request(body["text"]))
             elif route in ("/api/execute", "/api/cancel"):
                 response = self._consume(body["id"], route == "/api/cancel")
@@ -269,7 +282,7 @@ class DeskServer(ThreadingHTTPServer):
         bridge.chat.tool(turn.entry, "pending", preview_id=response["id"])
         return turn.snapshot()
 
-    def _prepare(self, request, bridge=None):
+    def _prepare(self, request, bridge=None, *, always_review=False):
         tool = request["tool"]
         if tool == "ask_user":
             state = questions.prepare(request["args"])
@@ -280,7 +293,7 @@ class DeskServer(ThreadingHTTPServer):
         if bridge:
             bridge.turn.title = public["title"]
             bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
-        if tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
+        if not always_review and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
         if len(self.pending) >= self.max_pending:
             raise RequestError(429, "待处理请求过多，请先处理已有请求。")

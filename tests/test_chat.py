@@ -44,6 +44,42 @@ class ChatTests(unittest.TestCase):
         initial = self.start()
         self.call("answer", id=initial["question_id"], text="已了解工具说明。")
 
+    def test_export_review_binds_the_complete_answer_even_after_disconnect(self):
+        first = self.start("写总结")
+        source = "# 总结\r\n| 项目 | 状态 |\r\n| --- | --- |\r\n| 蓝杉 | 完成 |\r\n"
+        with patch.object(chat, "MAX_DISPLAY", 15):
+            self.call("answer", id=first["question_id"], text=source)
+        row = self.history()["messages"][-1]
+        self.assertTrue(row["text_truncated"])
+        self.call("answer", id="native-next", text="下一条回答")
+        self.call("stop")
+        ref = {"bridge": self.bridge, "id": row["id"]}
+        self.assertEqual(self.api("exports/source", **ref)["text"], source)
+        self.api("policy", mode="all")
+        ticket = self.api("exports/markdown", **ref, path="reports/总结.md")
+        target = self.root / "reports/总结.md"
+        self.assertFalse(target.parent.exists())
+        self.assertIn("+| 蓝杉 | 完成 |", ticket["detail"])
+        self.api("execute", id=ticket["id"])
+        self.assertEqual(target.read_bytes(), source.encode())
+        with self.assertRaises(RequestError):
+            self.api("exports/markdown", **ref, path="not-markdown.txt")
+        with self.assertRaises(RequestError):
+            self.api("exports/source", bridge=self.bridge, id=self.history()["messages"][0]["id"])
+        self.start("新会话")
+        with self.assertRaises(RequestError):
+            self.api("exports/source", **ref)
+
+    def test_export_never_substitutes_a_clipped_display_for_the_source(self):
+        first = self.start("总结")
+        with patch.object(chat, "MAX_DISPLAY", 8):
+            self.call("answer", id=first["question_id"], text="第一段完整原文")
+            ref = self.history()["messages"][-1]["id"]
+            self.call("answer", id="second", text="第二段完整原文")
+        with self.assertRaisesRegex(RequestError, "只保留了预览"):
+            self.api("exports/markdown", bridge=self.bridge, id=ref, path="short.md")
+        self.assertFalse((self.root / "short.md").exists())
+
     def test_hidden_handshake_and_first_question_use_actual_question_only(self):
         self.assertEqual(self.history()["state"], "disconnected")
         opened = self.start()

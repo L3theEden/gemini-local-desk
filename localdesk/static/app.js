@@ -262,7 +262,12 @@ function applyOverview(data) {
 }
 function renderChat(redraw=true) {
   const h = historyData;
-  if (redraw) ChatView.render(h.messages,h.bridge);
+  const err = lastError || h.error || "", e = $("bridge-error");
+  if (redraw || e.dataset.reason !== err) {
+    const last = h.messages.at(-1);
+    const inBanner = err && last?.role === "system" && last.state === "error" && last.text === err;
+    ChatView.render(inBanner ? h.messages.slice(0,-1) : h.messages,h.bridge);
+  }
   mountReview();
   $("history-truncated").hidden = !h.truncated;
   $("welcome").hidden = !!h.messages.length || !!bridge && h.state !== "ready";
@@ -278,8 +283,6 @@ function renderChat(redraw=true) {
   $("activity-text").hidden = !h.draft;
   $("activity-stop").disabled = $("bridge-stop").disabled;
   activity.dataset.state = h.state;
-  const err = lastError || h.error || "";
-  const e = $("bridge-error");
   e.hidden = !err;
   if (e.dataset.reason !== err) {
     e.dataset.reason = err; e.replaceChildren();
@@ -458,6 +461,108 @@ $("copy-prompt").onclick = () => copyText($("desk-prompt").textContent);
 $("copy-result").onclick = () => copyText($("desk-result").textContent);
 $("copy-intro").onclick = () => copyText($("intro-text").textContent);
 $("copy-dialog").addEventListener("close",() => {$("copy-text").value = "";});
+
+$("messages").addEventListener("click",async event => {
+  const button = event.target.closest("button[data-copy-answer]");
+  if (!button || button.disabled || !historyData.bridge) return;
+  const status = button.closest(".docs-instructions").querySelector(".docs-copy-status");
+  const bridge = historyData.bridge.id, id = button.closest("[data-message-id]").dataset.messageId;
+  button.disabled = true; status.textContent = "正在复制全文…";
+  const source = api("exports/source",{bridge,id}).then(reply => {
+    if (typeof reply.text !== "string" || !button.isConnected) throw new Error("这条回答已不可用。");
+    return reply.text;
+  });
+  const markdownStep = "请在 Google 文档中右键选择“从 Markdown 粘贴”，并等待保存。";
+  try {
+    const clipboard = navigator.clipboard;
+    if (clipboard?.write && window.ClipboardItem && (!ClipboardItem.supports || ClipboardItem.supports("text/html"))) {
+      // Safari needs write() during the original click, before the source
+      // fetch resolves. ClipboardItem accepts promise-backed representations.
+      const plain = source.then(text => new Blob([text],{type:"text/plain"}));
+      const rendered = source.then(ChatView.clipboardContent);
+      const html = rendered.then(result => new Blob([result.html],{type:"text/html"}));
+      void Promise.allSettled([plain,html]);
+      try {
+        await clipboard.write([new ClipboardItem({"text/plain":plain,"text/html":html})]);
+        status.textContent = (await rendered).limited ? "已复制全文，超出排版上限的部分保留为 Markdown。" + markdownStep
+          : "已复制回答。请在 Google 文档中粘贴，并等待保存。";
+        return;
+      } catch { /* Some browsers accept only text; use the same source. */ }
+    }
+    const text = await source;
+    try {
+      await clipboard.writeText(text);
+      status.textContent = "已复制 Markdown。" + markdownStep;
+    } catch {
+      status.textContent = "浏览器未能自动复制，请手动复制选中的全文。" + markdownStep;
+      const field = $("copy-text"); field.value = text; $("copy-dialog").showModal(); field.focus(); field.select();
+    }
+  } catch (error) {status.textContent = "未能复制回答。" + error.message;}
+  finally {button.disabled = false;}
+});
+
+// Saving a finished reply is a local action. Its ticket stays separate from
+// requests awaiting approval in the conversation and in the manual panel.
+{
+  const dialog = $("markdown-dialog"), form = $("markdown-form"), path = $("markdown-path");
+  const status = $("markdown-status"), diff = $("markdown-diff"), preview = $("markdown-preview");
+  const confirm = $("markdown-confirm"), close = $("markdown-close");
+  let source, pending, busy = false, saved = false;
+  function controls() {
+    path.readOnly = busy || !!pending || saved;
+    preview.hidden = !!pending || saved; confirm.hidden = !pending;
+    close.disabled = preview.disabled = confirm.disabled = busy;
+    close.textContent = saved ? "完成" : "取消";
+  }
+  $("messages").addEventListener("click",event => {
+    const button = event.target.closest("button[data-save-markdown]");
+    if (!button || dialog.open || !historyData.bridge) return;
+    source = {bridge:historyData.bridge.id,id:button.dataset.saveMarkdown};
+    path.value = "Gemini-回复-" + source.id + ".md";
+    path.setCustomValidity(""); pending = null; saved = false;
+    status.textContent = ""; diff.replaceChildren(); diff.hidden = true;
+    controls(); dialog.showModal(); path.focus();
+    path.setSelectionRange(0,path.value.length-3);
+  });
+  path.oninput = () => {path.setCustomValidity(""); status.textContent = "";};
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || pending || saved || !source) return;
+    if (!/\.md$/i.test(path.value)) {path.setCustomValidity("请输入以 .md 结尾的文件路径。"); path.reportValidity(); return;}
+    busy = true; controls(); status.textContent = "正在准备文件预览…";
+    try {
+      const ticket = await api("exports/markdown",{...source,path:path.value});
+      pending = ticket.id; status.textContent = ChatView.reviewText(ticket.title);
+      ChatView.detail(diff,"write",ticket.detail);
+    } catch (error) {status.textContent = error.message;}
+    finally {busy = false; controls(); (pending ? close : path).focus();}
+  };
+  confirm.onclick = async () => {
+    if (busy || !pending) return;
+    busy = true; controls(); status.textContent = "正在保存…";
+    try {
+      const {result} = await api("execute",{id:pending});
+      if (result.error) throw new Error(result.error);
+      saved = true; status.textContent = "已保存到 " + ChatView.reviewText(result.path);
+    } catch (error) {
+      status.textContent = error.status ? error.message : "保存状态尚未确认，请先核对项目文件。" + error.message;
+    } finally {
+      pending = null; busy = false; diff.replaceChildren(); diff.hidden = true;
+      controls(); (saved ? close : path).focus();
+    }
+  };
+  async function dismiss() {
+    if (busy) return;
+    if (pending) {
+      busy = true; controls();
+      try {await api("cancel",{id:pending});} catch (error) {if (error.status !== 409) feedback("预览将在本机到期。");}
+      finally {busy = false; pending = null;}
+    }
+    source = null; path.value = ""; status.textContent = ""; diff.replaceChildren(); dialog.close();
+  }
+  close.onclick = dismiss;
+  dialog.oncancel = event => {event.preventDefault(); void dismiss();};
+}
 function projectQuestion(info) {
   const paths = info.entries.map(e => e.name + (e.type === "dir" ? "/" : ""));
   const parts = ["这是我选定的项目。请根据这些资料回答问题，并注明依据的文件。",

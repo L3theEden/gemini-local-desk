@@ -62,6 +62,109 @@ class EngineTests(unittest.TestCase):
                 self.tools.execute(op)
         self.assertEqual(target.read_text(), "another user edit")
 
+    def test_nested_write_preview_is_side_effect_free_and_publishes_complete_files(self):
+        existing = self.root / "docs"
+        existing.mkdir()
+        (existing / "notes.md").write_bytes(b"separate namesake")
+        for folder, content in [("drafts", "版本一\n"), ("empty", "")]:
+            path = f"docs/{folder}/inner/notes.md"
+            preview, plan = self.preview("write", path=path, content=content)
+            self.assertIn(f"docs/{folder}/inner", preview["detail"])
+            self.assertIn("+版本一" if content else "空文件", preview["detail"])
+            self.assertFalse((existing / folder).exists())
+            expected = content.encode("utf-8")
+            real_link = os.link
+
+            def publish(src, dst, **kwargs):
+                self.assertFalse((self.root / path).exists())
+                temp = (self.root / path).parent / Path(src).name
+                self.assertEqual(temp.read_bytes(), expected)
+                return real_link(src, dst, **kwargs)
+
+            with patch.object(os, "link", side_effect=publish):
+                result = self.tools.execute(plan)
+            self.assertEqual(result, {"path": path, "bytes_written": len(expected)})
+            self.assertEqual((self.root / path).read_bytes(), expected)
+        self.assertEqual((existing / "notes.md").read_bytes(), b"separate namesake")
+        self.assertEqual(list(existing.rglob(".localdesk-*")), [])
+
+    def test_nested_write_rejects_changed_anchor_and_preexisting_directory(self):
+        base = self.root / "existing"
+        base.mkdir()
+        _, plan = self.preview("write", path="existing/new/child/leaf", content="approved")
+        base.rename(self.root / "original")
+        base.mkdir()
+        with self.assertRaisesRegex(ValueError, "父目录"):
+            self.tools.execute(plan)
+        self.assertEqual(list(base.iterdir()), [])
+        _, plan = self.preview("write", path="existing/new/child/leaf", content="approved")
+        (base / "new").mkdir()
+        marker = base / "new/keep"
+        marker.write_bytes(b"user file")
+        with self.assertRaisesRegex(ValueError, "重新预览"):
+            self.tools.execute(plan)
+        self.assertEqual(marker.read_bytes(), b"user file")
+        self.assertFalse((base / "new/child").exists())
+        (base / "new/child").write_bytes(b"occupied by a file")
+        with self.assertRaises((OSError, ValueError)):
+            self.preview("write", path="existing/new/child/leaf", content="approved")
+        self.assertEqual((base / "new/child").read_bytes(), b"occupied by a file")
+
+    def test_nested_write_rolls_back_only_its_new_directories_on_failure(self):
+        base = self.root / "existing"
+        base.mkdir()
+        _, plan = self.preview("write", path="existing/new/child/leaf", content="approved")
+        real_mkdir = os.mkdir
+
+        def fail_second(path, *args, **kwargs):
+            if Path(path).name == "child":
+                raise OSError("cannot make child")
+            return real_mkdir(path, *args, **kwargs)
+
+        with patch.object(os, "mkdir", side_effect=fail_second), self.assertRaisesRegex(OSError, "make child"):
+            self.tools.execute(plan)
+        self.assertEqual(list(base.iterdir()), [])
+        with patch.object(os, "fsync", side_effect=OSError("disk full")), self.assertRaisesRegex(OSError, "disk full"):
+            self.tools.execute(plan)
+        self.assertEqual(list(base.iterdir()), [])
+        with patch.object(os, "fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.tools.execute(plan)
+        self.assertEqual(list(base.iterdir()), [])
+        self.assertEqual(self.tools.execute(plan)["bytes_written"], 8)
+
+    def test_nested_write_does_not_overwrite_file_created_immediately_before_publication(self):
+        path = "new/child/leaf"
+        _, plan = self.preview("write", path=path, content="approved")
+        real_link = os.link
+
+        def arrive(*args, **kwargs):
+            (self.root / path).write_bytes(b"another writer")
+            return real_link(*args, **kwargs)
+
+        with patch.object(os, "link", side_effect=arrive), self.assertRaisesRegex(ValueError, "目标文件已存在"):
+            self.tools.execute(plan)
+        self.assertEqual((self.root / path).read_bytes(), b"another writer")
+        self.assertEqual(list(self.root.rglob(".localdesk-*")), [])
+
+    @unittest.skipUnless(os.name == "posix", "rename an open directory during a write")
+    def test_nested_write_detects_rename_during_flush_and_preserves_replacement(self):
+        base = self.root / "new"
+        moved = self.root / "relocated"
+        _, plan = self.preview("write", path="new/child/leaf", content="approved")
+        real_fsync = os.fsync
+
+        def relocate(fd):
+            real_fsync(fd)
+            base.rename(moved)
+            (base / "child").mkdir(parents=True)
+
+        with patch.object(os, "fsync", side_effect=relocate), self.assertRaisesRegex(ValueError, "父目录"):
+            self.tools.execute(plan)
+        self.assertEqual(list((base / "child").iterdir()), [])
+        self.assertTrue(moved.is_dir())
+        self.assertFalse(any(self.root.rglob("leaf")))
+        self.assertFalse(any(self.root.rglob(".localdesk-*")))
+
     def test_mkdir_creates_only_the_previewed_directory(self):
         preview, plan = self.preview("mkdir", path="source")
         self.assertIn("source", preview["title"])
@@ -136,11 +239,12 @@ class EngineTests(unittest.TestCase):
         (self.root / "filelink").symlink_to(original)
         os.link(original, self.root / "hardlink")
         os.mkfifo(self.root / "pipe")
-        for path in ["linked/original.txt", "filelink", "hardlink", "pipe"]:
+        for path in ["linked/original.txt", "linked/absent/deeper/target", "filelink", "hardlink", "pipe"]:
             for op, extra in [("read", {}), ("write", {"content": "data"})]:
                 with self.subTest(path=path), self.assertRaises((OSError, ValueError)):
                     self.preview(op, path=path, **extra)
         self.assertEqual(self.execute("list")["entries"], [])
+        self.assertFalse((outside / "absent").exists())
 
     def test_invalid_size_binary_and_arguments(self):
         for data in [b"hello\0", b"\xff", b"x" * (engine.MAX_FILE + 1)]:

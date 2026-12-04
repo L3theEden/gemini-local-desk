@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -298,6 +298,8 @@ class _Plan:
     timeout_seconds: int | None = None
     offset_bytes: int | None = None
     limit_bytes: int = MAX_READ
+    parent_identity: tuple | None = None
+    missing_parents: tuple = ()
 
 
 def _preview_read(path, args, base, fd, name):
@@ -435,7 +437,7 @@ class Engine:
         self._write_lock = threading.Lock()
 
     @contextmanager
-    def _directory(self, parts):
+    def _directory(self, parts, *, missing=None):
         """Anchor POSIX lookups at an open directory, rejecting every linked ancestor."""
         if POSIX:
             flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -444,8 +446,14 @@ class Engine:
                 st = os.fstat(fd)
                 if (st.st_dev, st.st_ino) != self._root_identity:
                     raise ValueError("工作目录已变化，请重启 LocalDesk。")
-                for part in parts:
-                    next_fd = os.open(part, flags, dir_fd=fd)
+                for index, part in enumerate(parts):
+                    try:
+                        next_fd = os.open(part, flags, dir_fd=fd)
+                    except FileNotFoundError:
+                        if missing is None:
+                            raise
+                        missing.extend(parts[index:])
+                        break
                     os.close(fd)
                     fd = next_fd
                 yield Path("."), fd
@@ -456,11 +464,18 @@ class Engine:
             st = base.lstat()
             if _link(st) or (st.st_dev, st.st_ino) != self._root_identity:
                 raise ValueError("工作目录已变化，请重启 LocalDesk。")
-            for part in parts:
-                base = base / part
-                st = base.lstat()
+            for index, part in enumerate(parts):
+                child = base / part
+                try:
+                    st = child.lstat()
+                except FileNotFoundError:
+                    if missing is None:
+                        raise
+                    missing.extend(parts[index:])
+                    break
                 if _link(st) or not stat.S_ISDIR(st.st_mode):
                     raise ValueError("父目录必须是普通目录。")
+                base = child
             yield base, None
 
     def preview(self, request: dict):
@@ -508,7 +523,8 @@ class Engine:
         if tool == "list":
             with self._directory(parts):
                 return {"title": f"列出目录 · {path}", "detail": "列出这一层可见的文件和子目录。"}, _Plan(tool, path)
-        with self._directory(parts[:-1]) as (base, fd):
+        missing = [] if tool == "write" else None
+        with self._directory(parts[:-1], missing=missing) as (base, fd):
             if tool == "mkdir":
                 try:
                     os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
@@ -520,12 +536,16 @@ class Engine:
                         _Plan(tool, path, revision=(parent.st_dev, parent.st_ino)))
             if tool == "read":
                 return _preview_read(path, args, base, fd, parts[-1])
-            try:
-                before, revision = _read_file(base, fd, parts[-1])
-            except FileNotFoundError:
-                if tool == "edit":
-                    raise ValueError("edit 需要已存在的文本文件。") from None
+            parent = os.fstat(fd) if fd is not None else base.stat()
+            if missing:
                 before, revision = "", None
+            else:
+                try:
+                    before, revision = _read_file(base, fd, parts[-1])
+                except FileNotFoundError:
+                    if tool == "edit":
+                        raise ValueError("edit 需要已存在的文本文件。") from None
+                    before, revision = "", None
             if revision is not None and (not revision[2] & 0o222
                     or not os.access(base / parts[-1], os.W_OK, dir_fd=fd)):
                 raise ValueError("文件为只读，请选择可写文件。")
@@ -535,8 +555,12 @@ class Engine:
         else:
             content = _bounded_text(args.get("content"), "content")
             action = "新建文件" if revision is None else "修改文件"
-        return ({"title": f"{action} · {path}", "detail": _diff(path, before, content, revision is None)},
+        detail = _diff(path, before, content, revision is None)
+        if missing:
+            detail = f"同时创建目录：{'/'.join(parts[:-1])}\n\n" + detail
+        return ({"title": f"{action} · {path}", "detail": detail},
                 _Plan(tool, path, content=content, revision=revision,
+                      parent_identity=(parent.st_dev, parent.st_ino), missing_parents=tuple(missing or ()),
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
 
     def execute(self, approval_state, *, cancel_event=None):
@@ -570,6 +594,10 @@ class Engine:
         if plan.tool == "list":
             with self._directory(parts) as (base, fd):
                 return self._list(plan.path, fd if fd is not None else base)
+        if plan.tool in {"write", "edit"}:
+            with self._write_lock:
+                self._commit_file(plan, parts)
+            return {"path": plan.path, "bytes_written": len(plan.content.encode("utf-8"))}
         with self._directory(parts[:-1]) as (base, fd):
             if plan.tool == "mkdir":
                 parent = os.fstat(fd) if fd is not None else base.stat()
@@ -584,9 +612,46 @@ class Engine:
                 if revision != plan.revision:
                     raise ValueError("文件自预览后已变化，请重新预览。")
                 return _page(content, plan)
-            with self._write_lock:
-                self._write(plan, base, fd, parts[-1])
-        return {"path": plan.path, "bytes_written": len(plan.content.encode("utf-8"))}
+        raise ValueError("无效的操作预览。")
+
+    def _commit_file(self, plan, parts):
+        prefix = parts[:len(parts) - 1 - len(plan.missing_parents)]
+        with self._directory(prefix) as (base, fd), ExitStack() as opened:
+            parent = os.fstat(fd) if fd is not None else base.stat()
+            if plan.parent_identity != (parent.st_dev, parent.st_ino):
+                raise ValueError("父目录自预览后已变化，请重新预览。")
+            created = []
+            try:
+                for part in plan.missing_parents:
+                    path = base / part
+                    try:
+                        os.mkdir(path, 0o755, dir_fd=fd)
+                    except FileExistsError as exc:
+                        raise ValueError("待创建的目录已存在，请重新预览。") from exc
+                    st = os.stat(path, dir_fd=fd, follow_symlinks=False)
+                    if _link(st) or not stat.S_ISDIR(st.st_mode):
+                        raise ValueError("新建目录已变化，请重新预览。")
+                    created.append((path, fd, st))
+                    if fd is not None:
+                        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        opened.callback(os.close, fd)
+                        child = os.fstat(fd)
+                    else:
+                        base = path
+                        child = base.lstat()
+                    if not os.path.samestat(st, child):
+                        raise ValueError("新建目录已变化，请重新预览。")
+                    parent = child
+                self._write(plan, base, fd, parts, parent)
+            except BaseException:
+                # Roll back only our own directories while they are still empty.
+                for path, parent_fd, original in reversed(created):
+                    try:
+                        if os.path.samestat(original, os.stat(path, dir_fd=parent_fd, follow_symlinks=False)):
+                            os.rmdir(path, dir_fd=parent_fd)
+                    except OSError:
+                        pass
+                raise
 
     def _context(self):
         try:
@@ -648,9 +713,8 @@ class Engine:
             listing["skipped"] = skipped
         return listing
 
-    @staticmethod
-    def _write(plan, base, fd, name):
-        target = base / name
+    def _write(self, plan, base, fd, parts, parent):
+        target = base / parts[-1]
         tmp = base / (".localdesk-" + secrets.token_hex(16) + ".tmp")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         tmp_fd = os.open(tmp, flags, mode=0o600, dir_fd=fd)
@@ -662,18 +726,24 @@ class Engine:
                 if plan.revision is not None and POSIX:
                     os.fchmod(stream.fileno(), stat.S_IMODE(plan.revision[2]) & 0o777)
                 os.fsync(stream.fileno())
-            if plan.revision is None:
-                # An exclusive link publishes a complete file without clobbering a new arrival.
-                try:
-                    os.link(tmp, target, **at)
-                except FileExistsError as exc:
-                    raise ValueError("目标文件已存在，请重新预览。") from exc
-            else:
-                current, revision = _read_file(base, fd, name)
-                if (revision != plan.revision or not os.access(target, os.W_OK, dir_fd=fd)
-                        or hashlib.sha256(current.encode("utf-8")).digest() != plan.original_digest):
-                    raise ValueError("文件自预览后已变化，请重新预览。")
-                os.replace(tmp, target, **at)
+            # The open POSIX directory remains valid after a rename. Verify it
+            # is still the approved pathname immediately before publishing.
+            with self._directory(parts[:-1]) as (live_base, live_fd):
+                live = os.fstat(live_fd) if live_fd is not None else live_base.lstat()
+                if not os.path.samestat(live, parent) or _link(live):
+                    raise ValueError("写入时父目录已变化，请重新预览。")
+                if plan.revision is None:
+                    # An exclusive link publishes a complete file without clobbering a new arrival.
+                    try:
+                        os.link(tmp, target, **at)
+                    except FileExistsError as exc:
+                        raise ValueError("目标文件已存在，请重新预览。") from exc
+                else:
+                    current, revision = _read_file(base, fd, parts[-1])
+                    if (revision != plan.revision or not os.access(target, os.W_OK, dir_fd=fd)
+                            or hashlib.sha256(current.encode("utf-8")).digest() != plan.original_digest):
+                        raise ValueError("文件自预览后已变化，请重新预览。")
+                    os.replace(tmp, target, **at)
         finally:
             try:
                 os.unlink(tmp, dir_fd=fd)

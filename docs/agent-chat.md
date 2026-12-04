@@ -1,5 +1,25 @@
 # 在工作台里和 Gemini 聊项目
 
+## 让 Gemini 创建文本文件
+
+例如，在聊天中说「把校准数据写成 CSV。请直接创建 `reports/本周/校准.csv`，列名是位置、读数」。Gemini 可以向工作台发送下面的写入请求。
+
+```json
+{"tool":"write","args":{"path":"reports/本周/校准.csv","content":"位置,读数\n东侧,3\n西侧,4\n"}}
+```
+
+`path` 从选定的项目根目录算起，`content` 是完整文件内容。执行时工作台会创建缺少的 `reports/本周`。同一路径已有文本文件时，`write` 会替换它的全文。要保留文件中的其他内容，可以请 Gemini 使用 `edit` 修改指定片段。这个写文件接口也适用于 `.txt`、`.json`、`.py` 等 UTF-8 文本，单个文件上限为 128 KiB。
+
+使用 **每次批准** 或 **只读批准** 时，写入卡会列出项目路径、待创建的父目录和内容差异。核对后点 **确认执行** 才会创建目录和文件。**读写批准** 和 **全部允许** 会自动写入。预览后若目标已被其他程序改动，工作台会要求重新预览，方便你核对最新内容。
+
+## 把回答保存为 Markdown 或 Google 文档
+
+- **保存到项目。** 在目标回答下点 **保存为 .md**，输入如 `报告/校准记录.md` 的路径，点 **预览保存** 查看待建目录及新增或覆盖的内容，最后点 **确认保存**。即使允许 Gemini 自动写文件，手动保存也要亲自确认。工作台保存这条回答的 Markdown 原文，包括表格和代码块。如果提示旧回答只剩预览，可以到原聊天取回全文。
+- **导出到 Google 云端硬盘。** 在 Gemini 网页的目标回答下选 **分享和导出 → 导出到 Google 文档**。Mac App 可在该回答的操作菜单查找同名选项。导出会在当前 Google 账号的云端硬盘创建一份新文档。工作或学校账号的可用菜单取决于 Workspace 设置和客户端。[Google 官方导出说明](https://support.google.com/gemini/answer/14184041?hl=zh-Hans)
+- **没有导出菜单时。** 在工作台的该条回答下展开 **导出到 Google 文档**，点 **复制回答（含表格）**，再点 **新建 Google 文档**。核对 Google 账号，点入新文档正文，按 ⌘V（Windows 用 Ctrl+V）粘贴富文本。核对表头、行数和最后一段，等待文档保存到云端硬盘。临时聊天离开后可能无法从历史记录重新打开，可以在离开前完成复制或保存。[Gemini 临时聊天说明](https://support.google.com/gemini/answer/13275745?hl=zh-Hans)
+
+若工作台提示 **已复制 Markdown**，在 Google 文档正文中右键选择 **从 Markdown 粘贴**。浏览器阻止自动复制时，工作台会选中全文，按 ⌘C 或 Ctrl+C 复制，再用同一菜单粘贴。[Google 文档中的 Markdown](https://support.google.com/docs/answer/12014036?hl=zh-Hans)
+
 ## 多题问答
 
 当一个决定会影响后续工作时，可以让 Gemini 先用 `ask_user` 提问。例如「我要给这个项目加一个导出功能。先问我想导出哪种格式、要哪些字段，等我选完再写方案。」
@@ -45,6 +65,7 @@
 
 | 参考产品 | 官方文档中的交互 | 在 Local Desk 中的应用 |
 | --- | --- | --- |
+| Pi | 写入工具接收路径与完整内容，写文件时一并创建父目录。[Pi 写入工具源码](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/write.ts) | 用一条请求创建一个嵌套目录下的文本文件，预览时列明路径和差异。 |
 | Gemini Apps | 在底部输入框提问，回复出现在当前聊天，可以复制回答中的代码。[Gemini Apps 帮助](https://support.google.com/gemini/answer/13275745?hl=en) | 让提问和追问留在同一个输入框，把项目和连接设置移出消息正文。 |
 | VS Code Agent | 工具需要授权时，聊天中展示正在请求的操作，用户可批准或拒绝。排查中断时，可以回看工具、文件和终端输出。[工具审批](https://code.visualstudio.com/docs/agents/run/approvals) · [恢复任务](https://code.visualstudio.com/docs/agents/guides/get-agent-back-on-track) | 审批与对应的工具调用放在一起，写入前展示差异。拒绝、执行失败和正常完成分别记录。 |
 | Gemini CLI | 命令执行前可以请求确认，命令结束后模型能读取输出并处理错误。界面可按需展示可恢复错误的详情。[执行命令](https://geminicli.com/docs/cli/tutorials/shell-commands/) · [界面设置](https://geminicli.com/docs/cli/settings/) | 对话里保留操作名称和结果状态，详细输出按需展开。报错时给出具体原因和下一步。 |

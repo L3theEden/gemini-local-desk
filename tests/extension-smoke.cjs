@@ -15,6 +15,11 @@ const readmeFact = "GLD-731";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
 const exampleData = '{"tool":"write","args":{"path":"example-only.txt","content":"example"}}';
 const dataQuestion = "解释 JSON 里的 tool 和 result。\n第二行  保留空格与引号：\"示例\"。";
+const tableAnswer = `<p>校准结果如下。</p><table><caption>观测记录</caption>
+<thead><tr><th>位置</th><th>读数</th><th>备注</th></tr></thead><tbody>
+<tr><th scope="row">东侧</th><td>3 | 4</td><td>第一行<br>第二行<button>操作控件</button></td></tr>
+<tr><th scope="row">西侧</th><td></td><td>路径\\|末尾</td></tr>
+<tr hidden><td>隐藏行</td></tr></tbody></table><p>这些是合成样例。</p>`;
 // Synthetic page at the intercepted Gemini origin. Only explicit user-query and
 // completed model-response nodes are observed, just as in the real adapter.
 const fixture = `<!doctype html><meta charset="utf-8">
@@ -71,6 +76,12 @@ send.addEventListener("click", () => {
     window.answer(text.includes("${openingQuestion}") ? "${readmeFact} 日晷校准项目。" : "已连接工作台。");
   }
   if (text === "继续解释校准表") window.answer("表格用于校准日晷的读数。");
+  if (text === "展示校准结果表" || text === "展示单格示例表") {
+    window.answer("");
+    const body = historyEl.lastElementChild.querySelector("message-content");
+    body.innerHTML = text === "展示校准结果表" ? ${JSON.stringify(tableAnswer)} : "<table><tr><td><pre></pre></td></tr></table>";
+    if (body.querySelector("pre")) body.querySelector("pre").textContent = ${JSON.stringify(exampleData)};
+  }
   if (text === ${JSON.stringify(dataQuestion)}) window.answer('{"result":"普通数据","tool":"统计字段"}');
   if (text === "展示带语言标记的示例") {
     window.answer(${JSON.stringify(exampleData)});
@@ -452,6 +463,16 @@ async function smoke() {
     assert(!natural.includes("old task") && !natural.includes('"tool":') && !natural.includes("thoughts"),
       "Only new natural answers enter the local conversation");
     const beforeExamples = toolRequests.length;
+    await sendQuestion("展示校准结果表");
+    const report = answers.filter({hasText:"校准结果如下。"});
+    await report.getByText("这些是合成样例。",{exact:true}).waitFor();
+    await report.getByText("观测记录",{exact:true}).waitFor();
+    assert.deepEqual(await report.getByRole("columnheader").allTextContents(),["位置","读数","备注"]);
+    assert.deepEqual(await report.getByRole("cell").allTextContents(),["东侧","3 | 4","第一行 第二行","西侧","","路径\\|末尾"]);
+    assert(!/隐藏行|操作控件/.test(await report.textContent()));
+    await sendQuestion("展示单格示例表");
+    await answers.getByRole("cell",{name:exampleData,exact:true}).waitFor();
+    assert.equal(toolRequests.length,beforeExamples,"A tool-shaped code sample in a table is ordinary response data");
     await sendQuestion(dataQuestion);
     await answers.filter({hasText:"普通数据"}).waitFor();
     assert.equal(await chat.evaluate(q => window.sent.filter(text => text === q).length, dataQuestion), 1,

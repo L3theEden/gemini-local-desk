@@ -133,6 +133,13 @@ input[type=radio],input[type=checkbox] {width:15px;height:15px;accent-color:var(
 .prose h2,.prose h3,.prose h4 {font-size:1.1em;line-height:1.45;margin-top:.85em}
 .prose blockquote {margin-left:0;padding-left:12px;border-left:3px solid var(--line);color:var(--secondary)}
 .prose :not(pre)>code {padding:.1em .38em;border-radius:5px;background:var(--well);font-size:.9em}
+.table-scroll {max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:9px}
+.table-scroll table {width:100%;border-collapse:collapse;line-height:1.5}
+.table-scroll :is(th,td) {padding:8px 12px;min-width:6em;vertical-align:top;text-align:left;border-bottom:1px solid var(--soft-line)}
+.table-scroll th {background:var(--well);color:var(--secondary);font-weight:650}
+.table-scroll tbody tr:last-child td {border-bottom:0}
+.table-scroll [data-align="center"] {text-align:center}
+.table-scroll [data-align="right"] {text-align:right}
 pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monospace}
 .code-block,.output {background:var(--well);border-radius:9px;overflow:auto}
 .code-block>header {padding:7px 12px;color:var(--secondary);font-size:11px;border-bottom:1px solid var(--line)}
@@ -240,6 +247,23 @@ dialog::backdrop,#drawer-backdrop {background:#101a3470}
 dialog h2 {font-size:19px;margin-bottom:9px}
 dialog label {display:block;color:var(--secondary);font-size:13px;margin-bottom:5px}
 dialog form {margin-top:9px;text-align:right}
+.answer-actions {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-top:8px}
+.answer-actions .quiet {display:inline-flex;align-items:center;gap:5px;padding-left:2px;color:var(--muted)}
+.answer-actions svg {width:15px;height:15px}
+.docs-guide {flex:1 1 10em}
+.docs-guide[open] summary>svg {transform:rotate(180deg)}
+.docs-instructions {padding:8px 12px;border-left:2px solid var(--line);color:var(--secondary);font-size:13px}
+.docs-instructions>*+* {margin-top:5px}
+.docs-actions {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.docs-copy-status:empty {display:none}
+.docs-copy-status {color:var(--ink);font-weight:550}
+#markdown-dialog {width:min(600px,92vw);max-height:88dvh;overflow:auto}
+#markdown-form {text-align:left}
+#markdown-path {width:100%;background:var(--input);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+#markdown-hint {color:var(--muted);font-size:12px;margin-top:5px}
+#markdown-status:not(:empty) {margin-top:12px;font-size:14px;overflow-wrap:anywhere}
+#markdown-diff {margin-top:8px;max-height:35dvh}
+.dialog-buttons {display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .drawer-close {display:none}
 @media (min-width:761px) {body.sidebar-collapsed #sidebar {display:none}}
 @media (max-width:760px) {

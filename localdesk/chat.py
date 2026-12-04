@@ -105,6 +105,7 @@ class Chat:
         self.external_tool = False
         self.sent = {}
         self.answers = {}
+        self.latest_full_answer = None
         self.error = None
 
     def _size_row(self, row):
@@ -114,6 +115,8 @@ class Chat:
         self.sizes[key] = size
         while len(self.messages) > MAX_MESSAGES or self.total > MAX_HISTORY:
             oldest = self.messages.pop(0)
+            if self.latest_full_answer and self.latest_full_answer[0] == oldest["id"]:
+                self.latest_full_answer = None
             self.total -= self.sizes.pop(oldest["id"])
             self.truncated = True
         self.revision += 1
@@ -237,12 +240,25 @@ class Chat:
         self.answers[key] = digest
         if not self.handshake:
             shown, clipped = _clip(text, MAX_DISPLAY)
-            self._append("assistant", shown, text_truncated=clipped)
+            row = self._append("assistant", shown, text_truncated=clipped)
+            if clipped:
+                self.latest_full_answer = (row["id"], text)
         self.question_id = None
         self.handshake = self.external_tool = False
         self._clear_activity()
         self.revision += 1
         return {"ok": True, "id": key}
+
+    def export_text(self, key):
+        key = _id(key)
+        for row in self.messages:
+            if row["id"] == key and row["role"] == "assistant":
+                if not row["text_truncated"]:
+                    return row["text"]
+                if self.latest_full_answer and self.latest_full_answer[0] == key:
+                    return self.latest_full_answer[1]
+                raise RequestError(409, "这条历史回答只保留了预览，请从 Gemini 原聊天导出全文。")
+        raise RequestError(409, "找不到这条已完成的回答，请核对当前会话。")
 
     def begin_tool(self, tool):
         if self.opening_pending:

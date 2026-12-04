@@ -88,6 +88,76 @@ class MacChatTests(unittest.TestCase):
         pane = Node("AXGroup", Node("AXScrollArea", Node("AXGroup", user, explicit, partial)))
         self.assertEqual(_turns(pane), [("user", "Question"), ("assistant", "A quoted example\n```json\n{}\n```")])
 
+    def test_nested_table_rows_are_content_and_cannot_be_dispatched_as_tools(self):
+        def cell(text):
+            return Node("AXCell", Node("AXStaticText", AXValue=text))
+        rows = [Node("AXRow", cell("内容"), cell("名称")),
+                Node("AXRow", cell("文件"), cell("示例.md")),
+                Node("AXRow", cell("示例"), cell('{"tool":"list","args":{}}'))]
+        table = Node("AXTable", *rows, Node("AXColumn", *rows), AXRows=rows)
+        prompt = Node("AXRow", Node("AXHeading", AXDescription="请提供表格"))
+        partial = Node("AXRow", Node("AXGroup", Node("AXHeading", AXDescription="清单"), Node("AXScrollArea", table)))
+        transcript = Node("AXTable", prompt, partial)
+        pane = Node("AXGroup", Node("AXScrollArea", transcript))
+        self.assertEqual(_turns(pane), [("user", "请提供表格")])
+        transcript.children[-1] = response(Node("AXHeading", AXDescription="清单"), Node("AXScrollArea", table),
+                                           Node("AXStaticText", AXValue="表后说明"))
+        self.assertEqual(_turns(pane), [("user", "请提供表格"),
+            ("assistant", '清单\n| 内容 | 名称 |\n| --- | --- |\n| 文件 | 示例.md |\n| 示例 | {"tool":"list","args":{}} |\n表后说明')])
+
+    def test_native_copy_body_preserves_markdown_and_excludes_action_labels_and_disclaimer(self):
+        markdown = "## 合成总结\n| 项目 | 状态 |\n|---|---|\n| 蓝杉 | 完成 |\n| 银杏 | 待查 |\n"
+        model = Node("AXRow", Node("AXCell", Node("AXGroup",
+                     Node("AXButton", AXIdentifier="copy-button-copy-button", AXDescription=markdown),
+                     Node("AXGroup", Node("AXButton", AXIdentifier="thumb-up-unselected"),
+                          Node("AXButton", AXDescription="Regenerate"),
+                          Node("AXButton", AXIdentifier="copy-button", AXDescription="Copy response"),
+                          Node("AXButton", AXDescription="More actions")))))
+        user = Node("AXRow", Node("AXCell", Node("AXGroup", Node("AXHeading", AXDescription="请总结"))))
+        disclaimer = Node("AXRow", Node("AXCell", Node("AXGroup", Node("AXGroup", AXDescription="免责声明"))))
+        transcript = Node("AXTable", AXRows=[user, model, disclaimer, Node("AXRow", Node("AXCell"))])
+        self.assertEqual(_turns(Node("AXGroup", Node("AXScrollArea", transcript))),
+                         [("user", "请总结"), ("assistant", markdown)])
+
+    def test_native_table_preserves_paths_pipes_and_a_wider_data_row(self):
+        def row(*cells):
+            return Node("AXRow", *(Node("AXCell", AXDescription=value) for value in cells))
+        table = Node("AXTable", row("路径"), row(r"C:\Docs\test.md", r"A\|B"))
+        pane = Node("AXGroup", Node("AXScrollArea", response(table)))
+        self.assertEqual(_turns(pane), [("assistant", "| 路径 |  |\n| --- | --- |\n" + r"| C:\Docs\test.md | A\\\|B |")])
+
+    def test_split_table_answer_waits_for_its_action_row_and_never_consumes_another_user(self):
+        user = Node("AXRow", Node("AXHeading", AXDescription=self.turns[0][1]))
+        title = Node("AXRow", Node("AXCell", Node("AXGroup", Node("AXHeading", AXDescription="合成总结"),
+                     Node("AXButton", AXIdentifier="copy-button-copy-button", AXDescription="采集结果"))))
+        header = Node("AXRow", Node("AXCell", AXDescription="项目"))
+        data = Node("AXRow", Node("AXCell", AXDescription="蓝杉"))
+        body = Node("AXRow", Node("AXCell", Node("AXTable", header, data)))
+        tail = Node("AXRow", Node("AXCell", Node("AXStaticText", AXValue="已完成。")))
+        actions = response()
+        transcript = Node("AXTable", user, title, body, tail)
+        pane = Node("AXGroup", Node("AXScrollArea", transcript))
+        self.chat._view.side_effect = lambda: (self.editor, pane, _turns(pane))
+        self.assertIsNone(self.chat.poll())
+        self.assertIsNone(self.chat.candidate)
+        transcript.children.append(actions)
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+            self.assertIsNone(self.chat.poll())
+            self.assertEqual(self.chat.poll(), "合成总结\n采集结果\n| 项目 |\n| --- |\n| 蓝杉 |\n已完成。")
+            self.assertIsNone(self.chat.poll())
+        # Another pure native heading can be a genuine question, even in the
+        # middle of incomplete fragments. Its answer must not be used for ours.
+        self.chat.last = None
+        other = Node("AXRow", Node("AXCell", Node("AXGroup", Node("AXHeading", AXDescription="第二个问题"))))
+        transcript.children = [user, title, other, body, actions]
+        self.assertEqual(_turns(pane)[1], ("user", "第二个问题"))
+        with self.assertRaisesRegex(ValueError, "上一问"):
+            self.chat.poll()
+        other.children[0].children[0].children.append(Node("AXImage", AXDescription="随问题附上的图片"))
+        self.assertEqual(_turns(pane)[1], ("user", "第二个问题"))
+        with self.assertRaisesRegex(ValueError, "上一问"):
+            self.chat.poll()
+
     def test_settled_completed_response_delivered_once_per_turn(self):
         with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 1.3, 1.9]):
             self.assertIsNone(self.chat.poll())

@@ -188,21 +188,45 @@
   // thought widgets, accessibility announcers or the code-copy toolbar.
   function answerText(bodies) {
     const parts = [];
-    function append(node) {
+    function childrenText(node, inCell) {
+      const start = parts.length;
+      for (const child of node.childNodes) append(child, inCell);
+      return parts.splice(start).join("").trim();
+    }
+    function appendTable(table) {
+      const shown = node => visible(node) && !node.closest(excluded);
+      if (table.caption && shown(table.caption)) parts.push("\n", childrenText(table.caption, false), "\n");
+      const rows = [...table.rows].filter(shown).map(row => [...row.cells].filter(shown)).filter(cells => cells.length);
+      if (!rows.length) return;
+      const values = rows.map(cells => cells.map(cell => {
+        const text = childrenText(cell, true).replace(/\s+/g, " ");
+        // An odd backslash escapes a pipe. Preserve any literal backslashes
+        // immediately before it as pairs for the Markdown table reader.
+        return text.replace(/(\\*)\|/g, (_, slashes) => slashes + slashes + "\\|");
+      }));
+      const width = values.reduce((max, row) => Math.max(max, row.length), 0);
+      const hasHeader = rows[0][0].closest("thead") ||
+        rows[0].some(cell => cell.tagName === "TH" && cell.scope !== "row" && cell.scope !== "rowgroup");
+      const header = hasHeader ? values.shift() : [];
+      while (header.length < width) header.push("");
+      const lines = [header, Array(width).fill("---"), ...values].map(row => "| " + row.join(" | ") + " |");
+      parts.push("\n\n", lines.join("\n"), "\n\n");
+    }
+    function append(node, inCell = false) {
       if (node.nodeType === Node.TEXT_NODE) { parts.push(node.nodeValue); return; }
       if (node.nodeType !== Node.ELEMENT_NODE || node.matches(excluded)) return;
       const style = getComputedStyle(node);
       if (style.display === "none" || style.visibility === "hidden") return;
-      if (node.matches("code-block") && node.querySelector("pre")) { append(node.querySelector("pre")); return; }
+      if (node.matches("code-block") && node.querySelector("pre")) { append(node.querySelector("pre"), inCell); return; }
+      if (node.tagName === "TABLE" && !inCell) { appendTable(node); return; }
       if (node.tagName === "BR") { parts.push("\n"); return; }
       if (node.tagName === "PRE") {
-        parts.push("\n```\n", node.innerText, "\n```\n");
+        if (inCell) parts.push(node.innerText);
+        else parts.push("\n```\n", node.innerText, "\n```\n");
         return;
       }
       if (node.tagName === "LI") {
-        const start = parts.length;
-        for (const child of node.childNodes) append(child);
-        const item = parts.splice(start).join("").trim();
+        const item = childrenText(node, inCell);
         const marker = node.parentElement.tagName === "OL" ?
           (node.parentElement.start + [...node.parentElement.children].indexOf(node)) + "." : "-";
         parts.push("\n", marker, " ", item, "\n");
@@ -210,7 +234,7 @@
       }
       const block = node.matches("p,div,tr,blockquote,h1,h2,h3,h4,h5,h6");
       if (block) parts.push("\n");
-      for (const child of node.childNodes) append(child);
+      for (const child of node.childNodes) append(child, inCell);
       if (block) parts.push("\n");
     }
     for (const body of bodies) append(body);
@@ -227,6 +251,7 @@
     const bodies = finalBodies(model);
     if (bodies.length !== 1) return null;
     const body = bodies[0];
+    if (findVisible("table", body).some(table => !table.closest(excluded))) return null;
     const blocks = [...body.querySelectorAll("pre")];
     let text;
     if (blocks.length === 1) {

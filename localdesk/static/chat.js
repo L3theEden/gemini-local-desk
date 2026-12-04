@@ -66,10 +66,57 @@ const ChatView = (() => {
     }
     parent.append(text.slice(last));
   }
-  function prose(text) {
+  function tableCells(line) {
+    if (!line || !line.includes("|") || /^(?: {4}|\t)|^\s*(?:#{1,6}\s|>\s|[-*+]\s|\d+[.)]\s|`{3,}|~{3,})/.test(line)) return null;
+    const source = line.trim(), cells = [];
+    let cell = "", start = 0;
+    for (let bar = source.indexOf("|"); bar >= 0; bar = source.indexOf("|",start)) {
+      let before = bar;
+      while (before > start && source[before-1] === "\\") before--;
+      const escapes = bar - before;
+      cell += source.slice(start,before) + "\\".repeat(Math.floor(escapes / 2));
+      start = bar + 1;
+      if (escapes % 2) cell += "|";
+      else { cells.push(cell.trim()); cell = ""; }
+    }
+    if (!cells.length) return null;
+    cells.push((cell + source.slice(start)).trim());
+    if (!cells[0]) cells.shift();
+    if (!cells.at(-1)) cells.pop();
+    return cells.length ? cells : null;
+  }
+  function markdownTable(lines, at) {
+    const divider = lines[at+1];
+    if (!divider || !/^[:| \t-]+$/.test(divider) || !divider.includes("-")) return null;
+    const headers = tableCells(lines[at]), rules = tableCells(divider);
+    if (!headers || rules?.length !== headers.length || !rules.every(cell => /^:?-+:?$/.test(cell))) return null;
+    const align = rules.map(rule => rule.endsWith(":") ? (rule.startsWith(":") ? "center" : "right") : "left");
+    const rows = [];
+    let end = at + 1, cells;
+    while ((cells = tableCells(lines[end+1]))) { rows.push(cells); end++; }
+    // Avoid expanding sparse rows into an unbounded rectangular DOM.
+    if ((rows.length + 1) * headers.length > 6000) return {el:node("p","plain-answer",lines.slice(at,end+1).join("\n")),end};
+    const wrapper = node("div","table-scroll"), table = node("table");
+    wrapper.tabIndex = 0; wrapper.setAttribute("role","region"); wrapper.setAttribute("aria-label","回复中的表格");
+    function appendRow(section, values, tag) {
+      const row = section.insertRow();
+      for (let i = 0; i < headers.length; i++) {
+        const cell = node(tag);
+        cell.dataset.align = align[i];
+        if (tag === "th") cell.scope = "col";
+        inline(cell,values[i] || ""); row.append(cell);
+      }
+    }
+    appendRow(table.createTHead(),headers,"th");
+    const body = table.createTBody();
+    for (const values of rows) appendRow(body,values,"td");
+    wrapper.append(table);
+    return {el:wrapper,end};
+  }
+  function prose(text, maxChars=65000) {
     const parent = node("div","prose");
     const lines = text.split(/\r?\n/);
-    if (lines.length > 2500 || text.length > 65000) {
+    if (lines.length > 2500 || text.length > maxChars) {
       const raw = node("p","plain-answer",text);
       parent.append(raw);
       return parent;
@@ -81,15 +128,18 @@ const ChatView = (() => {
     };
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const fence = /^\s*(`{3,}|~{3,})([\w+.#-]*)\s*$/.exec(line);
+      const fence = /^\s*(?:(`{3,})([^`\n]*)|(~{3,})(.*))$/.exec(line);
       if (fence) {
         flush();
         const block = node("div","code-block"), pre = node("pre"), body = [];
-        while (++i < lines.length && !lines[i].trim().match(new RegExp("^" + fence[1][0] + "{" + fence[1].length + ",}$"))) body.push(lines[i]);
-        block.append(node("header","",fence[2] || "代码"));
+        const marker = fence[1] || fence[3], closing = new RegExp("^" + marker[0] + "{" + marker.length + ",}$");
+        while (++i < lines.length && !closing.test(lines[i].trim())) body.push(lines[i]);
+        block.append(node("header","",(fence[2] || fence[4] || "").trim() || "代码"));
         pre.append(node("code","",body.join("\n"))); block.append(pre); parent.append(block);
         continue;
       }
+      const table = markdownTable(lines,i);
+      if (table) { flush(); parent.append(table.el); i = table.end; continue; }
       const item = /^\s*(?:([-*])|\d+[.)])\s+(.+)/.exec(line);
       if (item) {
         const type = item[1] ? "ul" : "ol";
@@ -196,6 +246,52 @@ const ChatView = (() => {
       // Recognize just this literal; never evaluate model text as Python or JS.
       return /^\{\s*'path'\s*:\s*'([^'\\\r\n]*)'\s*\}$/.exec(source)?.[1] ?? null;
     }
+  }
+
+  function googleDocsGuide(kind) {
+    const guide = node("details","docs-guide"), summary = node("summary","quiet","导出到 Google 文档");
+    summary.prepend(icon("chevron"));
+    const help = node("div","docs-instructions");
+    const copy = node("button","secondary","复制回答（含表格）"), create = node("a","","新建 Google 文档");
+    copy.type = "button"; copy.dataset.copyAnswer = "";
+    create.href = "https://docs.google.com/document/create"; create.target = "_blank"; create.rel = "noopener noreferrer";
+    const steps = node("div","docs-actions"), status = node("p","docs-copy-status");
+    steps.append(copy,create); status.setAttribute("role","status");
+    help.append(steps,node("p","","复制后，在新建或已有的 Google 文档中粘贴，等待显示“已保存到云端硬盘”。"),status);
+    if (kind === "mac") help.append(node("p","","Mac 临时聊天不会出现在网页版历史中，可直接用上方的复制按钮。如果 App 的回复菜单提供“导出到 Google 文档”，也可以使用该选项。"));
+    else help.append(node("p","","在 Gemini 网页的这条回复下方，也可以打开“分享和导出”，选择“导出到 Google 文档”。"));
+    const link = node("a","","Google 官方导出说明");
+    link.href = "https://support.google.com/gemini/answer/14184041?hl=zh-Hans";
+    link.target = "_blank"; link.rel = "noopener noreferrer";
+    help.append(node("p","","可用选项取决于账号和 Workspace 设置。"),link); guide.append(summary,help);
+    return guide;
+  }
+  // Serialize only nodes built by our Markdown renderer. The source never
+  // enters an HTML parser. Omit Desk controls and keep table styling portable.
+  function clipboardContent(text) {
+    // Copying is user initiated and the source endpoint already bounds answers
+    // to 256 KiB. Keep the renderer's line and expanded cell limits.
+    const body = prose(text,256*1024), limited = !!body.querySelector(".plain-answer");
+    for (const wrapper of body.querySelectorAll(".table-scroll,.code-block")) {
+      wrapper.replaceWith(wrapper.querySelector("table,pre"));
+    }
+    for (const cell of body.querySelectorAll("th,td")) {
+      cell.style.textAlign = cell.dataset.align;
+      cell.style.border = "1px solid #bac1cd"; cell.style.padding = "4px 8px";
+    }
+    for (const paragraph of body.querySelectorAll("p")) {
+      if (paragraph.classList.contains("plain-answer")) {paragraph.replaceWith(node("pre","",paragraph.textContent)); continue;}
+      for (const child of [...paragraph.childNodes]) {
+        if (child.nodeType !== Node.TEXT_NODE || !child.data.includes("\n")) continue;
+        const fragment = document.createDocumentFragment();
+        for (const [i,line] of child.data.split("\n").entries()) {
+          if (i) fragment.append(node("br"));
+          fragment.append(line);
+        }
+        child.replaceWith(fragment);
+      }
+    }
+    return {html:body.innerHTML,limited};
   }
 
   function toolCard(row) {
@@ -307,6 +403,9 @@ const ChatView = (() => {
         el.append(label,content);
         if (path !== null) el.append(node("p","directory-hint","这条回复只包含路径。"),directoryRecovery(path));
         if (m.text_truncated) el.append(node("p","history-note","此回复仅显示部分内容。"));
+        const actions = node("div","answer-actions"), save = node("button","quiet","保存为 .md");
+        save.type = "button"; save.dataset.saveMarkdown = m.id;
+        save.prepend(icon("file")); actions.append(save,googleDocsGuide(bridge?.kind)); el.append(actions);
       } else if (m.role === "tool") {
         const card = toolCard(m);
         const previous = cached?.el.querySelector(".tool-card");
@@ -323,5 +422,5 @@ const ChatView = (() => {
     for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
   }
   document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
-  return {render, detail, reviewText, directoryView, commandStatus, commandView};
+  return {render, detail, reviewText, directoryView, commandStatus, commandView, clipboardContent};
 })();

@@ -1,11 +1,15 @@
 """Exchange chat text with a single Gemini Mac window via macOS accessibility."""
 import hashlib
+import re
 import secrets
 import sys
 import time
 
 from .mac_ax import MacAX
 from .protocol import parse_bridge_request
+
+
+_RESPONSE_TEXT_BUTTONS = {"copy-button-copy-button", "code-widget-copy"}
 
 
 def _descendants(node, containers):
@@ -30,11 +34,18 @@ def _composer(window):
 
 
 def _rows(pane):
+    def transcript_rows(node):
+        role = node.text("AXRole")
+        if role == "AXRow":
+            yield node
+        elif role in {"AXScrollArea", "AXTable", "AXGroup"}:
+            rows = node.get("AXRows") if role == "AXTable" else None
+            for child in rows or node.children:
+                yield from transcript_rows(child)
+
     for scroll in pane.children:
         if scroll.text("AXRole") == "AXScrollArea":
-            for node in _descendants(scroll, {"AXScrollArea", "AXTable", "AXGroup"}):
-                if node.text("AXRole") == "AXRow":
-                    yield node
+            yield from transcript_rows(scroll)
 
 
 def _check_composer(pane, labels, *, empty):
@@ -52,21 +63,59 @@ def _check_composer(pane, labels, *, empty):
                 raise ValueError("Gemini 草稿带有附件，请自行处理附件后重新连接。")
 
 
+def _table_text(table):
+    """Render nested answer rows once, without reading the duplicate AXColumn view."""
+    rows = table.get("AXRows") or [child for child in table.children if child.text("AXRole") == "AXRow"]
+
+    def cell_text(node):
+        role = node.text("AXRole")
+        if role in {"AXCell", "AXGroup", "AXColumnHeader", "AXRowHeader"}:
+            parts = [cell_text(child) for child in node.children]
+            if any(parts):
+                return " ".join(part for part in parts if part)
+        return node.text("AXDescription") or node.text("AXValue") or node.text("AXTitle")
+
+    values = []
+    for row in rows:
+        cells = [child for child in row.children if child.text("AXRole") in {"AXCell", "AXRowHeader", "AXColumnHeader"}]
+        if cells:
+            values.append([re.sub(r"(\\*)\|", lambda m: m[1] * 2 + r"\|", cell_text(c).replace("\n", " "))
+                           for c in cells])
+    if not values:
+        return "[表格]"
+    width = max(map(len, values))
+    values.insert(1, ["---"] * width)
+    return "\n".join("| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in values)
+
+
 def _turns(pane):
     """Read the conversation in table order, without visiting sidebar history."""
     turns = []
+    fragments = []
     for row in _rows(pane):
         parts, headings = [], []
-        complete = False
+        complete = model_content = False
 
         def visit(node):
-            nonlocal complete
+            nonlocal complete, model_content
             role = node.text("AXRole")
-            if role in {"AXRow", "AXCell", "AXGroup"}:
+            if role == "AXTable":
+                model_content = True
+                parts.append(_table_text(node))
+                return
+            if role == "AXButton" and node.text("AXIdentifier") in _RESPONSE_TEXT_BUTTONS:
+                model_content = True
+            if role in {"AXRow", "AXCell", "AXGroup", "AXScrollArea"}:
                 children = node.children
-                if role == "AXGroup" and any(c.text("AXIdentifier") == "copy-button" for c in children):
-                    complete = True  # The app has rendered the response action bar.
-                    return
+                if role == "AXGroup" and any(c.text("AXIdentifier") == "copy-button" and c.text("AXRole") == "AXButton"
+                                             for c in children):
+                    complete = True
+                    # The real action bar contains buttons only. If Gemini places
+                    # it beside the answer in the same group, keep the answer.
+                    children = [c for c in children if c.text("AXRole") != "AXButton"
+                                or c.text("AXIdentifier") in _RESPONSE_TEXT_BUTTONS]
+                    if not children:
+                        return
                 for child in children:
                     visit(child)
                 if children:
@@ -81,9 +130,17 @@ def _turns(pane):
 
         visit(row)
         if complete:
-            turns.append(("assistant", "\n".join(parts)))
-        elif headings:
+            turns.append(("assistant", "\n".join(fragments + parts)))
+            fragments.clear()
+        elif headings and not model_content:
+            # A native user bubble exposes its question as a heading. Additional
+            # unrecognised items (e.g. attachments) are not proof of a model reply.
             turns.append(("user", "\n".join(headings)))
+            fragments.clear()
+        elif turns and turns[-1][0] == "user":
+            # Some views split one answer into content rows and an action row.
+            # Keep content provisional until the action bar has actually appeared.
+            fragments.extend(parts)
     return turns
 
 

@@ -266,6 +266,7 @@ async function run() {
     const historyPage = await browser.newPage();
     await historyPage.route("**/api/chat/history",async route => {
       const history = await (await route.fetch()).json();
+      if (history.bridge) history.bridge.kind = "mac";
       const row = history.messages?.find(m => m.tool === "list");
       if (row) row.result = JSON.stringify({result:{tool:"list",path:"."}});
       await route.fulfill({json:history});
@@ -276,7 +277,127 @@ async function run() {
     await incomplete.getByRole("button",{name:"在本机查看目录"}).click();
     await incomplete.locator(".directory-entry").getByText("notes.md",{exact:true}).waitFor();
     assert.equal(await incomplete.getByRole("button",{name:"确认读取"}).count(),0);
+    const macGuide = historyPage.locator(".docs-guide").first(); await macGuide.locator("summary").click();
+    await macGuide.getByText(/Mac 临时聊天不会出现在网页版历史中/).waitFor();
+    await macGuide.getByRole("button",{name:"复制回答（含表格）"}).waitFor();
     await historyPage.close();
+
+    // Render only actual Markdown tables. Save the server's original answer,
+    // including escaping, fences, line endings, and trailing whitespace.
+    const markdown = [
+      "# 仪表读数", "", "指标 | 中值 | 读数 | 状态 | 备注", ":--- | :---: | ---: | --- | ---",
+      "**北\\|南** | `x\\|y` | 28 | 稳定 | <img src=x>", "| 第二组 | 4 | 5 | 已记录 | |",
+      "", "~~~~text 样例", "| 代码 | 样例 |", "| --- | --- |", "| A | B |", "~~~~",
+      "", "普通段落可以包含 A | B。", "表头数量不一致 | 保持原样", "| --- | --- | --- |", "",
+      "    | 缩进 | 示例 |", "    | --- | --- |", "", "保留末尾两个空格  ", ""
+    ].join("\r\n");
+    const tableRound = await ask("列一张仪表读数表"); await peer("answer",{id:tableRound,text:markdown});
+    const report = feed.locator('[data-role="assistant"]').filter({has:page.getByRole("heading",{name:"仪表读数"})});
+    const table = report.getByRole("table");
+    await table.waitFor(); assert.equal(await table.count(),1);
+    assert.deepEqual(await table.getByRole("columnheader").allTextContents(),["指标","中值","读数","状态","备注"]);
+    assert.equal(await table.getByRole("columnheader",{name:"中值"}).evaluate(cell=>getComputedStyle(cell).textAlign),"center");
+    assert.equal(await table.getByRole("cell",{name:"28",exact:true}).evaluate(cell=>getComputedStyle(cell).textAlign),"right");
+    assert.equal(await table.locator("strong").innerText(),"北|南"); assert.equal(await table.locator("code").innerText(),"x|y");
+    assert.equal(await report.locator("img").count(),0);
+    await report.locator("pre code").filter({hasText:"| 代码 | 样例 |"}).waitFor();
+    assert(await report.locator(".table-scroll").evaluate(el=>el.scrollWidth > el.clientWidth));
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+    const docs = report.locator(".docs-guide"); await docs.locator("summary").click();
+    await docs.getByText(/在 Gemini 网页的这条回复下方/).waitFor();
+    assert.match(await docs.getByRole("link",{name:"Google 官方导出说明"}).getAttribute("href"),/^https:\/\/support\.google\.com\/gemini\//);
+    assert.equal(await docs.getByRole("link",{name:"新建 Google 文档"}).getAttribute("href"),"https://docs.google.com/document/create");
+    const copyAnswer = docs.getByRole("button",{name:"复制回答（含表格）"});
+    const deskContext = page.context(), tabsBeforeCopy = deskContext.pages().length;
+    await deskContext.grantPermissions(["clipboard-read","clipboard-write"],{origin:url.origin});
+    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"已复制回答。"}).waitFor();
+    const copied = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      const html = new DOMParser().parseFromString(await (await item.getType("text/html")).text(),"text/html");
+      return {
+        text:await (await item.getType("text/plain")).text(),
+        tables:html.querySelectorAll("table").length, headers:[...html.querySelectorAll("th")].map(n=>n.textContent),
+        firstCell:html.querySelector("tbody td strong")?.textContent, code:html.querySelector("pre code")?.textContent,
+        controls:html.querySelectorAll("button,script,img").length
+      };
+    });
+    assert.deepEqual(copied.headers,["指标","中值","读数","状态","备注"]); assert.equal(copied.tables,1);
+    assert.equal(copied.firstCell,"北|南"); assert.equal(copied.controls,0); assert.match(copied.code,/代码 \| 样例/);
+    assert.equal(copied.text.replaceAll("\r\n","\n"),markdown.replaceAll("\r\n","\n"));
+    assert.equal(deskContext.pages().length,tabsBeforeCopy,"Copying cannot open or create a Google document");
+    await page.evaluate(()=>{
+      const editor = document.createElement("div"); editor.id = "paste-fixture"; editor.contentEditable = "true";
+      document.body.append(editor); editor.focus();
+    });
+    await page.keyboard.press("ControlOrMeta+v");
+    await page.locator("#paste-fixture table tbody td").getByText("北|南",{exact:true}).waitFor();
+    assert.equal(await page.locator("#paste-fixture table").count(),1);
+    await page.locator("#paste-fixture").evaluate(el=>el.remove());
+    // A browser with text-only clipboard support copies raw Markdown and shows
+    // Docs' explicit paste option. A lost source must never claim a successful copy.
+    await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"write",{value:undefined,configurable:true}));
+    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"已复制 Markdown。"}).waitFor();
+    await docs.getByText(/从 Markdown 粘贴/).waitFor();
+    assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),markdown.replaceAll("\r\n","\n"));
+    await page.evaluate(()=>{delete navigator.clipboard.write;});
+    await page.route("**/api/exports/source",route=>route.fulfill({status:409,json:{error:"全文已移出历史。"}}),{times:1});
+    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"未能复制回答。全文已移出历史。"}).waitFor();
+    await docs.locator("summary").click();
+
+    const target = path.join(project,"资料","读数.md"), dialog = page.getByRole("dialog",{name:"保存 Markdown 回复"});
+    const saveButton = report.getByRole("button",{name:"保存为 .md",exact:true});
+    const filePath = dialog.getByLabel("项目内的文件路径");
+    async function previewSave() {
+      await dialog.getByRole("button",{name:"预览保存"}).click();
+      await dialog.getByRole("button",{name:"确认保存"}).waitFor();
+    }
+    await api("policy",{mode:"all"});
+    await saveButton.click(); await filePath.fill("资料/读数.txt");
+    await dialog.getByRole("button",{name:"预览保存"}).click();
+    assert(!await filePath.evaluate(el=>el.validity.valid)); assert(!fs.existsSync(target));
+    await filePath.fill("资料/读数.md"); await previewSave(); assert(!fs.existsSync(target));
+    await dialog.getByText(/新建文件/).first().waitFor(); await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"}); assert(!fs.existsSync(target));
+    await saveButton.click(); await filePath.fill("资料/读数.md"); await previewSave();
+    await dialog.getByRole("button",{name:"确认保存"}).click();
+    await dialog.getByText("已保存到 资料/读数.md").waitFor();
+    assert.equal(fs.readFileSync(target,"utf8"),markdown); await dialog.getByRole("button",{name:"完成"}).click();
+    fs.writeFileSync(target,"待替换\n");
+    await saveButton.click(); await filePath.fill("资料/读数.md"); await previewSave();
+    await dialog.locator(".deletion").filter({hasText:"待替换"}).waitFor(); fs.writeFileSync(target,"其他程序的修改\n");
+    await dialog.getByRole("button",{name:"确认保存"}).click(); await dialog.getByText(/自预览后已变化/).waitFor();
+    assert.equal(fs.readFileSync(target,"utf8"),"其他程序的修改\n");
+    await previewSave(); await dialog.getByRole("button",{name:"确认保存"}).click();
+    await dialog.getByText("已保存到 资料/读数.md").waitFor(); await dialog.getByRole("button",{name:"完成"}).click();
+    assert.equal(fs.readFileSync(target,"utf8"),markdown); assert.equal((await peer("status")).outbound,undefined);
+
+    const longReply = "完整答复开头\n" + "a".repeat(100*1024) + "\n\n| 指标 | 读数 |\n| --- | ---: |\n| 尾部 | 42 |\n\n完整答复结尾";
+    const longRound = await ask("给出长答复"); await peer("answer",{id:longRound,text:longReply});
+    const longRow = feed.locator('[data-role="assistant"]').filter({hasText:"完整答复开头"});
+    await longRow.getByText("此回复仅显示部分内容。").waitFor();
+    const longDocs = longRow.locator(".docs-guide"); await longDocs.locator("summary").click();
+    await longDocs.getByRole("button",{name:"复制回答（含表格）"}).click();
+    await longDocs.getByRole("status").filter({hasText:"已复制回答。"}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),longReply);
+    assert(await page.evaluate(async ()=>{
+      const [item] = await navigator.clipboard.read();
+      const html = new DOMParser().parseFromString(await (await item.getType("text/html")).text(),"text/html");
+      return html.querySelector("tbody td")?.textContent === "尾部";
+    }),"A table beyond the history preview is included in rich clipboard output");
+    await longDocs.locator("summary").click();
+    await api("policy",{mode:"ask"});
+    const separateRound = await ask("保留审批状态");
+    const separate = await peer("request",{id:"still-awaiting",text:listRequest}); assert.equal(separate.state,"pending");
+    await longRow.getByRole("button",{name:"保存为 .md"}).click(); await filePath.fill("输出/存档/完整.md"); await previewSave();
+    await dialog.locator("#markdown-diff").filter({hasText:"同时创建目录"}).waitFor();
+    assert(!fs.existsSync(path.join(project,"输出")));
+    await dialog.getByRole("button",{name:"确认保存"}).click(); await dialog.getByText("已保存到 输出/存档/完整.md").waitFor();
+    await dialog.getByRole("button",{name:"完成"}).click();
+    assert.equal(fs.readFileSync(path.join(project,"输出","存档","完整.md"),"utf8"),longReply);
+    assert.equal((await peer("status")).preview.id,separate.preview.id);
+    await page.locator("#cancel").click(); await completedTool("still-awaiting"); await peer("ack",{id:"still-awaiting"});
+    await peer("answer",{id:separateRound,text:"目录读取已取消。"}); await api("policy",{mode:"read"});
+
     const questions = [
       {id:"30",question:"先处理哪部分？",options:["手册","脚本"]},
       {id:"5",question:"需要哪些输出？",options:["表格","文本","图片"],multiple:true}
@@ -337,7 +458,10 @@ async function run() {
     assert.equal(questionSubmits.length,1);
     await peer("ack",{id:"survey-cancel"}); await peer("answer",{id:cancelledRound,text:"问卷已取消。"});
     await peer("stop", {reason:"绑定的测试标签页已关闭。"});
-    await page.getByText("绑定的测试标签页已关闭。", {exact:true}).first().waitFor();
+    await page.locator("#bridge-error").getByText("绑定的测试标签页已关闭。", {exact:true}).waitFor();
+    assert.equal(await page.getByText("绑定的测试标签页已关闭。",{exact:true}).count(),1);
+    await page.locator("#bridge-error").getByRole("button",{name:"查看连接"}).waitFor();
+    assert((await api("chat/history",{})).messages.some(m=>m.role === "system" && m.text === "绑定的测试标签页已关闭。"));
     await page.setViewportSize({width:1280,height:800});
     await api("policy",{mode:"all"});
     await page.locator("#manual-panel>summary").click();

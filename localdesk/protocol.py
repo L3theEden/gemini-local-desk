@@ -72,7 +72,7 @@ def instructions(task_names, *, context=None, question=""):
 {"tool":"edit","args":{"path":"notes.txt","old_text":"旧片段","new_text":"新片段"}}  精确替换已有文件中的一处。先读相关行，old_text 应含足够上下文以唯一匹配。
 {"tool":"edit","args":{"path":"notes.txt","edits":[{"old_text":"第一处原文","new_text":"新内容一"},{"old_text":"第二处原文","new_text":"新内容二"}]}}  同一文件的多处改动可一起预览并原子写入。每个 old_text 都匹配同一份原文件，片段须唯一且互不重叠。
 {"tool":"mkdir","args":{"path":"docs"}}  在现有父目录中新建一级目录
-{"tool":"write","args":{"path":"notes.txt","content":"完整的新内容"}}  新建或替换文本，父目录需存在。覆盖前先读完全文，按 next_start 或长行的 next_offset_bytes 续读。
+{"tool":"write","args":{"path":"docs/总结.md","content":"文件的全部正文"}}  用户要求保存、新建或写入文件时，调用 write，提供项目相对路径和完整 UTF-8 文本。工作台会一并新建缺少的父目录。Markdown 保留标题、表格和换行。收到成功结果后报告实际路径。覆盖前先读完全文，按 next_start 或长行的 next_offset_bytes 续读；局部修改用 edit。
 查找和搜索可选 path、limit、offset，grep 另可选 glob 和 case_sensitive。结果给出 next_offset 时可翻页；扫描触及上限时缩小 path。""",
     ]
     shell = "Windows cmd.exe" if os.name == "nt" else "POSIX /bin/sh"
