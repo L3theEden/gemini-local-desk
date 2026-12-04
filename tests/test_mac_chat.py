@@ -510,6 +510,43 @@ class MacChatTests(unittest.TestCase):
                 finally:
                     desktop.close()
 
+    def test_placeholder_cannot_verify_pairing_or_take_the_place_of_a_prior_tool(self):
+        window, chat = ChatWindow(), MacChat()
+        prompt, reply = "请回复 GLD-123", "GLD-123"
+        window.user(prompt)
+        window.rows.children.append(code_response())
+        with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                patch("localdesk.mac_chat.time.sleep"):
+            with self.assertRaises(ValueError):
+                chat.pair(prompt, reply)
+            window.rows.children[1] = code_response(reply)
+            chat.pair(prompt, reply)
+
+        ask = '{"tool":"list","args":{}}'
+        read = '{"tool":"read","args":{"path":"note.txt"}}'
+        window.user("列出目录再读文件")
+        window.rows.children.append(code_response(ask))
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+            self.assertIsNone(chat.poll())
+            self.assertEqual(chat.poll(), ask)
+        with patch("localdesk.mac_chat.time.sleep"):
+            self.assertTrue(chat.send('{"result":{"entries":[]}}'))
+        window.rows.children.append(code_response(read))
+        window.rows.children[3] = code_response()  # Missing prior tool, even though its next tool is visible.
+        self.assertIsNone(chat.poll())
+        self.assertIsNone(chat.candidate)
+        window.rows.children[3] = code_response(ask)
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[3, 4]):
+            self.assertIsNone(chat.poll())
+            self.assertEqual(chat.poll(), read)
+        window.rows.children[3] = code_response()
+        self.assertIsNone(chat.poll())
+        self.assertFalse(chat.awaiting_reply)
+        # An unrelated old placeholder cannot hide a real replacement of the accepted tool.
+        window.rows.children[-1] = code_response(read.replace("note.txt", "other.txt"))
+        with self.assertRaisesRegex(ValueError, "无法唯一核对"):
+            chat.check_tool_turn()
+
     def test_switch_and_existing_draft(self):
         self.chat.last = _signature(self.turns)
         self.editor.set_text("unsent user text")
