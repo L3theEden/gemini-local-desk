@@ -25,10 +25,28 @@ def decode(text):
         raise ValueError("无法解析 JSON，请复制完整对象或一个 json 代码块。") from exc
 
 
+_SPACE_ENTITIES = ("&#x20;", "&#32;", "&nbsp;", "&#xa0;", "&#160;")
+
+
+def _message_text(text):
+    # Some rich-text views append escaped layout spaces to the message. Only
+    # trim them at its boundary: the same bytes in args are project data.
+    end = len(text.rstrip())
+    while end and text[end - 1] == ";":
+        suffix = text[max(0, end - 6):end].lower()
+        token = next((item for item in _SPACE_ENTITIES if suffix.endswith(item)), None)
+        if token is None:
+            break
+        end -= len(token)
+        while end and text[end - 1].isspace():
+            end -= 1
+    return text[:end].lstrip()
+
+
 def parse_request(text):
     if not isinstance(text, str):
         raise ValueError("请粘贴 Gemini 返回的文本。")
-    source = text.strip()
+    source = _message_text(text)
     if not source.startswith("{"):
         fences = list(re.finditer(r"(?m)^[ \t]*```([^\r\n]*)\r?$", source))
         if (len(fences) != 2 or fences[0][1].strip().lower() not in ("", "json")
@@ -47,7 +65,7 @@ def parse_bridge_request(text):
     """Automatic transport only treats a standalone tool message as an instruction."""
     if not isinstance(text, str):
         raise ValueError("工具消息必须是文本。")
-    source = text.strip()
+    source = _message_text(text)
     if not source.startswith("{"):
         lines = source.splitlines()
         if (len(lines) < 3 or lines[0].strip().lower() not in ("```", "```json")

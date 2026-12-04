@@ -11,7 +11,7 @@ from importlib.resources import files
 
 from . import __version__, questions
 from .protocol import decode, instructions, parse_bridge_request, parse_request
-from .relay import Bridge, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
+from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
 class DeskServer(ThreadingHTTPServer):
@@ -19,6 +19,7 @@ class DeskServer(ThreadingHTTPServer):
     daemon_threads = False
     ttl = 300
     question_ttl = 30 * 60
+    pairing_ttl = 600
     max_question_receipts = 32
     max_pending = 12
 
@@ -36,6 +37,8 @@ class DeskServer(ThreadingHTTPServer):
         self.on_bridge_stop = None
         self.on_bridge_can_resume = None
         self.on_bridge_resume = None
+        self.on_bridge_pair = None
+        self.pairing = None
         self.work_lock = threading.Lock()
         self.execution_lock = threading.Lock()
         self.lifecycle_lock = threading.RLock()
@@ -47,6 +50,7 @@ class DeskServer(ThreadingHTTPServer):
         for route, name, mime in (("/", "index.html", "text/html"),
                                   ("/app.js", "app.js", "text/javascript"),
                                   ("/chat.js", "chat.js", "text/javascript"),
+                                  ("/pairing.js", "pairing.js", "text/javascript"),
                                   ("/questions.js", "questions.js", "text/javascript"),
                                   ("/style.css", "style.css", "text/css")):
             self.assets[route] = (static.joinpath(name).read_bytes(), mime + "; charset=utf-8")
@@ -63,13 +67,14 @@ class DeskServer(ThreadingHTTPServer):
                   "/api/questions/pending": {"id"}, "/api/questions/submit": {"id", "answers"},
                   "/api/command/stop": {"id"}, "/api/command/result": {"id"},
                   "/api/bridge/start": {"kind"}, "/api/bridge/resume": {"bridge"}, "/api/bridge/status": {"bridge"},
+                  "/api/bridge/pair/begin": set(), "/api/bridge/pair/finish": {"id"},
                   "/api/bridge/request": {"bridge", "id", "text"},
                   "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
                   "/api/bridge/delivered": {"bridge", "id"},
                   "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}}
         if route not in shapes:
             raise RequestError(404, "未知接口。")
-        optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"},
+        optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
@@ -77,6 +82,10 @@ class DeskServer(ThreadingHTTPServer):
             return self._start_bridge(body["kind"], body.get("question", ""))
         if route == "/api/bridge/resume":
             return self._resume_bridge(body["bridge"])
+        if route == "/api/bridge/pair/begin":
+            return self._begin_mac_pairing(body.get("replace"))
+        if route == "/api/bridge/pair/finish":
+            return self._finish_mac_pairing(body["id"])
         if route == "/api/bridge/stop":
             reason = body.get("reason")
             if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
@@ -176,6 +185,57 @@ class DeskServer(ThreadingHTTPServer):
                 and self.on_bridge_resume is not None and self.on_bridge_can_resume is not None
                 and self.on_bridge_can_resume(bridge.id))
 
+    def _begin_mac_pairing(self, replace=None):
+        if replace is not None and (not isinstance(replace, str) or not 1 <= len(replace) <= 128):
+            raise RequestError(400, "要更换的配对请求无效。")
+        with self.lifecycle_lock:
+            with self.work_lock:
+                if not self._mac_available() or not self.on_bridge_pair:
+                    raise RequestError(400, "当前工作台无法连接 Gemini Mac App。")
+                if self.bridge and not self.bridge.stopped:
+                    raise RequestError(409, "已有聊天连接，请先断开再配对。")
+                previous_id = self.bridge.id if self.bridge else None
+                now = time.monotonic()
+                pair = self.pairing
+                if not pair or pair.previous_id != previous_id or pair.expires <= now or replace == pair.id:
+                    reply = "GLD-" + secrets.token_hex(12).upper()
+                    prompt = ('请将当前聊天连接到 Gemini Local Desk。后续操作本机项目时，单独返回工具请求，例如 '
+                              '{"tool":"list","args":{"path":"."}}。读文件用 read(path)，写文件用 write(path, content)，'
+                              '运行命令用 command(command, cwd)。等工作台返回 result 后再作答。\n'
+                              '本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
+                    pair = MacPairing(secrets.token_urlsafe(24), previous_id, prompt, reply, now + self.pairing_ttl)
+                    self.pairing = pair
+                return {"id": pair.id, "prompt": pair.prompt, "expires_in": max(1, int(pair.expires - now))}
+
+    def _finish_mac_pairing(self, key):
+        if not isinstance(key, str) or not 1 <= len(key) <= 128:
+            raise RequestError(400, "配对请求无效。")
+        with self.lifecycle_lock:
+            with self.work_lock:
+                old = self.bridge
+                if old and not old.stopped:
+                    if old.pairing_id == key:
+                        return {"id": old.id, "kind": old.kind}
+                    raise RequestError(409, "已有其他聊天连接。")
+                pair = self.pairing
+                if not pair or pair.id != key or pair.expires <= time.monotonic():
+                    raise RequestError(410, "配对码已失效，请重新获取。")
+                if pair.previous_id != (old.id if old else None):
+                    raise RequestError(409, "工作台连接已更换，请重新配对。")
+                new = Bridge("mac", pairing_id=key)
+                if old and old.kind == "mac":
+                    new.chat = old.chat
+            try:
+                self.on_bridge_pair(new.id, pair.prompt, pair.reply)
+            except Exception as exc:
+                raise RequestError(409, str(exc) or "请确认原聊天已回复配对码，再重试。") from exc
+            with self.work_lock:
+                new.chat.resume("已与所选 Gemini App 聊天配对。从下一条新消息开始同步。此前的本地记录保留在上方。")
+                self.bridge = new
+                self.bridge_error = None
+                self.pairing = None
+            return {"id": new.id, "kind": new.kind}
+
     def _resume_bridge(self, key):
         # The worker waits for lifecycle_lock before polling. Keep ordinary
         # history, approvals and other HTTP requests available during AX checks.
@@ -195,6 +255,7 @@ class DeskServer(ThreadingHTTPServer):
                 new.chat.resume()
                 self.bridge = new
                 self.bridge_error = None
+                self.pairing = None
             return {"id": new.id, "kind": new.kind}
 
     def _match(self, key, allow_stopped=False):
@@ -242,6 +303,8 @@ class DeskServer(ThreadingHTTPServer):
                     if self._can_resume(previous):
                         self.bridge = previous
                 raise RequestError(400, reason) from exc
+            with self.work_lock:
+                self.pairing = None
             return {"id": bridge.id, "kind": kind, "prompt": prompt, **opening}
 
     def _stop_bridge(self, key, reason=None):

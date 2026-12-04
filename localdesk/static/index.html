@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./chat.js" defer></script>
   <script src="./questions.js" defer></script>
+  <script src="./pairing.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -39,11 +40,14 @@
           <div id="mac-resume-panel" hidden>
             <p class="side-hint" id="mac-resume-help">先回到 Gemini Mac App 的原聊天，等本轮生成结束再接回。已有记录会保留，中断期间的轮次会跳过。</p>
             <button type="button" id="mac-resume" class="secondary side-connect" aria-describedby="mac-resume-help">接回原聊天</button>
+            <p id="resume-panel-status" class="recovery-status" role="status"></p>
           </div>
+          <button type="button" id="mac-pair" class="secondary side-connect" hidden>用配对码连接当前聊天</button>
           <p id="source-help" class="side-hint"></p>
           <button type="button" id="mac-start" class="secondary side-connect" hidden>连接 Mac App</button>
           <button type="button" id="web-connect" class="secondary side-connect" hidden>连接 Gemini 网页</button>
           <button class="quiet" id="pair-check" hidden>检查扩展配对</button>
+          <button type="button" id="setup-manual" class="quiet">手动传递与核对上条请求</button>
         </div>
         <div id="bridge-live" hidden>
           <button type="button" id="bridge-stop" class="secondary side-connect">断开连接</button>
@@ -68,6 +72,15 @@
         <summary data-icon="clipboard">手动传递 <span class="disclose" data-icon="chevron"></span></summary>
         <div class="manual-area">
           <p>复制说明给 Gemini，再把它返回的工具请求粘贴到这里。</p>
+          <div id="manual-recovery" hidden>
+            <p id="manual-recovery-note" tabindex="-1"></p>
+            <div class="manual-actions">
+              <button type="button" id="manual-last-tool" class="secondary" hidden>查看上条工具记录</button>
+              <button type="button" id="manual-last-result" class="secondary" hidden>复制已有结果</button>
+              <button type="button" id="manual-go-review" class="secondary" hidden>查看待处理的手动请求</button>
+            </div>
+            <p>已执行的请求只需把已有结果粘贴回原聊天。执行状态不明时，先核对本机文件或命令输出。确认尚未执行，再粘贴完整请求并按当前权限处理。</p>
+          </div>
           <div class="manual-actions"><button id="copy-prompt" class="secondary" disabled>复制工具说明</button><button id="prepare-intro" class="secondary" disabled>准备项目介绍</button></div>
           <details id="prompt-details" hidden><summary>查看工具说明</summary><pre id="desk-prompt" dir="auto"></pre></details>
           <label for="desk-request">Gemini 工具请求</label>
@@ -136,6 +149,9 @@
           <span id="bridge-reason"></span>
           <span id="resume-banner-help" hidden>请回到原 App 聊天，等生成结束再接回。已有记录保留，中断期间的轮次会跳过。</span>
           <button type="button" id="error-resume" class="secondary" aria-describedby="resume-banner-help" hidden>接回原聊天</button>
+          <span id="resume-banner-status" class="recovery-status" role="status"></span>
+          <button type="button" id="error-pair" class="secondary" hidden>用配对码连接当前聊天</button>
+          <button type="button" id="error-manual" class="quiet">手动传递与核对上条请求</button>
           <button type="button" id="view-connection" class="quiet">查看连接</button>
         </div>
         <form id="composer" autocomplete="off">
@@ -153,6 +169,23 @@
   </main>
   <span id="bridge-last" class="sr-only"></span>
   <div id="feedback" role="status" class="toast" hidden></div>
+  <dialog id="mac-pair-dialog" aria-labelledby="mac-pair-title">
+    <h2 id="mac-pair-title">用配对码连接当前聊天</h2>
+    <p>在 Gemini Mac App 中打开想接入的聊天，将下方整段消息手动发送一次。如果已经发送，请等 Gemini 回显配对码、生成结束后点“完成配对”。</p>
+    <label for="mac-pair-prompt">配对消息</label>
+    <textarea id="mac-pair-prompt" rows="5" readonly spellcheck="false"></textarea>
+    <div class="pair-prompt-actions">
+      <button id="mac-pair-copy" class="secondary" type="button">复制配对消息</button>
+      <small id="mac-pair-deadline"></small>
+    </div>
+    <p class="pair-history">连接后从新消息继续。旧工具请求不会自动重发，已执行的操作只需复制已有结果。</p>
+    <p id="mac-pair-status" role="status"></p>
+    <div class="dialog-buttons">
+      <button id="mac-pair-close" class="secondary" type="button">关闭</button>
+      <button id="mac-pair-renew" class="secondary" type="button" hidden>获取配对消息</button>
+      <button id="mac-pair-finish" class="primary" type="button" disabled>完成配对</button>
+    </div>
+  </dialog>
   <dialog id="markdown-dialog" aria-labelledby="markdown-title">
     <h2 id="markdown-title">保存 Markdown 回复</h2>
     <form id="markdown-form">

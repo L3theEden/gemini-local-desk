@@ -368,6 +368,167 @@ class MacChatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "绑定"):
             self.chat.send("result")
 
+    def test_send_confirms_once_through_collapsed_and_repainted_older_rows(self):
+        window, chat = ChatWindow(), MacChat()
+        chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk test]"
+        window.user(chat.marker + "\n连接")
+        window.model("开场")
+        window.user("早先的问题")
+        window.model('{"tool":"write","args":{"path":"old.txt","content":"旧指令"}}')
+        window.user("最近的问题")
+        window.model("最近的回答")
+        pane = window.editor.get("AXParent").get("AXParent")
+        chat.last = _signature(_turns(pane))
+        rows = window.rows.children.copy()
+        send = next(b for b in pane.children if b.text("AXIdentifier") == "send_button")
+        receipt = "本机的新问题"
+        def submit():
+            window.editor.set_text("")
+            window.rows.children.clear()  # First snapshot during the native redraw.
+        send.press = Mock(side_effect=submit)
+        def repaint(_):
+            if not window.rows.children:
+                window.rows.children[:] = [rows[0], *rows[-2:]]
+                window.user(receipt)
+        with patch("localdesk.mac_chat.time.sleep", side_effect=repaint):
+            self.assertTrue(chat.send(receipt))
+        send.press.assert_called_once_with()
+        # The omitted older rows return with changed text before the next poll.
+        posted = window.rows.children[-1]
+        rows[1] = response(Node("AXStaticText", AXDescription="重绘的开场"))
+        window.rows.children[:] = rows + [posted]
+        window.model("新问题的回答")
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+            self.assertIsNone(chat.poll())
+            self.assertEqual(chat.poll(), "新问题的回答")
+            self.assertIsNone(chat.poll())
+
+    def test_changed_bound_chat_cannot_confirm_outgoing_even_if_text_matches(self):
+        chat = self.chat
+        chat.last = _signature(self.turns)
+        send = Node("AXButton", AXIdentifier="send_button", AXEnabled=True)
+        send.press = Mock()
+        enabled = Node("AXGroup", send)
+        changed = [("user", "another conversation"), *self.turns, ("user", "sent")]
+        chat._view.side_effect = [(self.editor, self.pane, self.turns), (self.editor, self.pane, self.turns),
+                                  (self.editor, enabled, self.turns), (self.editor, enabled, changed)]
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2, 12]), \
+                self.assertRaisesRegex(ValueError, "已点击发送一次"):
+            chat.send("sent")
+        send.press.assert_called_once_with()
+        self.assertIsNone(chat.posted_user)
+
+    def test_changed_chat_before_press_and_duplicate_anchor_after_press(self):
+        for before_press in (True, False):
+            with self.subTest(before_press=before_press):
+                chat = MacChat()
+                chat.marker, chat.ax = self.chat.marker, self.chat.ax
+                editor = Node("AXTextArea", AXValue="")
+                send = Node("AXButton", AXIdentifier="send_button", AXEnabled=True)
+                send.press = Mock()
+                enabled = Node("AXGroup", send)
+                recent = [("user", "最近的提问"), ("assistant", "重复的回执")]
+                baseline = self.turns + recent
+                chat.last = _signature(baseline)
+                # A repeated exchange might even have the exact wanted text after it.
+                ambiguous = baseline + [("user", "sent"), ("assistant", "旧回答")] + recent
+                chat._view = Mock(side_effect=[
+                    (editor, self.pane, baseline), (editor, self.pane, baseline),
+                    (editor, enabled, [("user", "不同会话")] if before_press else baseline),
+                    (editor, enabled, ambiguous)])
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2, 12]), self.assertRaises(ValueError):
+                    chat.send("sent")
+                self.assertEqual(send.press.call_count, 0 if before_press else 1)
+                self.assertIsNone(chat.posted_user)
+
+    def test_read_only_pair_and_resume_survive_prefix_virtualization_skip_offline_tools(self):
+        window, chat = ChatWindow(), MacChat()
+        prompt, reply = "独立的配对消息 X13\n完整说明", "已配对 X13"
+        window.user("[Local Desk hidden]\n旧项目")
+        window.model('{"tool":"list","args":{}}')
+        window.user(prompt)
+        window.model(reply)
+        window.editor.set_text("尚未发送的草稿")
+        pane = window.editor.get("AXParent").get("AXParent")
+        send = next(b for b in pane.children if b.text("AXIdentifier") == "send_button")
+        send.press = Mock(wraps=send.press)
+        with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                patch("localdesk.mac_chat.time.sleep"):
+            chat.pair(prompt, reply)
+            marker = chat.marker
+            self.assertNotIn(prompt, marker)
+            self.assertNotIn(reply, marker)
+            del window.rows.children[:2]  # The original opening is no longer exposed.
+            self.assertIsNone(chat.poll())
+            self.assertFalse(chat.send("后续提问", wait_for_draft=True))
+            self.assertEqual(window.editor.text("AXValue"), "尚未发送的草稿")
+            chat.stop()
+            window.user("断开时")
+            window.model('{"tool":"write","args":{"path":"old.txt","content":"旧指令"}}')
+            resumed = MacChat()
+            resumed.resume(marker)
+            self.assertIsNone(resumed.poll())
+            send.press.assert_not_called()
+            window.editor.set_text("")
+            self.assertTrue(resumed.send("后续提问"))
+            send.press.assert_called_once_with()
+        latest = '{"tool":"list","args":{"path":"src"}}'
+        window.model(latest)
+        with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+            self.assertIsNone(resumed.poll())
+            self.assertEqual(resumed.poll(), latest)
+            self.assertIsNone(resumed.poll())
+        resumed.check_tool_turn()
+        del window.rows.children[:2]
+        with self.assertRaisesRegex(ValueError, "配对"):
+            resumed.check_tool_turn()
+
+    def test_pair_requires_unique_exact_latest_completed_exchange(self):
+        prompt, reply = "配对问题 478", "确认 478"
+        for case in ("wrong user", "user newline", "wrong answer", "internal whitespace", "duplicate",
+                     "later turns", "streaming", "incomplete tail"):
+            with self.subTest(case=case):
+                window, chat = ChatWindow(), MacChat()
+                posted = {"wrong user": prompt + " 其他", "user newline": prompt + "\n"}.get(case, prompt)
+                window.user(posted)
+                if case == "streaming":
+                    window.rows.children.append(Node("AXRow", Node("AXStaticText", AXValue=reply)))
+                else:
+                    answer = {"wrong answer": "说明：" + reply, "internal whitespace": "确认  478"}.get(case, reply)
+                    window.model(answer)
+                if case == "duplicate":
+                    window.user(prompt)
+                    window.model(reply)
+                if case == "later turns":
+                    window.user("与配对无关")
+                    window.model("后来的回答")
+                if case == "incomplete tail":
+                    window.rows.children.append(Node("AXRow", Node("AXStaticText", AXValue="尚未完成")))
+                with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                        patch("localdesk.mac_chat.time.sleep"), self.assertRaises(ValueError):
+                    chat.pair(prompt, reply)
+                self.assertIsNone(chat.marker)
+                self.assertIsNone(chat.last)
+
+    def test_pair_ignores_only_native_acknowledgement_layout_whitespace_during_redraw(self):
+        prompt, reply = "请回复本次配对码\nGLD-107", "GLD-107"
+        window, chat = ChatWindow(), MacChat()
+        window.user(prompt)
+        window.model(reply + "\n")
+
+        def redraw(_):
+            window.rows.children[-1] = response(Node("AXStaticText", AXValue=" \t" + reply + "\r\n"))
+
+        with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                patch("localdesk.mac_chat.time.sleep", side_effect=redraw):
+            chat.pair(prompt, reply)
+            marker = chat.marker
+            window.rows.children[-1] = response(Node("AXStaticText", AXValue=reply))
+            self.assertIsNone(chat.poll())
+            chat.stop()
+            chat.resume(marker)
+            self.assertIsNone(chat.poll())
+
     def test_rejects_attachment_and_selected_task_mode(self):
         chips = Node("AXGroup", Node("AXButton", AXDescription="移除附件"))
         with self.assertRaisesRegex(ValueError, "附件"):

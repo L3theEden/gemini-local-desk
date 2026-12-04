@@ -317,10 +317,10 @@ class Chat:
                 "draft": "" if self.handshake and self.activity != "waiting_user" else self.draft,
                 "truncated": self.truncated, "error": self.error}
 
-    def resume(self):
+    def resume(self, message="已接回 Gemini App 原聊天。工作台将从下一条新消息继续同步。"):
         # stop() has already closed pending deliveries and approvals. Message
         # rows and exportable text belong to the transcript across connections.
         self.error = None
         self.sent.clear()
         self.answers.clear()
-        self._append("system", "已接回 Gemini App 原聊天。工作台将从下一条新消息继续同步。", state="resumed")
+        self._append("system", message, state="resumed")

@@ -38,6 +38,9 @@ class ChatDouble:
     def resume(self, marker):
         self.marker = marker
 
+    def pair(self, prompt, expected_reply):
+        self.marker = "pair:" + "ab" * 32
+
     def poll(self):
         try:
             return self.messages.get_nowait()
@@ -92,6 +95,58 @@ class DesktopBridgeTests(unittest.TestCase):
         self.desktop.factory = lambda: next_chat
         with patch.object(sys, "platform", "darwin"):
             return self.server.dispatch("/api/bridge/resume", {"bridge": self.bridge})["id"]
+
+    def test_manual_pair_binds_without_sending_and_can_resume_its_own_anchor(self):
+        self.chat.ask("write", path="before-pair.txt", content="old")
+        self.wait_for(lambda: self.status().get("preview"))
+        self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+        self.assertTrue(self.chat.closed.wait(4))
+        paired = ChatDouble()
+        self.desktop.factory = lambda: paired
+        with patch.object(sys, "platform", "darwin"), patch.object(paired, "pair", wraps=paired.pair) as verify:
+            offer = self.server.dispatch("/api/bridge/pair/begin", {})
+            self.assertTrue(self.desktop.can_resume(self.bridge))
+            verify.assert_not_called()
+            connected = self.server.dispatch("/api/bridge/pair/finish", {"id": offer["id"]})
+            verify.assert_called_once()
+            prompt, expected = verify.call_args.args
+            self.assertEqual(prompt, offer["prompt"])
+            self.assertIn(expected, prompt)
+            self.assertTrue(expected.strip())
+        self.assertIsNone(paired.prompt)
+        self.assertTrue(paired.questions.empty())
+        self.assertTrue(paired.results.empty())
+        self.assertFalse((self.root / "before-pair.txt").exists())
+        self.bridge = connected["id"]
+        self.server.dispatch("/api/chat/send", {"bridge": self.bridge, "id": "current", "text": "核对新回合"})
+        self.assertEqual(paired.questions.get(timeout=4).split("\n\n", 1)[1], "核对新回合")
+        paired.messages.put("这一轮已完成。")
+        self.wait_for(lambda: self.status()["can_send"])
+        anchor = paired.marker
+        self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+        fresh = ChatDouble()
+        resumed = self.resume_into(fresh)
+        self.assertEqual(fresh.marker, anchor)
+        self.assertIsNone(fresh.prompt)
+        self.assertEqual(self.server.dispatch("/api/bridge/status", {"bridge": resumed})["state"], "idle")
+
+    def test_mismatched_manual_pair_preserves_bookmark_and_never_runs_a_worker(self):
+        original_marker = self.chat.marker
+        self.server.dispatch("/api/bridge/stop", {"bridge": self.bridge})
+        wrong = ChatDouble()
+        self.desktop.factory = lambda: wrong
+        with patch.object(sys, "platform", "darwin"), patch.object(wrong, "poll") as poll:
+            offer = self.server.dispatch("/api/bridge/pair/begin", {})
+            with patch.object(wrong, "pair", side_effect=ValueError("未核对到本次确认短语")):
+                with self.assertRaisesRegex(ValueError, "确认短语"):
+                    self.server.dispatch("/api/bridge/pair/finish", {"id": offer["id"]})
+            poll.assert_not_called()
+        self.assertTrue(wrong.closed.is_set())
+        self.assertTrue(self.desktop.can_resume(self.bridge))
+        self.assertIsNone(wrong.prompt)
+        fresh = ChatDouble()
+        self.resume_into(fresh)
+        self.assertEqual(fresh.marker, original_marker)
 
     def test_resume_preserves_marker_without_reposting_or_reviving_approval(self):
         marker = self.chat.marker

@@ -126,7 +126,7 @@ $("workspace-chip").onclick = () => { updateDrawer(true); $("path-details").open
 $("chat-nav").onclick = () => { closeDrawer(); field.focus(); };
 media.addEventListener("change",() => updateDrawer(!media.matches));
 document.addEventListener("keydown", e => {
-  if (!document.body.classList.contains("drawer-open") || $("copy-dialog").open) return;
+  if (!document.body.classList.contains("drawer-open") || document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") closeDrawer();
   if (e.key !== "Tab") return;
   const targets = [...$("sidebar").querySelectorAll("button,summary,a[href],input,textarea")].filter(el => !el.disabled && el.checkVisibility());
@@ -159,15 +159,21 @@ function controls() {
   $("bridge-state").textContent = active ? phaseLabel || "已连接" : updating ? "连接处理中…" : "尚未连接";
   $("bridge-setup").hidden = active;
   $("bridge-live").hidden = !active;
-  $("mac-resume-panel").hidden = !continueMac;
+  $("mac-resume-panel").hidden = !continueMac && !(current === "mac" && !active && $("resume-panel-status").textContent);
+  $("mac-resume").hidden = !continueMac;
   $("resume-banner-help").hidden = $("error-resume").hidden = active || !resumableMac;
-  $("error-resume").disabled = $("mac-resume").disabled = locked || busy || !!ticket;
+  $("error-resume").disabled = $("mac-resume").disabled = locked || busy;
+  $("error-resume").setAttribute("aria-busy",String(task === "resume"));
+  $("mac-resume").setAttribute("aria-busy",String(task === "resume"));
+  $("mac-pair").hidden = current !== "mac" || !macAvailable;
+  $("error-pair").hidden = active || !macAvailable || !(resumableMac || (historyData.bridge?.kind || current) === "mac");
+  $("error-pair").disabled = $("mac-pair").disabled = locked || busy;
   for (const el of document.querySelectorAll("[data-source]")) {
     el.setAttribute("aria-pressed",String(current === el.dataset.source));
     el.disabled = locked || active || busy || (el.dataset.source === "mac" && !macAvailable);
     el.title = el.dataset.source === "mac" && !macAvailable ? "本机未检测到可用的 Gemini Mac App" : "";
   }
-  $("source-help").textContent = continueMac ? "如要从头开始，请在 App 中打开空白聊天。" : current === "mac" ? "在 Gemini App 中准备一条空白普通聊天。"
+  $("source-help").textContent = continueMac ? "如要从头开始，请在 App 中打开空白聊天。" : current === "mac" ? "已有 Mac App 聊天可用配对码接入。新对话请先打开空白普通聊天。"
     : paired ? "已配对 Gemini 标签页。请打开一条空白聊天。" : "在浏览器扩展中依次配对工作台与 Gemini 标签页。";
   $("mac-start").hidden = current !== "mac"; $("web-connect").hidden = current !== "web";
   $("pair-check").hidden = current !== "web"; $("pair-check").disabled = locked || busy;
@@ -221,7 +227,7 @@ function setTicket(next,origin) {
   QuestionForm.open(questionnaire ? next : null);
   $("tool-actions").hidden = $("review-detail").hidden = !!questionnaire;
   if (next) {
-    clearManualResult();
+    if (origin === "manual") clearManualResult();
     $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "允许执行这条临时命令？" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
@@ -242,17 +248,17 @@ function mountReview() {
   $("review-title").hidden = !!target || ticket?.tool === "ask_user";
 }
 function applyOverview(data) {
-  if (data.bridge && data.bridge.id !== bridge?.id) {
+  if (data.bridge && data.bridge.id !== bridge?.id && ticketSource !== "manual" && !resumableMac && !uncertainResume) {
     rememberManualCommand(null);
-    if (ticketSource !== "manual") rememberManualQuestion(null);
-    if (ticketSource !== "manual") clearManualResult();
+    rememberManualQuestion(null);
+    clearManualResult();
   }
   activeCommand = data.command || null;
   bridge = data.bridge;
   resumableMac = data.resumable_mac?.id || null;
   // A successful resume rotates the transport ID. The overview is the source
   // of truth when the original HTTP reply was lost.
-  if (bridge && uncertainResume) {uncertainResume = null; notice();}
+  if (bridge) {uncertainResume = null; $("resume-banner-status").textContent = $("resume-panel-status").textContent = "";}
   if (!changingPolicy && data.mode) mode = data.mode;
   macAvailable = !!data.mac_available;
   source ??= macAvailable ? "mac" : "web";
@@ -296,6 +302,7 @@ function renderChat(redraw=true) {
   if (e.dataset.reason !== err) {
     e.dataset.reason = err; $("bridge-reason").textContent = err;
   }
+  if (!$("manual-recovery").hidden) updateManualRecovery();
   controls();
 }
 function nearEnd() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 110; }
@@ -416,19 +423,27 @@ async function stop() {
   catch (err) { report(err,"","connection"); }
   finally {if (ownTask) task = ""; ++generation; await refresh(); controls();}
 }
-async function resumeMac() {
-  if (!ready || localOffline || !resumableMac || bridge || task || ticket || changingPolicy) return;
+async function resumeMac(event) {
+  if (!ready || localOffline || !resumableMac || bridge || task || changingPolicy) return;
   const id = resumableMac;
-  task = "resume"; uncertainResume = null; ++generation; notice(); controls();
+  const status = $(event.currentTarget.id === "error-resume" ? "resume-banner-status" : "resume-panel-status");
+  $("resume-banner-status").textContent = $("resume-panel-status").textContent = "";
+  status.textContent = "正在核对原聊天窗口和最后一轮回复…";
+  task = "resume"; uncertainResume = null; ++generation; controls();
   try {
     await api("bridge/resume",{bridge:id});
-    resumableMac = null; source = "mac"; closeDrawer();
+    source = "mac"; status.textContent = "已接回原聊天。"; closeDrawer();
   } catch (err) {
     if (!err.status) uncertainResume = id;
-    report(err,err.status ? "" : "接回状态尚未确认，请核对连接状态。");
+    if ([401,403].includes(err.status)) report(err);
+    else status.textContent = err.message + (err.status ? " 核对原 App 的聊天和生成状态后再试。找不到首条消息时，可用配对码连接。" : " 接回状态尚未确认，请核对本机连接后再试。");
   } finally {++generation; await refresh(); task = ""; controls();}
 }
 $("mac-resume").onclick = $("error-resume").onclick = resumeMac;
+const openPairDialog = createMacPairing(api,async () => {
+  source = "mac"; uncertainStart = false; ++generation; await refresh(); closeDrawer(); feedback("已配对当前 Mac 聊天");
+});
+$("mac-pair").onclick = $("error-pair").onclick = () => {if (ready && !bridge && !localOffline) openPairDialog();};
 $("mac-start").onclick = start; $("web-connect").onclick = start; $("bridge-stop").onclick = stop; $("activity-stop").onclick = stop;
 async function send() {
   if ($("send-message").disabled || !field.reportValidity()) return;
@@ -478,6 +493,42 @@ $("copy-prompt").onclick = () => copyText($("desk-prompt").textContent);
 $("copy-result").onclick = () => copyText($("desk-result").textContent);
 $("copy-intro").onclick = () => copyText($("intro-text").textContent);
 $("copy-dialog").addEventListener("close",() => {$("copy-text").value = "";});
+
+function lastTool() {
+  return historyData.messages.findLast(row => row.role === "tool");
+}
+function completeResult(row) {
+  if (!row?.result || row.result_truncated) return "";
+  try {return JSON.parse(row.result)?.result ? row.result : "";} catch {return "";}
+}
+function updateManualRecovery() {
+  const row = lastTool(), result = completeResult(row);
+  const title = row ? "上条工具记录：“" + ChatView.reviewText(row.title || row.tool) + "”。" : "";
+  const summary = !row ? "工作台没有上条工具记录，请先核对原聊天和本机。" :
+    row.delivery === "delivered" ? "结果已送达原聊天，可以先核对该条回复。" :
+    result ? "工作台保留了已有结果，可复制回原聊天。" :
+    row.result_truncated ? "这里只保留了部分结果，请先核对原聊天和本机。" : "尚无完整结果，请先核对这次操作的状态。";
+  $("manual-recovery-note").textContent = title + summary;
+  $("manual-last-tool").hidden = !row; $("manual-last-result").hidden = !result;
+  $("manual-go-review").hidden = !ticket || ticketSource !== "manual";
+}
+function openManualRecovery() {
+  $("manual-panel").open = true; $("manual-recovery").hidden = false;
+  updateManualRecovery(); updateDrawer(true,$("manual-recovery-note"));
+  $("manual-recovery").scrollIntoView({block:"nearest"});
+}
+$("setup-manual").onclick = $("error-manual").onclick = openManualRecovery;
+$("manual-last-result").onclick = () => copyText(completeResult(lastTool()));
+$("manual-last-tool").onclick = () => {
+  const id = lastTool()?.id;
+  const row = [...$("messages").children].find(el => el.dataset.messageId === id);
+  const card = row?.querySelector(".tool-card");
+  if (!card) {feedback("这条工具记录已移出工作台，请核对原聊天。"); return;}
+  closeDrawer(); card.open = true; card.querySelector("summary").focus(); card.scrollIntoView({block:"nearest"});
+};
+$("manual-go-review").onclick = () => {
+  closeDrawer(); $("review-heading").focus(); review.scrollIntoView({block:"nearest"});
+};
 
 $("messages").addEventListener("click",async event => {
   const button = event.target.closest("button[data-copy-answer]");

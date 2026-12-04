@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from localdesk.engine import Engine
+from localdesk.protocol import parse_bridge_request, parse_request
 from localdesk.server import DeskServer, RequestError
 
 
@@ -30,6 +31,76 @@ class RelayTests(unittest.TestCase):
 
     def start(self):
         return self.api("bridge/start", kind="web")["id"]
+
+    def test_app_request_with_escaped_trailing_space_still_needs_approval(self):
+        command = "git status -s && git branch --show-current && git rev-parse HEAD"
+        raw = request("command", command=command, cwd=".")
+        self.api("policy", mode="all")
+        model = self.api("bridge/request", bridge=self.start(), id="git", text=raw + "&#x20;")
+        self.assertEqual(model["state"], "pending")
+        self.assertTrue(model["preview"]["detail"].endswith(command))
+        manual = self.api("preview", text=raw + "&#x20;")
+        self.assertEqual(manual["detail"], model["preview"]["detail"])
+        payload = {"tool": "write", "args": {"path": "file.md", "content": "x &amp; &#x20;"}}
+        for parse in (parse_request, parse_bridge_request):
+            self.assertEqual(parse("```json\n" + json.dumps(payload) + "\n``` &nbsp; &#32;"), payload)
+            for extra in [" + explanation", "<br>", " " + raw, "&#x20; and more"]:
+                with self.assertRaises(ValueError):
+                    parse(raw + extra)
+
+    def test_pairing_after_restart_verifies_once_and_never_replays_old_tools(self):
+        self.desk._mac_available = lambda: True
+        attempts = []
+        def verify(*args):
+            attempts.append(args)
+            if len(attempts) == 1:
+                raise ValueError("等待 App 回复")
+        self.desk.on_bridge_pair = verify
+        p = self.api("bridge/pair/begin")
+        self.assertTrue(0 < p["expires_in"] <= 600)
+        self.assertEqual(self.api("bridge/pair/begin")["id"], p["id"])
+        self.assertNotIn(p["id"], p["prompt"])
+        with self.assertRaisesRegex(RequestError, "等待 App 回复"):
+            self.api("bridge/pair/finish", id=p["id"])
+        self.assertIsNone(self.desk.bridge)
+        with ThreadPoolExecutor(2) as pool:
+            result, duplicate = list(pool.map(lambda _: self.api("bridge/pair/finish", id=p["id"]), range(2)))
+        self.assertEqual(result, duplicate)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[-1], (result["id"], p["prompt"], p["prompt"].splitlines()[-1]))
+        self.assertTrue(self.api("chat/history")["can_send"])
+        self.assertFalse(self.desk.pending)
+        self.assertRaises(RequestError, self.api, "bridge/pair/begin")
+        old_key = self.send(result["id"], "past", "command", command="echo old")["preview"]["id"]
+        self.api("bridge/stop", bridge=result["id"])
+        newer = self.api("bridge/pair/begin")
+        self.assertNotEqual(p["id"], newer["id"])
+        self.assertRaises(RequestError, self.api, "bridge/pair/finish", id=p["id"])
+        self.api("bridge/pair/finish", id=newer["id"])
+        history = self.api("chat/history")
+        self.assertTrue(history["can_send"])
+        self.assertEqual([m["state"] for m in history["messages"] if m["role"] == "tool"], ["stopped"])
+        self.assertRaises(RequestError, self.api, "execute", id=old_key)
+
+    def test_pairing_expires_and_is_invalidated_by_a_new_connection(self):
+        self.desk._mac_available = lambda: True
+        self.desk.on_bridge_pair = lambda *_: self.fail("expired or superseded verification")
+        with patch("localdesk.server.time.monotonic", return_value=10):
+            first = self.api("bridge/pair/begin")
+            old = self.api("bridge/pair/begin", replace=first["id"])
+            self.assertNotEqual(first["prompt"], old["prompt"])
+            self.assertEqual(self.api("bridge/pair/begin", replace=first["id"]), old)
+            self.assertRaises(RequestError, self.api, "bridge/pair/finish", id=first["id"])
+        with patch("localdesk.server.time.monotonic", return_value=610):
+            with self.assertRaises(RequestError) as expired:
+                self.api("bridge/pair/finish", id=old["id"])
+            self.assertEqual(expired.exception.status, 410)
+            fresh = self.api("bridge/pair/begin")
+        self.assertNotEqual(old["prompt"], fresh["prompt"])
+        bridge = self.start()
+        self.api("bridge/stop", bridge=bridge)
+        with self.assertRaises(RequestError):
+            self.api("bridge/pair/finish", id=fresh["id"])
 
     def test_each_temporary_command_needs_its_own_approval_in_every_mode(self):
         marker = self.root / "approved.txt"

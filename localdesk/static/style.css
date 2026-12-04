@@ -242,7 +242,16 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 .composer-foot {margin:8px 4px 0;display:flex;align-items:center;justify-content:space-between;gap:9px;font-size:11px;color:var(--muted)}
 .notice {display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--warn-bg);border:1px solid var(--warn-edge);color:var(--amber);border-radius:12px;padding:9px 12px;line-height:1.55;font-size:13px;overflow-wrap:anywhere}
 .notice-wrap:has(.notice:not([hidden])) {padding-top:13px}
-#bridge-error {margin-bottom:8px}
+#bridge-error {margin-bottom:8px;max-height:35dvh;overflow:auto}
+.recovery-status:empty {display:none}
+.recovery-status {flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
+#resume-panel-status {color:var(--secondary);margin:6px 4px}
+#manual-recovery {margin:8px 0;border-left:2px solid var(--line);padding-left:8px}
+#manual-recovery .manual-actions {margin:6px 0}
+#mac-pair-dialog {width:min(530px,92vw);max-height:88dvh;overflow:auto}
+#mac-pair-dialog p {font-size:14px;margin:10px 0}
+#mac-pair-dialog .pair-history,#mac-pair-deadline {color:var(--muted);font-size:12px}
+.pair-prompt-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .toast {position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:20;border-radius:14px;max-width:90vw;background:var(--ink);color:var(--canvas);padding:10px 16px;box-shadow:var(--shadow);font-size:13px}
 dialog {width:min(450px,92vw);border:1px solid var(--line);border-radius:18px;background:var(--paper);color:var(--ink);padding:22px;box-shadow:var(--shadow)}
 dialog::backdrop,#drawer-backdrop {background:#101a3470}

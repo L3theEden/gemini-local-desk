@@ -48,6 +48,7 @@ class Bridge:
     last: Optional[dict] = None
     chat: Chat = field(default_factory=Chat)
     resumed_from: Optional[str] = None
+    pairing_id: Optional[str] = None
     max_turns = 1024
 
     def start_turn(self, message_id, text):
@@ -102,6 +103,15 @@ class Bridge:
             self.chat.ack_tool(self.turn.entry)
             self.turn = None
         return {"ok": True}
+
+
+@dataclass
+class MacPairing:
+    id: str
+    previous_id: Optional[str]
+    prompt: str
+    reply: str
+    expires: float
 
 
 @dataclass

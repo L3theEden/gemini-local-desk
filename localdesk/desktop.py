@@ -37,10 +37,14 @@ class DesktopBridge:
         server.on_bridge_stop = self.stop
         server.on_bridge_resume = self.resume
         server.on_bridge_can_resume = self.can_resume
+        server.on_bridge_pair = self.pair
 
     def start(self, kind, bridge, prompt):
         if kind == "mac":
-            self._connect(bridge, prompt=prompt)
+            self._connect(bridge, lambda chat: chat.start(prompt))
+
+    def pair(self, bridge, prompt, expected_reply):
+        self._connect(bridge, lambda chat: chat.pair(prompt, expected_reply))
 
     def can_resume(self, bridge):
         with self.lock:
@@ -49,21 +53,21 @@ class DesktopBridge:
     def resume(self, old_bridge, new_bridge):
         self._connect(new_bridge, previous=old_bridge)
 
-    def _connect(self, bridge, *, prompt=None, previous=None):
+    def _connect(self, bridge, bind=None, *, previous=None):
         # Bind synchronously; a failed attempt leaves the last good marker usable.
         stopped = threading.Event()
         with self.lock:
             if self.active:
                 raise ValueError("请先断开当前 Gemini Mac App 连接。")
-            if previous is not None and (not self.bookmark or self.bookmark[0] != previous):
-                raise ValueError("找不到这次连接的聊天标记，请连接新的空白聊天。")
-            marker = self.bookmark[1] if previous is not None else None
+            if bind is None and (not self.bookmark or self.bookmark[0] != previous):
+                raise ValueError("找不到这次连接的聊天标记，请用配对码连接当前聊天。")
+            marker = self.bookmark[1] if bind is None else None
             self.active = (bridge, stopped)
         chat = None
         try:
             chat = self.factory()
-            if previous is None:
-                chat.start(prompt)
+            if bind is not None:
+                bind(chat)
                 marker = chat.marker
             else:
                 chat.resume(marker)
@@ -103,7 +107,7 @@ class DesktopBridge:
         waiting_since = None
         delay_reported = False
         try:
-            # Start and resume publish their server state before this worker's first RPC.
+            # Wait for the verified connection to be published before the first RPC.
             with self.server.lifecycle_lock:
                 pass
             while not stopped.wait(self.interval):

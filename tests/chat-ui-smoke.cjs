@@ -23,14 +23,26 @@ root = Path(sys.argv[2])
 server = DeskServer(Engine(root, {}), root, {})
 server._mac_available = lambda: True
 server.on_bridge_start = lambda *args: None
-server.on_bridge_can_resume = lambda key: True
 attempts = []
+server.on_bridge_can_resume = lambda key: len(attempts) < 4
 def resume(old, new):
     attempts.append((old, new))
-    if len(attempts) == 1:
+    if len(attempts) <= 2:
         raise ValueError("请先回到原聊天并等候生成结束。")
 server.on_bridge_resume = resume
+pair_attempts = []
+def pair(new_id, prompt, expected_reply):
+    pair_attempts.append((new_id, prompt, expected_reply))
+    if len(pair_attempts) == 1:
+        raise ValueError("尚未看到匹配的验证码回复。")
+    if len(pair_attempts) == 2:
+        raise ValueError("无法唯一核对配对问答。")
+server.on_bridge_pair = pair
 opening = server.dispatch("/api/bridge/start", {"kind": "mac", "question": "原聊天中的问题"})
+server.dispatch("/api/policy", {"mode": "read"})
+server.dispatch("/api/bridge/request", {"bridge": opening["id"], "id": "previous-list", "text": '{"tool":"list","args":{"path":"."}}'})
+server.dispatch("/api/bridge/ack", {"bridge": opening["id"], "id": "previous-list"})
+server.dispatch("/api/policy", {"mode": "ask"})
 server.dispatch("/api/bridge/answer", {"bridge": opening["id"], "id": opening["question_id"],
                                       "text": "示例的第二部分\n[表格]\n[非文本内容]"})
 server.fail_bridge(opening["id"], "测试会话已离开原窗口。")
@@ -41,10 +53,12 @@ server.serve_forever()
   const page = await browser.newPage({viewport:{width:1280,height:800}});
   const resumes = [], sends = [], unexpected = [], original = "原聊天中的问题";
   const legacyResult = '{"result":{"path":".","entries":[null]}}';
+  const pairBegins = [], pairFinishes = [];
   let release, initialId, resumedId;
   page.on("request",r=>{
     const action = new URL(r.url()).pathname;
     if (action === "/api/chat/send") sends.push(r.postDataJSON());
+    if (action === "/api/bridge/pair/begin") pairBegins.push(r.postDataJSON());
     if (["/api/bridge/start","/api/bridge/request","/api/execute"].includes(action)) unexpected.push(action);
   });
   await page.route("**/api/chat/history",async route=>{
@@ -54,8 +68,8 @@ server.serve_forever()
   });
   await page.route("**/api/bridge/resume",async route=>{
     resumes.push(route.request().postDataJSON());
-    if (resumes.length === 1) {initialId = resumes[0].bridge; return route.continue();}
-    if (resumes.length === 2) {
+    if (resumes.length <= 2) {initialId = resumes[0].bridge; return route.continue();}
+    if (resumes.length === 3) {
       await new Promise(resolve=>{release = resolve;});
       const response = await route.fetch(); assert(response.ok());
       resumedId = (await response.json()).id;
@@ -63,6 +77,12 @@ server.serve_forever()
     }
     const response = await route.fetch(); assert(response.ok());
     return route.abort("failed");  // The real server accepted this last resume.
+  });
+  await page.route("**/api/bridge/pair/finish",async route=>{
+    pairFinishes.push(route.request().postDataJSON());
+    if (pairFinishes.length === 1) return route.fulfill({status:410,json:{error:"配对码已过期。"}});
+    if (pairFinishes.length === 4) {assert((await route.fetch()).ok()); return route.abort("failed");}
+    return route.continue();
   });
   try {
     let address;
@@ -83,23 +103,74 @@ server.serve_forever()
     await input.fill("保留我的追问"); await input.press("Enter");
     assert(await page.locator("#send-message").isDisabled());
     assert.deepEqual(resumes,[]); assert.deepEqual(sends,[]);
-    await fromBanner.click(); await page.locator("#notice-text").getByText("请先回到原聊天并等候生成结束。").waitFor();
+    await fromBanner.click(); await banner.getByRole("status").filter({hasText:"请先回到原聊天并等候生成结束。"}).waitFor();
     assert.deepEqual(resumes,[{bridge:initialId}]); assert.equal(await input.inputValue(),"保留我的追问");
+    await fromPanel.click(); await panel.getByRole("status").filter({hasText:"找不到首条消息时，可用配对码连接"}).waitFor();
+    await page.setViewportSize({width:390,height:760});
+    await banner.getByRole("button",{name:"用配对码连接当前聊天"}).click();
+    const mobileDialog = page.getByRole("dialog",{name:"用配对码连接当前聊天"});
+    await mobileDialog.getByRole("button",{name:"复制配对消息"}).waitFor();
+    await page.keyboard.press("Escape"); await mobileDialog.waitFor({state:"hidden"});
+    assert.deepEqual(pairFinishes,[],"Leaving a pairing dialog cannot bind the chat");
+    await banner.getByRole("button",{name:"手动传递与核对上条请求"}).click();
+    const manual = page.locator("#manual-panel");
+    await manual.getByRole("button",{name:"复制已有结果"}).waitFor();
+    await page.context().grantPermissions(["clipboard-read","clipboard-write"],{origin:new URL(address).origin});
+    await manual.getByRole("button",{name:"复制已有结果"}).click();
+    const previousResult = JSON.parse(await page.evaluate(()=>navigator.clipboard.readText()));
+    assert.equal(previousResult.result.tool,"list"); assert(Array.isArray(previousResult.result.entries));
+    await manual.getByRole("button",{name:"查看上条工具记录"}).click();
+    assert(await page.locator('[data-tool="list"] .tool-card[open]').last().isVisible());
+    assert(!await page.locator("#main").evaluate(el=>el.inert));
+    await page.setViewportSize({width:1280,height:800});
+    await page.locator("#setup-manual").click();
+    await page.locator("#desk-request").fill('{"tool":"write","args":{"path":"unapproved.md","content":"保留草稿"}}');
+    await page.locator("#desk-preview").click(); await page.getByText("确认手动请求",{exact:true}).waitFor();
+    assert(!fs.existsSync(path.join(project,"unapproved.md")));
     const submitted = page.waitForRequest("**/api/bridge/resume"); await fromPanel.click(); await submitted;
     assert(await fromPanel.isDisabled()); assert(await fromBanner.isDisabled());
+    await panel.getByRole("status").filter({hasText:"正在核对原聊天窗口"}).waitFor();
     await page.evaluate(()=>{document.getElementById("mac-resume").click();document.getElementById("error-resume").click();});
-    assert.equal(resumes.length,2); release();
+    assert.equal(resumes.length,3); release();
     await page.locator("#bridge-stop").waitFor(); await banner.waitFor({state:"hidden"}); assert.deepEqual(sends,[]);
+    await page.getByText("确认手动请求",{exact:true}).waitFor(); await page.locator("#cancel").click();
+    assert(!fs.existsSync(path.join(project,"unapproved.md")));
     assert.equal(await input.inputValue(),"保留我的追问");
     await page.locator("#send-message").click();
     await page.locator("#messages").getByText("保留我的追问",{exact:true}).waitFor();
     assert.notEqual(resumedId,initialId); assert.equal(sends.length,1); assert.equal(sends[0].bridge,resumedId);
     await page.locator("#bridge-stop").click(); await fromPanel.waitFor(); assert(!await banner.isVisible());
-    await page.reload(); await fromPanel.waitFor(); assert.equal(resumes.length,2);
+    await page.reload(); await fromPanel.waitFor(); assert.equal(resumes.length,3);
     await fromPanel.click(); await page.locator("#bridge-stop").waitFor();
     await page.locator("#notice").waitFor({state:"hidden"});
     await page.locator("#messages").getByText(original,{exact:true}).waitFor();
-    assert.deepEqual(resumes,[{bridge:initialId},{bridge:initialId},{bridge:resumedId}]); assert.equal(sends.length,1);
+    assert.deepEqual(resumes,[{bridge:initialId},{bridge:initialId},{bridge:initialId},{bridge:resumedId}]); assert.equal(sends.length,1);
+    await page.locator("#bridge-stop").click(); await page.reload(); await page.locator("#mac-pair").waitFor();
+    assert(!await fromPanel.isVisible(),"A fresh page offers code pairing even without a resumable Mac bookmark");
+    await page.locator("#source-help").getByText(/已有 Mac App 聊天可用配对码接入/).waitFor();
+    // No code is generated during polling and no text is sent by the Desk.
+    assert.equal(pairBegins.length,1);
+    await input.fill("配对时也保留的草稿"); await page.locator("#mac-pair").click();
+    const dialog = page.getByRole("dialog",{name:"用配对码连接当前聊天"});
+    const finish = dialog.getByRole("button",{name:"完成配对"});
+    await dialog.getByRole("button",{name:"复制配对消息"}).click();
+    const pairPrompt = await dialog.getByLabel("配对消息",{exact:true}).inputValue();
+    assert(pairPrompt.length > 10); assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),pairPrompt);
+    assert.deepEqual(pairBegins,[{},{}]); assert.deepEqual(pairFinishes,[]); assert.equal(sends.length,1);
+    await finish.click(); await dialog.getByRole("status").filter({hasText:"配对码已过期"}).waitFor();
+    assert(await finish.isDisabled()); await dialog.getByRole("button",{name:"获取配对消息"}).click();
+    await finish.click(); await dialog.getByRole("status").filter({hasText:"尚未看到匹配的验证码回复"}).waitFor();
+    await finish.click(); await dialog.getByRole("status").filter({hasText:"如果同一条配对消息发过多次"}).waitFor();
+    const oldPrompt = await dialog.getByLabel("配对消息",{exact:true}).inputValue();
+    await dialog.getByRole("button",{name:"换一条配对消息"}).click();
+    await dialog.getByRole("status").filter({hasText:"等 Gemini 回显新码"}).waitFor();
+    assert.notEqual(await dialog.getByLabel("配对消息",{exact:true}).inputValue(),oldPrompt);
+    await finish.click(); await dialog.getByRole("status").filter({hasText:"核对同一次连接"}).waitFor();
+    assert.equal(pairFinishes.length,4); await finish.click(); await dialog.waitFor({state:"hidden"});
+    await page.locator("#bridge-stop").waitFor(); assert.equal(await input.inputValue(),"配对时也保留的草稿");
+    assert.deepEqual(pairBegins,[{},{},{},{replace:pairFinishes[2].id}]); assert.deepEqual(pairFinishes[1],pairFinishes[2]);
+    assert.notEqual(pairFinishes[2].id,pairFinishes[3].id); assert.deepEqual(pairFinishes[3],pairFinishes[4]);
+    assert.equal(sends.length,1);
     assert.deepEqual(unexpected,[],"Resuming never starts another chat, resends a prompt or replays a tool");
   } finally {
     if (release) release();
