@@ -1,10 +1,18 @@
 # Gemini Local Desk
 
-让 Gemini 普通聊天读懂本地项目、修改文件并运行命令，在一个工作台里提问、看结果、批准操作。
+## Only Gemini Chat? Watch this.
 
-使用你已有的 Gemini 账号和官方聊天。企业账号只有普通聊天、没有 Task 或文件夹入口，也可以从这里开始。项目目录在本机选择，模型通过 Mac App 或网页连接。
+![亚里士多德雕像与老式 CRT 同桌，黑、酸橙和朱红拼贴海报](docs/chat-meets-shell.webp)
 
-**[下载稳定版](https://github.com/L3theEden/gemini-local-desk/releases/latest)** · [Mac App 说明](docs/mac-app.md) · [网页扩展说明](extension/README.md)
+**代码「应该能跑」，算潜能还是现实？**
+
+震撼发布，眩晕瘫坐。直到 Gemini 要跑测试，你还得坐起来点「确认执行」。
+
+把普通 Gemini 聊天接上本地项目，让它读文件、改代码、跑命令。在工作台里看回答、核对差异，每条临时 Shell 命令都由你批准。
+
+企业账号只有普通聊天、没有 Task 或文件夹入口，也能从这里开始。使用已有账号，通过官方 Mac App 或网页连接。
+
+**[↓ 下载稳定版](https://github.com/L3theEden/gemini-local-desk/releases/latest)** · [Mac App 说明](docs/mac-app.md) · [网页扩展说明](extension/README.md)
 
 | 你使用的 Gemini | 需要准备 |
 | --- | --- |
