@@ -20,7 +20,6 @@ POLICIES = {
     "all": FILE_TOOLS | {"run"},
 }
 
-
 @dataclass
 class Turn:
     id: str
@@ -146,6 +145,10 @@ class Operation:
     tool: str
     bridge: Optional[Bridge] = None
     cancel_event: Optional[threading.Event] = None
+    bound_command: Optional[object] = None
+    automatic: bool = False
+    remember_revision: Optional[int] = None
+    remember_rules: Optional[list] = None
 
 
 @dataclass

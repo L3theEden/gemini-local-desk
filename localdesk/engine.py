@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 
 from . import context as project_context
 from . import search
+from .allowlist import literal_argv
 
 MAX_FILE = 128 * 1024
 MAX_READ = 32 * 1024
@@ -294,6 +295,7 @@ class _Plan:
     revision: tuple | None = None
     task: str = ""
     argv: tuple = ()
+    program_identity: tuple = ()
     original_digest: bytes = b""
     shell: str = ""
     timeout_seconds: int | None = None
@@ -352,13 +354,21 @@ def _preview_read(path, args, base, fd, name):
     return {"title": f"读取文件 · {path}", "detail": detail}, plan
 
 
+def first_invisible_character(value):
+    """Return the first control, format, surrogate or line-separator character."""
+    for char in value:
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
+            return char
+    return None
+
+
 def validate_command_text(value):
     if not isinstance(value, str) or len(value) > MAX_COMMAND:
         raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
-    for char in value:
-        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
-            escaped = json.dumps(char, ensure_ascii=True)[1:-1]
-            raise ValueError(f"命令中含有控制字符、不可见格式字符或换行 {escaped}（U+{ord(char):04X}）。")
+    char = first_invisible_character(value)
+    if char is not None:
+        escaped = json.dumps(char, ensure_ascii=True)[1:-1]
+        raise ValueError(f"命令中含有控制字符、不可见格式字符或换行 {escaped}（U+{ord(char):04X}）。")
     if not value.strip() or len(value.encode("utf-8")) > MAX_COMMAND:
         raise ValueError("command 必须是 4 KiB 以内的非空单行命令。")
     return value
@@ -408,7 +418,26 @@ sys.exit(subprocess.call(args, executable=shell))
 """
 
 
-def _task_argv(argv, root):
+_ENTER_DIRECT_DIRECTORY = """\
+import os, subprocess, sys
+fd, device, inode, program_device, program_inode, program_mtime, program_size = map(int, sys.argv[1:8])
+argv = sys.argv[8:]
+if fd != -1:
+    os.fchdir(fd)
+    os.close(fd)
+cwd = os.stat(os.getcwd())
+if (cwd.st_dev, cwd.st_ino) != (device, inode):
+    sys.exit("Working directory changed after approval.")
+program = os.stat(argv[0])
+if (program.st_dev, program.st_ino, program.st_mtime_ns, program.st_size) != (program_device, program_inode, program_mtime, program_size):
+    sys.exit("Executable changed after approval.")
+if os.name == "posix":
+    os.execv(argv[0], argv)
+sys.exit(subprocess.call(argv, executable=argv[0], shell=False))
+"""
+
+
+def _task_argv(argv, root, *, direct=False):
     """Pin the reviewed program, independent of CreateProcess/exec search rules."""
     program = Path(argv[0])
     explicit = program.is_absolute() or "/" in argv[0] or (not POSIX and "\\" in argv[0])
@@ -433,11 +462,19 @@ def _task_argv(argv, root):
     for candidate in candidates:
         possible = [candidate]
         if not POSIX and not candidate.suffix:
-            possible = [candidate.with_suffix(ext) for ext in (".exe", ".com", ".cmd", ".bat")]
+            extensions = (".exe",) if direct else (".exe", ".com", ".cmd", ".bat")
+            possible = [candidate.with_suffix(ext) for ext in extensions]
         for path in possible:
             if (path.is_file() and os.access(path, os.X_OK)
                     and (explicit or not path.resolve().is_relative_to(root))):
+                if direct:
+                    resolved = path.resolve(strict=True)
+                    if resolved.is_relative_to(root) or (not POSIX and resolved.suffix.casefold() != ".exe"):
+                        continue
+                    return (str(resolved), *argv[1:])
                 return (str(path), *argv[1:])
+    if direct:
+        raise ValueError("找不到工作区之外可直接运行的程序。")
     raise ValueError("找不到命名任务的可执行程序。项目内程序请在任务配置中使用 ./ 相对路径。")
 
 
@@ -615,6 +652,19 @@ class Engine:
             details.append(description)
         return {"title": f"批量读取 · {len(files)} 项", "detail": "\n".join(details)}, _ReadBatch(tuple(entries))
 
+    def bind_direct_command(self, plan):
+        """Resolve a literal command to a program outside the selected workspace."""
+        if plan.tool != "command":
+            raise ValueError("只有临时命令可加入命令白名单。")
+        argv = _task_argv(literal_argv(plan.content), self.root, direct=True)
+        st = Path(argv[0]).stat()
+        return replace(plan, argv=argv, program_identity=(st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size))
+
+    @staticmethod
+    def command_rule(plan):
+        return {"command": plan.content, "cwd": plan.path, "program": plan.argv[0],
+                "program_identity": list(plan.program_identity), "directory_identity": list(plan.revision)}
+
     def execute(self, approval_state, *, cancel_event=None):
         plan = approval_state
         if isinstance(plan, search.SearchPlan):
@@ -643,7 +693,12 @@ class Engine:
                 st = os.fstat(fd) if fd is not None else base.stat()
                 if (st.st_dev, st.st_ino) != plan.revision:
                     raise ValueError("工作目录自预览后已变化，请重新预览。")
-                if fd is not None:
+                if plan.argv:
+                    directory = -1 if fd is None else fd
+                    identity = (directory, *plan.revision, *plan.program_identity)
+                    args = [_ENTER_DIRECT_DIRECTORY, *map(str, identity), *plan.argv]
+                    cwd, pass_fds = (base, ()) if fd is None else (None, (fd,))
+                elif fd is not None:
                     args = [_ENTER_POSIX_DIRECTORY, str(fd), plan.shell, plan.content]
                     cwd, pass_fds = None, (fd,)
                 else:
@@ -653,7 +708,8 @@ class Engine:
                 timeout = plan.timeout_seconds or TASK_TIMEOUT
                 result = _run_process([sys.executable, "-I", "-S", "-c", *args], cwd, command=True,
                                       timeout_seconds=timeout, cancel_event=cancel_event, pass_fds=pass_fds)
-            return {"cwd": plan.path, "shell": plan.shell, "timeout_seconds": timeout, **result}
+            return {"cwd": plan.path, "shell": "直接运行" if plan.argv else plan.shell,
+                    "timeout_seconds": timeout, **result}
         if plan.tool == "list":
             with self._directory(parts) as (base, fd):
                 listing = self._list(plan.path, fd if fd is not None else base, max_entries=MAX_SCAN)

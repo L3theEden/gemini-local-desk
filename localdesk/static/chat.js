@@ -165,7 +165,8 @@ const ChatView = (() => {
     const exit = Number.isInteger(result?.exit_code) ? "退出码 " + result.exit_code : "";
     const timeout = result?.timeout_seconds ? `执行超时（${result.timeout_seconds} 秒）` : "执行超时";
     const reason = interrupted ? "运行已中止" : result?.timed_out ? timeout : "";
-    return [reason,exit].filter(Boolean).join(" · ") || states[state] || state;
+    const authorization = result?.authorization === "allowlist" ? "白名单自动执行" : "";
+    return [reason,exit,authorization].filter(Boolean).join(" · ") || states[state] || state;
   }
   function commandView(result, historyClipped=false) {
     const view = node("div","command-result");

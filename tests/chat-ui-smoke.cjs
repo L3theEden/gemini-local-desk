@@ -208,7 +208,8 @@ async function run() {
   const tasks = path.join(directory, "tasks.json");
   fs.writeFileSync(tasks, JSON.stringify({check:[python, "-c", "print('calibration missing'); raise SystemExit(3)"]}));
   const archive = path.resolve(__dirname, "../dist/gemini-local-desk.pyz");
-  const service = spawn(python, [archive, project, "--tasks", tasks, "--no-browser"], {cwd:directory});
+  const service = spawn(python, [archive, project, "--tasks", tasks, "--no-browser"],
+                        {cwd:directory, env:{...process.env, HOME:directory, USERPROFILE:directory}});
   let browser;
   try {
     let url;
@@ -296,6 +297,7 @@ async function run() {
     const input = page.locator("#opening-question");
     const feed = page.locator("#messages");
     await page.waitForFunction(() => !document.getElementById("bridge-live").hidden);
+    assert.deepEqual((await api("overview",{})).allowlist,[], "A new workspace starts with no automatically approved commands");
     async function ask(text) {
       await input.fill(text);
       await page.waitForFunction(() => !document.getElementById("send-message").disabled);
@@ -448,6 +450,65 @@ async function run() {
       return question;
     }
     await api("policy",{mode:"all"});
+    const allowlistPanel = page.locator("#allowlist-settings");
+    const allowlistRows = page.locator("#allowlist-list");
+    const allowlistCommand = "git --version";
+    const literalRequest = cwd => JSON.stringify({tool:"command",args:{command:allowlistCommand,cwd}});
+    await allowlistPanel.locator("summary").click();
+    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+    await allowlistPanel.getByLabel("完整命令").fill(allowlistCommand);
+    await allowlistPanel.getByLabel("工作目录（项目相对路径）").fill("资料");
+    await allowlistPanel.getByRole("button",{name:"添加到白名单",exact:true}).click();
+    await allowlistRows.getByText("git --version",{exact:true}).waitFor();
+    await allowlistRows.getByText(/工作目录 资料 · 程序.*git/i).waitFor();
+    assert.deepEqual((await api("overview",{})).allowlist.map(({command,cwd})=>({command,cwd})),
+      [{command:allowlistCommand,cwd:"资料"}]);
+
+    async function cancelLiteralCommand(id,cwd) {
+      const question = await ask("核对临时命令 " + id);
+      const pending = await peer("request",{id,text:literalRequest(cwd)});
+      assert.equal(pending.state,"pending");
+      await page.locator("#cancel").click();
+      assert.equal(JSON.parse((await completedTool(id)).reply).result.cancelled,true);
+      await peer("ack",{id});
+      await peer("answer",{id:question,text:"本次操作已取消。"});
+    }
+    await cancelLiteralCommand("literal-wrong-directory",".");
+    const allowedQuestion = await ask("查询已登记的 Git 版本");
+    const allowed = await peer("request",{id:"literal-allowed",text:literalRequest("资料")});
+    assert.equal(allowed.state,"done");
+    const allowedResult = JSON.parse(allowed.reply).result;
+    assert.equal(allowedResult.authorization,"allowlist");
+    assert.equal(allowedResult.exit_code,0);
+    assert.match(allowedResult.output,/git version/i);
+    await feed.locator('[data-tool="command"] .tool-status').filter({hasText:"白名单自动执行"}).waitFor();
+    await peer("ack",{id:"literal-allowed"});
+    await peer("answer",{id:allowedQuestion,text:"已取得 Git 版本。"});
+
+    await api("policy",{mode:"read"});
+    await cancelLiteralCommand("literal-read-mode","资料");
+    await api("policy",{mode:"all"});
+
+    await allowlistPanel.getByRole("button",{name:/移除白名单命令 git --version/}).click();
+    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+    const rememberQuestion = await ask("核对后记住这条命令");
+    const pendingLiteral = await peer("request",{id:"literal-remember",text:literalRequest("资料")});
+    assert.equal(pendingLiteral.state,"pending");
+    assert.equal(pendingLiteral.preview.whitelistable,true);
+    const remember = page.getByLabel("成功执行后记住这条命令，供当前项目下次自动执行");
+    await remember.waitFor();
+    assert.equal(await remember.isChecked(),false);
+    await remember.check();
+    const rememberRequest = page.waitForRequest("**/api/execute");
+    await page.locator("#execute").click();
+    assert.deepEqual((await rememberRequest).postDataJSON(),{id:pendingLiteral.preview.id,remember:true});
+    assert.equal(JSON.parse((await completedTool("literal-remember")).reply).result.exit_code,0);
+    await allowlistRows.getByText("git --version",{exact:true}).waitFor();
+    await peer("ack",{id:"literal-remember"});
+    await peer("answer",{id:rememberQuestion,text:"已完成命令。"});
+    await allowlistPanel.getByRole("button",{name:/移除白名单命令 git --version/}).click();
+    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+
     const deniedQuestion = await requestCommand("denied");
     await page.locator("#cancel").click();
     assert(JSON.parse((await completedTool("denied")).reply).result.cancelled);
@@ -914,6 +975,13 @@ async function run() {
       await page.locator("#desk-request").fill(commandRequest(name)); await page.locator("#desk-preview").click();
       await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor(); assert(!started(name));
     }
+    await api("allowlist/add", {entry:allowlistCommand,cwd:"资料"});
+    await page.locator("#desk-request").fill(literalRequest("资料")); await page.locator("#desk-preview").click();
+    await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor();
+    await page.locator("#review-detail").filter({hasText:allowlistCommand}).waitFor();
+    assert(!await page.locator("#allow-on-execute").isChecked(),"An exact allowlist rule never auto-executes a manual preview");
+    await page.locator("#cancel").click();
+    await api("allowlist/remove", {entry:allowlistCommand,cwd:"资料"});
     await page.locator("#desk-request").fill(badEscape);
     await page.locator("#desk-preview").click();
     await page.locator("#notice-text").filter({hasText:String.raw`无效的 JSON 转义 \.`}).waitFor();

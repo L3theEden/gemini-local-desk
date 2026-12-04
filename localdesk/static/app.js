@@ -12,6 +12,7 @@ const sourceNames = {mac:"Gemini Mac App",web:"Gemini 网页"};
 const media = matchMedia("(max-width:760px)");
 let ready = false, task = "", changingPolicy = false, localOffline = false;
 let mode = "ask", source = null, macAvailable = false, paired = false, bridge = null;
+let allowlist = [], allowlistBusy = false;
 let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
@@ -290,7 +291,16 @@ function controls() {
   start.textContent = continueMac ? (input ? "在新的空白聊天中发送草稿" : "连接新的空白聊天") : (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
   $("policy-options").disabled = locked || changingPolicy;
-  $("question-help").textContent = mode === "ask" ? "每次批准后才读取、修改项目或运行命令。" : mode === "read" ? "自动读取目录和 README，修改或运行命令前询问。" : mode === "write" ? "自动读写文件，命名任务与临时命令执行前询问。连接时可读取 README。" : "自动执行文件操作及已登记的命名任务。临时命令仍需逐条批准。连接时可读取 README。";
+  const allowlistLocked = locked || allowlistBusy;
+  $("allowlist-entry").disabled = $("allowlist-cwd").disabled = allowlistLocked;
+  $("allowlist-add").disabled = allowlistLocked || !$("allowlist-entry").value.trim();
+  for (const button of $("allowlist-list").querySelectorAll("button")) button.disabled = allowlistLocked;
+  $("question-help").textContent = {
+    ask:"每次批准后才读取、修改项目或运行命令。",
+    read:"自动读取项目文件。修改文件和运行命令前逐条确认。",
+    write:"自动读写项目文件。命名任务和临时命令执行前逐条确认。",
+    all:"自动执行文件操作与已登记的命名任务。聊天中的临时命令命中本项目白名单时自动执行，其余逐条批准。"
+  }[mode];
   if (!changingPolicy) {
     for (const radio of document.querySelectorAll("input[name=policy]")) radio.checked = mode === radio.value;
   }
@@ -310,7 +320,8 @@ function controls() {
   review.hidden = !ticket || (ticket.tool === "command" && activeCommand?.id === ticket.id);
   $("command-active").hidden = !activeCommand;
   const stopping = !!activeCommand && (activeCommand.stopping || stoppingId === activeCommand.id);
-  $("command-progress").textContent = stopping ? "正在中止临时命令…" : "临时命令已批准，等待执行结果…";
+  const commandLabel = activeCommand?.authorization === "allowlist" ? "正在按白名单执行临时命令…" : "临时命令已批准，等待执行结果…";
+  $("command-progress").textContent = stopping ? "正在中止临时命令…" : commandLabel;
   $("command-stop").disabled = locked || !activeCommand || stopping;
 }
 function notifyApproval() {
@@ -339,12 +350,15 @@ function setTicket(next,origin) {
     $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "允许执行这条临时命令？" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
+    $("command-allow-row").hidden = !(next.tool === "command" && next.whitelistable);
+    $("allow-on-execute").checked = false;
+    $("command-allow-program").textContent = next.program ? "勾选后将直接运行 " + next.program + " · 工作目录 " + next.cwd : "";
     $("review-title").textContent = ChatView.reviewText(next.title);
     $("tool-label").textContent = next.tool;
     if (questionnaire && origin === "manual" && manualQuestionId !== next.id) rememberManualQuestion(next.id);
     if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail);
     if (origin === "bridge") notifyApproval();
-  } else { lastNotification?.close(); lastNotification = null; }
+  } else { lastNotification?.close(); lastNotification = null; $("command-allow-row").hidden = true; }
 }
 function mountReview() {
   const target = ticket && ticketSource === "bridge" && [...$("messages").children].find(el => el.dataset.previewId === ticket.id);
@@ -368,6 +382,14 @@ function applyOverview(data) {
   // of truth when the original HTTP reply was lost.
   if (bridge) {uncertainResume = null; $("resume-banner-status").textContent = $("resume-panel-status").textContent = "";}
   if (!changingPolicy && data.mode) mode = data.mode;
+  // Rebuild rows only when the list actually changed so the 1.2 s poll
+  // never steals focus from the add form.
+  if (!allowlistBusy && Array.isArray(data.allowlist) && JSON.stringify(data.allowlist) !== JSON.stringify(allowlist)) {
+    allowlist = data.allowlist; renderAllowlist();
+  }
+  const allowlistWarning = $("allowlist-warning");
+  allowlistWarning.textContent = data.allowlist_warning || "";
+  allowlistWarning.hidden = !data.allowlist_warning;
   macAvailable = !!data.mac_available;
   source ??= macAvailable ? "mac" : "web";
   if (bridge) source = bridge.kind;
@@ -382,6 +404,50 @@ function applyOverview(data) {
   $("bridge-last").textContent = last ? ChatView.reviewText(last.title || last.tool) : "";
   lastError = data.bridge_error || "";
   document.title = (pending?.tool === "ask_user" ? "待回答 · " : pending ? "待批准 · " : "") + "Gemini Local Desk · 项目对话";
+}
+function renderAllowlist() {
+  const box = $("allowlist-list");
+  box.replaceChildren();
+  if (!allowlist.length) {box.textContent = "尚未添加白名单命令"; return;}
+  for (const {command,cwd,program} of allowlist) {
+    const row = document.createElement("div"); row.className = "allowlist-row";
+    const rule = document.createElement("div"); rule.className = "allowlist-rule";
+    const code = document.createElement("code"); code.textContent = command;
+    const metadata = document.createElement("span");
+    metadata.textContent = "工作目录 " + cwd + " · 程序 " + program;
+    rule.append(code,metadata); row.append(rule);
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "quiet"; remove.textContent = "移除";
+    remove.setAttribute("aria-label","移除白名单命令 " + command + "，工作目录 " + cwd);
+    remove.onclick = () => {void mutateAllowlist("remove",command,cwd);};
+    row.append(remove); box.append(row);
+  }
+}
+async function mutateAllowlist(action,entry,cwd) {
+  if (allowlistBusy || !ready || localOffline) return;
+  allowlistBusy = true; ++generation; $("allowlist-status").textContent = ""; controls();
+  try {
+    const reply = await api("allowlist/" + action,{entry,cwd});
+    allowlist = reply.allowlist; renderAllowlist();
+    if (action === "add") {
+      $("allowlist-entry").value = "";
+      $("allowlist-cwd").value = "";
+      feedback("已加入命令白名单");
+    }
+  } catch (err) {
+    $("allowlist-status").textContent = err.message || "白名单更新失败，请稍后重试。";
+  } finally {allowlistBusy = false; ++generation; controls(); void refresh();}
+}
+$("allowlist-add").onclick = () => {
+  if (!$("allowlist-add").disabled) {
+    void mutateAllowlist("add",$("allowlist-entry").value,$("allowlist-cwd").value.trim() || ".");
+  }
+};
+$("allowlist-entry").addEventListener("input",controls);
+for (const input of [$("allowlist-entry"),$("allowlist-cwd")]) {
+  input.addEventListener("keydown",e => {
+    if (e.key === "Enter" && !e.isComposing && !$("allowlist-add").disabled) {e.preventDefault(); $("allowlist-add").click();}
+  });
 }
 function renderChat(redraw=true) {
   const h = historyData;
@@ -945,20 +1011,23 @@ $("prepare-intro").onclick = () => {if (!request.disabled && !request.value) {re
 async function resolveTicket(approve) {
   if (!ticket || task || ticket.tool === "ask_user") return;
   const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";
+  const saveAllowlist = approve && command && ticket.whitelistable && $("allow-on-execute").checked && !!ticket.command;
   task = approve ? "approve" : "deny"; ++generation; controls(); notice();
   if (manual && command && approve) {
     rememberManualCommand(id);
     submittedManualDraft = request.value;
   }
   try {
-    const response = await api(approve ? "execute" : "cancel",{id});
+    const response = await api(approve ? "execute" : "cancel",saveAllowlist ? {id,remember:true} : {id});
     if (manual && (approve || (command && response.result))) {
       if (!command || !approve || manualCommandId === id) {
         if (command && approve) {renderedManualId = id; submittedManualDraft = null;}
         request.value = ""; showResult({result:response.result});
       }
     }
-    else feedback(approve ? "已批准" : "已拒绝");
+    else feedback(response.result?.allowlist_saved ? "已批准并记住这条命令" : approve ? "已批准" : "已拒绝");
+    if (manual && response.result?.allowlist_saved) feedback("已记住这条命令");
+    if (response.result?.allowlist_warning) notice(response.result.allowlist_warning);
   } catch (err) {
     const uncertain = approve && (!err.status || err.status >= 500);
     if (manual && command && approve && !uncertain && manualCommandId === id) rememberManualCommand(null);

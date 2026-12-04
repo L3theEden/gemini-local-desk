@@ -1,5 +1,6 @@
 """Run the downloaded-file workflow from a directory outside the source checkout."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from zipfile import ZipFile
 def main():
     archive = (Path(__file__).resolve().parents[1] / "dist/gemini-local-desk.pyz").resolve()
     with ZipFile(archive) as app:
-        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics"):
+        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics", "allowlist"):
             assert f"localdesk/{module}.py" in app.namelist(), module
     with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
         manifest = json.loads(ext.read("manifest.json"))
@@ -33,7 +34,8 @@ def main():
         config.write_text(json.dumps({"check": [sys.executable, "-I", "-c", check]}))
         child = subprocess.Popen([sys.executable, "-I", str(archive), str(root),
                                   "--no-browser", "--tasks", str(config)],
-                                 cwd=tmp, stdout=subprocess.PIPE, encoding="utf-8")
+                                 cwd=tmp, stdout=subprocess.PIPE, encoding="utf-8",
+                                 env={**os.environ, "HOME": tmp, "USERPROFILE": tmp})
         try:
             link = next(line.strip() for line in child.stdout if line.startswith("http://127."))
             parsed = urlsplit(link)
@@ -49,6 +51,7 @@ def main():
             for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js"):
                 with urlopen(origin + resource, timeout=5) as response:
                     assert response.read(), resource
+            assert api("session", {})["allowlist"] == []
             request = {"tool": "read", "args": {"path": "sample.txt"}}
             preview = api("preview", {"text": json.dumps(request)})
             result = api("execute", {"id": preview["id"]})
@@ -121,6 +124,14 @@ def main():
             assert command["exit_code"] == 0 and command["output"].strip() == "locally-approved"
             assert command["timeout_seconds"] == 45
             assert not command["cancelled"] and not command["timed_out"]
+            rule, = api("allowlist/add", {"entry": "git --version"})["allowlist"]
+            assert rule["command"] == "git --version" and rule["cwd"] == "."
+            allowed = turn("command", {"command": "git --version", "cwd": "."}, message="allowed")
+            assert allowed["exit_code"] == 0 and allowed["output"].startswith("git version ")
+            assert allowed["authorization"] == "allowlist"
+            assert api("allowlist/remove", {"entry": "git --version"})["allowlist"] == []
+            spliced = turn("command", {"command": "echo spliced; echo second"}, approval=True, message="spliced")
+            assert spliced["exit_code"] == 0
             questions = [{"id": "format", "question": "如何呈现结果？", "options": ["摘要", "表格"]}]
             asked = api("bridge/request", {"bridge": bridge, "id": "format-choice",
                         "text": json.dumps({"tool": "ask_user", "args": {"questions": questions}})})

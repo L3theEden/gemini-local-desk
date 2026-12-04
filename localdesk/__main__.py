@@ -1,4 +1,6 @@
 import argparse
+import hashlib
+import os
 import sys
 import webbrowser
 from pathlib import Path
@@ -8,6 +10,11 @@ from .desktop import DesktopBridge
 from .engine import Engine
 from .protocol import decode
 from .server import DeskServer
+
+
+def workspace_allowlist_path(root):
+    key = hashlib.sha256(os.fsencode(os.path.normcase(root))).hexdigest()
+    return Path.home() / ".gemini-local-desk" / "allowlists" / (key + ".json")
 
 
 def main():
@@ -37,7 +44,7 @@ def main():
             if not isinstance(tasks, dict):
                 raise ValueError("任务配置必须是任务名到参数数组的 JSON 对象")
         engine = Engine(root, tasks)
-        server = DeskServer(engine, root, tasks, args.port)
+        server = DeskServer(engine, root, tasks, args.port, allowlist_path=workspace_allowlist_path(root))
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(2, f"启动失败：{exc}\n")
     desktop = DesktopBridge(server)

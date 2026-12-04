@@ -6,13 +6,18 @@ import secrets
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__, questions
+from .allowlist import Allowlist
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
 from .protocol import decode, followup, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
+
+
+MAX_AUTO_COMMAND_SECONDS = 30
 
 
 class DeskServer(ThreadingHTTPServer):
@@ -24,7 +29,7 @@ class DeskServer(ThreadingHTTPServer):
     max_question_receipts = 32
     max_pending = 12
 
-    def __init__(self, engine, root, tasks, port=0):
+    def __init__(self, engine, root, tasks, port=0, allowlist_path=None):
         self.engine = engine
         self.diagnostics = Diagnostics()
         self.token = secrets.token_urlsafe(32)
@@ -33,6 +38,8 @@ class DeskServer(ThreadingHTTPServer):
         self.pending = {}
         self.question_receipts = {}
         self.mode = "ask"
+        self.allowlist = Allowlist(allowlist_path)
+        self.allowlist_revision = 0
         self.bridge = None
         self.bridge_error = None
         self.on_bridge_start = None
@@ -66,6 +73,7 @@ class DeskServer(ThreadingHTTPServer):
         if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
             return self._diagnostics_request(route, body)
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
+                  "/api/allowlist/add": {"entry"}, "/api/allowlist/remove": {"entry"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/exports/markdown": {"bridge", "id", "path"},
                   "/api/exports/source": {"bridge", "id"},
@@ -81,6 +89,7 @@ class DeskServer(ThreadingHTTPServer):
         if route not in shapes:
             raise RequestError(404, "未知接口。")
         optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
+                    "/api/allowlist/add": {"cwd"}, "/api/allowlist/remove": {"cwd"}, "/api/execute": {"remember"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
                     "/api/chat/send": {"after_message"}, "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
@@ -99,7 +108,10 @@ class DeskServer(ThreadingHTTPServer):
                 raise RequestError(400, "连接中断原因应为 2000 字以内的文本。")
             return self._stop_bridge(body["bridge"], reason)
         if route == "/api/execute":
-            return self._approve(body["id"])
+            remember = body.get("remember", False)
+            if type(remember) is not bool:
+                raise RequestError(400, "remember 必须是布尔值。")
+            return self._approve(body["id"], remember=remember)
         with self.work_lock:
             self._expire_tickets()
             if route == "/api/chat/history":
@@ -120,7 +132,9 @@ class DeskServer(ThreadingHTTPServer):
                 if self.active_command:
                     key, op = self.active_command
                     command = {"id": key, "stopping": op.cancel_event.is_set()}
-                overview = {"mode": self.mode, "bridge": meta,
+                    if op.automatic:
+                        command["authorization"] = "allowlist"
+                overview = {"mode": self.mode, **self._allowlist_overview(self.allowlist.entries()), "bridge": meta,
                             "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
@@ -135,8 +149,12 @@ class DeskServer(ThreadingHTTPServer):
                 mode = body["mode"]
                 if not isinstance(mode, str) or mode not in POLICIES:
                     raise RequestError(400, "未知审批模式。")
-                self.mode = mode
+                if mode != self.mode:
+                    self.mode = mode
+                    self.allowlist_revision += 1
                 return {"mode": mode}
+            if route in ("/api/allowlist/add", "/api/allowlist/remove"):
+                return self._mutate_allowlist(body["entry"], body.get("cwd", "."), adding=route == "/api/allowlist/add")
             if route == "/api/command/stop":
                 if not self.active_command or body["id"] != self.active_command[0]:
                     raise RequestError(409, "这次命令已结束或已更换。")
@@ -470,6 +488,29 @@ class DeskServer(ThreadingHTTPServer):
         # Static protocol metadata does not read the project or consume an approval ticket.
         return {**tool_help(args, self.session_info["tasks"]), "tool": "tool_help"}
 
+    def _allowlist_overview(self, entries):
+        result = {"allowlist": [{key: entry[key] for key in ("command", "cwd", "program")} for entry in entries]}
+        if self.allowlist.warning:
+            result["allowlist_warning"] = self.allowlist.warning
+        return result
+
+    def _mutate_allowlist(self, command, cwd, *, adding):
+        # Caller holds work_lock. Removing a vanished command still works: only
+        # insertion needs to open and identify the executable and directory.
+        try:
+            if adding:
+                _, state = self.engine.preview({"tool": "command", "args": {"command": command, "cwd": cwd}})
+                bound = self.engine.bind_direct_command(state)
+                entries = self.allowlist.add(self.engine.command_rule(bound))
+            else:
+                entries = self.allowlist.remove(command, cwd)
+        except ValueError as exc:
+            raise RequestError(400, str(exc)) from exc
+        except OSError as exc:
+            raise RequestError(400, "无法更新本机命令白名单。") from exc
+        self.allowlist_revision += 1
+        return self._allowlist_overview(entries)
+
     def _prepare(self, request, bridge=None, *, always_review=False):
         tool = request["tool"]
         if tool == "ask_user":
@@ -483,6 +524,27 @@ class DeskServer(ThreadingHTTPServer):
             bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
         if not always_review and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
+        if tool == "command":
+            if self.mode == "all" and (state.timeout_seconds is None or state.timeout_seconds <= MAX_AUTO_COMMAND_SECONDS):
+                try:
+                    op.bound_command = self.engine.bind_direct_command(state)
+                except (ValueError, OSError):
+                    pass  # A command unsuitable for direct execution still gets a standard review card.
+            public = {**public, "command": state.content, "cwd": state.path,
+                      "whitelistable": op.bound_command is not None}
+            if op.bound_command is not None:
+                rule = self.engine.command_rule(op.bound_command)
+                public["program"] = rule["program"]
+                if (bridge and not always_review and not self.active_command and not self.closing
+                        and self.allowlist.match(rule["command"], rule["cwd"]) == rule
+                        and self.execution_lock.acquire(blocking=False)):
+                    # Nonblocking under work_lock. _perform owns this reservation;
+                    # no auto-approved operation waits in the execution queue.
+                    op.state = op.bound_command
+                    op.automatic = True
+                    op.cancel_event = threading.Event()
+                    self.active_command = (secrets.token_urlsafe(24), op)
+                    return op
         if len(self.pending) >= self.max_pending:
             raise RequestError(429, "待处理请求过多，请先处理已有请求。")
         key = secrets.token_urlsafe(24)
@@ -491,14 +553,14 @@ class DeskServer(ThreadingHTTPServer):
         self.diagnostics.record("tool", "approval_required", tool=tool, bridge=bridge.kind if bridge else "manual")
         return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
 
-    def _approve(self, key):
+    def _approve(self, key, *, remember=False):
         with self.work_lock:
             self._expire_tickets()
             ticket = self.pending.get(key) if isinstance(key, str) else None
             bridge = ticket.operation.bridge if ticket else None
             verify = self.on_bridge_verify if bridge and bridge.kind == "mac" and ticket.operation.tool != "ask_user" else None
             if not verify:
-                op = self._consume(key, False)
+                op = self._claim_approval(key, remember)
         if verify:
             # Keep the original ticket cancellable while the Mac worker checks
             # the bound native turn. Only consume it if it is still live.
@@ -513,8 +575,23 @@ class DeskServer(ThreadingHTTPServer):
                 self._match(bridge.id)
                 if self.closing or self.pending.get(key) is not ticket:
                     raise RequestError(409, "本次批准已失效，请核对当前操作。")
-                op = self._consume(key, False)
+                op = self._claim_approval(key, remember)
         return self._perform(op, reply_to_transport=False)
+
+    def _claim_approval(self, key, remember):
+        if not remember or not isinstance(key, str) or key not in self.pending:
+            return self._consume(key, False)
+        candidate = self.pending[key].operation
+        if candidate.tool != "command" or candidate.bound_command is None or self.mode != "all":
+            raise RequestError(409, "当前命令无法加入白名单。请核对后选择单次批准。")
+        rules = self.allowlist.entries()
+        if self.allowlist.warning:
+            raise RequestError(409, "白名单暂不可用。请核对后选择单次批准。")
+        op = self._consume(key, False)
+        op.state = op.bound_command
+        op.remember_revision = self.allowlist_revision
+        op.remember_rules = rules
+        return op
 
     def _consume(self, key, cancel):
         if not isinstance(key, str) or key not in self.pending:
@@ -594,34 +671,66 @@ class DeskServer(ThreadingHTTPServer):
         result = None
         try:
             response = self._execute(op, reply_to_transport)
-            result = response["result"]
+            # A bridged turn returns its snapshot instead of {"result": ...};
+            # only the manual receipt below needs the raw result.
+            result = response.get("result") if isinstance(response, dict) else None
             return response
         finally:
-            with self.work_lock:
-                if result is not None and not op.bridge:
-                    self.last_manual_command = (self.active_command[0], result)
-                self.active_command = None
+            try:
+                with self.work_lock:
+                    if result is not None and not op.bridge:
+                        self.last_manual_command = (self.active_command[0], result)
+                    self.active_command = None
+            finally:
+                if op.automatic:
+                    self.execution_lock.release()
+
+    def _remember_command(self, op, outcome):
+        # Caller holds work_lock. Both authorization and the exact preview-time
+        # binding belong to the approval that actually performed this operation.
+        if outcome != "executed":
+            return {"allowlist_saved": False, "allowlist_warning": "命令未成功完成，未加入白名单。"}
+        if (self.closing or self.mode != "all" or self.allowlist_revision != op.remember_revision
+                or (op.bridge and (op.bridge is not self.bridge or op.bridge.stopped))):
+            return {"allowlist_saved": False, "allowlist_warning": "工作台状态已变化，未加入白名单。"}
+        try:
+            self.allowlist.add(self.engine.command_rule(op.state), expected=op.remember_rules)
+        except (OSError, ValueError):
+            return {"allowlist_saved": False, "allowlist_warning": "命令已完成，无法保存白名单。"}
+        self.allowlist_revision += 1
+        return {"allowlist_saved": True}
 
     def _execute(self, op, reply_to_transport):
         # Keep commands in order without blocking stop, status, or the policy controls.
         # Operations waiting behind another command must recheck their bridge before starting.
-        with self.execution_lock:
+        # Auto-approved work reserves the lock at dispatch instead of waiting
+        # behind another operation. Its caller releases the reservation.
+        with nullcontext() if op.automatic else self.execution_lock:
+            authorized = True
             if op.bridge:
                 with self.work_lock:
                     self._match(op.bridge.id)
                     turn = op.bridge.turn
+                    if op.automatic:
+                        rule = self.engine.command_rule(op.state)
+                        authorized = (not self.closing and self.mode == "all"
+                                      and self.allowlist.match(rule["command"], rule["cwd"]) == rule)
             started = time.monotonic()
             bridge_kind = op.bridge.kind if op.bridge else "manual"
             try:
-                if op.cancel_event is None:
-                    output = self.engine.execute(op.state)
+                if not authorized:
+                    result = {"tool": op.tool, "executed": False, "error": "白名单授权已变化，请重新提交命令并核对。"}
+                    outcome = "error"
                 else:
-                    output = self.engine.execute(op.state, cancel_event=op.cancel_event)
-                result = {"tool": op.tool, **output}
-                failed_run = op.tool in {"run", "command"} and (result.get("timed_out") or result.get("exit_code", 0) != 0)
-                outcome = "error" if failed_run else "executed"
-                if op.tool == "command" and result.get("cancelled"):
-                    outcome = "interrupted"
+                    if op.cancel_event is None:
+                        output = self.engine.execute(op.state)
+                    else:
+                        output = self.engine.execute(op.state, cancel_event=op.cancel_event)
+                    result = {"tool": op.tool, **output}
+                    failed_run = op.tool in {"run", "command"} and (result.get("timed_out") or result.get("exit_code", 0) != 0)
+                    outcome = "error" if failed_run else "executed"
+                    if op.tool == "command" and result.get("cancelled"):
+                        outcome = "interrupted"
             except Exception as exc:
                 self.diagnostics.record("tool", "execution_error", tool=op.tool, bridge=bridge_kind,
                                         duration_ms=int((time.monotonic() - started) * 1000), error=exc)
@@ -638,18 +747,24 @@ class DeskServer(ThreadingHTTPServer):
                     code = "timed_out" if result.get("timed_out") else "execution_error"
                 self.diagnostics.record("tool", code, tool=op.tool, bridge=bridge_kind,
                                         duration_ms=int((time.monotonic() - started) * 1000))
-            if op.bridge:
+            if op.automatic and authorized:
+                result["authorization"] = "allowlist"
+            receipt = {"result": result}
+            if op.bridge or op.remember_revision is not None:
                 with self.work_lock:
-                    if op.bridge.stopped and op.cancel_event is not None:
-                        # Keep the actual local outcome with the original session.
-                        reply = json.dumps({"result": result}, ensure_ascii=False)
-                        op.bridge.chat.finish_tool(turn.entry, outcome, turn.title, result, reply,
-                                                   delivery="undelivered")
-                    self._match(op.bridge.id)
-                    op.bridge.finish(result, outcome)
-                    if reply_to_transport:
-                        return op.bridge.turn.snapshot()
-        return {"result": result}
+                    if op.bridge:
+                        if op.bridge.stopped and op.cancel_event is not None:
+                            # Keep the actual local outcome with the original session.
+                            reply = json.dumps({"result": result}, ensure_ascii=False)
+                            op.bridge.chat.finish_tool(turn.entry, outcome, turn.title, result, reply,
+                                                       delivery="undelivered")
+                        self._match(op.bridge.id)
+                        op.bridge.finish(result, outcome)
+                        if reply_to_transport:
+                            return op.bridge.turn.snapshot()
+                    if op.remember_revision is not None:
+                        receipt["result"] = {**result, **self._remember_command(op, outcome)}
+        return receipt
 
     def server_close(self):
         with self.work_lock:

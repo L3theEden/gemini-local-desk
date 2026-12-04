@@ -14,7 +14,7 @@
 
 工作台从配对后的首条连接消息开始记录。扩展从完整的独立回复中识别三行命令请求和 JSON 工具请求，把普通答复作为文字显示在工作台。遇到网站错误、连接中断或长时间无回复时，可在工作台查看原因，并在 Gemini 原聊天核对最后一次实际发送的消息。它会检查当前聊天地址、消息角色、回复完成标记和空闲的发送框。自动往返依赖 Gemini 网页的界面结构。如果模型在请求前后加上了解释、页面没有显示完整的回复操作按钮，或浏览器对后台标签页限速，工具请求可能需要手动传递。
 
-从工作台发送首问或追问时，Gemini 会收到与 Mac App 相同的常用工具说明。需要查询其他工具的参数时，Gemini 可以调用 `tool_help`，每条临时 Shell 命令仍需单独批准。[工具参考](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/reference.md#工具能力与限制)
+从工作台发送首问或追问时，Gemini 会收到与 Mac App 相同的常用工具说明。需要查询其他工具的参数时，Gemini 可以调用 `tool_help`，临时 Shell 命令默认逐条审批。「全部允许」模式下，已连接聊天可按当前项目的命令白名单自动执行。[工具参考](https://github.com/L3theEden/gemini-local-desk/blob/main/docs/reference.md#工具能力与限制)
 
 升级工作台后，请新开一场 Gemini 聊天，或在原聊天重新配对并启动连接，让 Gemini 收到新版工具说明。
 
