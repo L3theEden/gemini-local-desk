@@ -1,6 +1,7 @@
 """Bounded workspace searches. Re-running a page uses the current filesystem."""
 
 import fnmatch
+import heapq
 import io
 import json
 import os
@@ -12,6 +13,11 @@ from pathlib import PurePosixPath
 MAX_ENTRIES = 4096
 MAX_PER_DIRECTORY = 1024
 MAX_DIRECTORIES = 128
+# A name-only search reads directory metadata, never file bodies. Large Java
+# workspaces can have thousands of package directories across their modules.
+NAME_MAX_ENTRIES = 65_536
+NAME_MAX_PER_DIRECTORY = 4_096
+NAME_MAX_DIRECTORIES = 16_384
 MAX_DEPTH = 24
 MAX_FILES = 256
 MAX_BYTES = 4 * 1024 * 1024
@@ -19,12 +25,14 @@ MAX_RESULT_BYTES = 24 * 1024
 MAX_EXCERPT_BYTES = 512
 GENERATED_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "dist", "vendor"})
 FIELDS = {"find": {"path", "pattern", "offset", "limit"},
-          "grep": {"path", "query", "glob", "case_sensitive", "offset", "limit"}}
+          "grep": {"path", "query", "glob", "case_sensitive", "offset", "limit"},
+          "search": {"path", "query", "mode", "glob", "case_sensitive", "offset", "limit"}}
 
 
 @dataclass(frozen=True)
 class SearchPlan:
     tool: str
+    mode: str
     path: str
     pattern: str
     query: str
@@ -47,23 +55,28 @@ def prepare(tool, args):
     if (len(parts) > 32 or any(p in ("", ".", "..") for p in parts)
             or any(ord(c) < 32 or c in ":\\\x7f" for c in pattern)):
         raise ValueError("glob 请使用搜索目录内的相对模式，分隔符为 /。")
+    mode = args.get("mode", {"find": "glob", "grep": "content", "search": "name"}[tool])
+    if tool == "search" and mode not in ("name", "content"):
+        raise ValueError("mode 必须是 name（名称）或 content（正文）。")
     query = args.get("query", "")
-    case = args.get("case_sensitive", True)
-    if tool == "grep" and (not isinstance(query, str) or not 1 <= len(query.encode("utf-8")) <= 256
+    case = args.get("case_sensitive", tool != "search")
+    if tool != "find" and (not isinstance(query, str) or not 1 <= len(query.encode("utf-8")) <= 256
                            or any(c in query for c in "\n\r\x00")):
         raise ValueError("query 必须是 1 至 256 字节的单行固定文本。")
     if type(case) is not bool:
         raise ValueError("case_sensitive 必须是布尔值。")
     offset = _integer(args.get("offset", 0), 0, MAX_BYTES, "offset")
     limit = _integer(args.get("limit", 25), 1, 100, "limit")
-    plan = SearchPlan(tool, path, pattern, query, case, offset, limit)
+    plan = SearchPlan(tool, mode, path, pattern, query, case, offset, limit)
     detail = {"path": path, "offset": offset, "limit": limit}
     if tool == "find":
         title = f"查找文件或目录 · {path}"
         detail["pattern"] = pattern
     else:
-        title = f"搜索文件正文 · {path}"
+        title = f"查找名称 · {path}" if mode == "name" else f"搜索文件正文 · {path}"
         detail.update(query=query, glob=pattern, case_sensitive=case)
+        if tool == "search":
+            detail["mode"] = mode
     return {"title": title, "detail": json.dumps(detail, ensure_ascii=False, indent=2)}, plan
 
 
@@ -81,6 +94,19 @@ def _matches(parts, pattern):
         else:
             positions = {i + 1 for i in positions if i < len(parts) and fnmatch.fnmatchcase(parts[i], glob)}
     return len(parts) in positions
+
+
+def _may_match_below(parts, pattern):
+    # A basename glob applies at every depth. For rooted globs we can skip
+    # branches with an incompatible prefix without opening the directory.
+    if len(pattern) == 1:
+        return True
+    for part, glob in zip(parts, pattern):
+        if glob == "**":
+            return True
+        if not fnmatch.fnmatchcase(part, glob):
+            return False
+    return len(parts) < len(pattern)
 
 
 def _line_hits(text, needle, case_sensitive):
@@ -113,6 +139,11 @@ class _Walk:
     def __init__(self, engine, plan):
         self.engine = engine
         self.plan = plan
+        self.max_entries, self.max_per_directory, self.max_directories = (
+            (NAME_MAX_ENTRIES, NAME_MAX_PER_DIRECTORY, NAME_MAX_DIRECTORIES) if plan.mode == "name"
+            else (MAX_ENTRIES, MAX_PER_DIRECTORY, MAX_DIRECTORIES))
+        self.fold_glob = plan.tool == "search" and not plan.case_sensitive
+        self.pattern = (plan.pattern.casefold() if self.fold_glob else plan.pattern).split("/")
         self.scanned = self.skipped = self.directories = self.files = self.bytes = 0
         self.ignored = 0
         self.limits = set()
@@ -128,19 +159,19 @@ class _Walk:
                 raise ValueError("搜索起点无法访问。") from exc
             if _regular(st):
                 self.scanned = 1
-                yield root, (root.name,), "file", st.st_size
+                yield root, (root.name.casefold() if self.fold_glob else root.name,), "file", st.st_size
                 return
             if _link(st) or not stat.S_ISDIR(st.st_mode):
                 raise ValueError("搜索起点必须是工作区内的普通目录或文件。")
 
         queue = deque([(root, ())])
         while queue:
-            if self.scanned >= MAX_ENTRIES or self.directories >= MAX_DIRECTORIES:
-                self.limits.add("entries" if self.scanned >= MAX_ENTRIES else "directories")
+            if self.scanned >= self.max_entries:
+                self.limits.add("entries")
                 return
             current, relative = queue.popleft()
             self.directories += 1
-            bound = min(MAX_PER_DIRECTORY, MAX_ENTRIES - self.scanned)
+            bound = min(self.max_per_directory, self.max_entries - self.scanned)
             try:
                 with self.engine._directory(current.parts) as (base, fd):
                     listing = self.engine._list(current.as_posix(), fd if fd is not None else base,
@@ -153,31 +184,63 @@ class _Walk:
             self.scanned += listing["scanned"]
             self.skipped += listing["skipped"]
             if listing["truncated"]:
-                self.limits.add("entries" if self.scanned >= MAX_ENTRIES else "directory_entries")
+                self.limits.add("entries" if self.scanned >= self.max_entries else "directory_entries")
             for entry in listing["entries"]:
                 child = current / entry["name"]
-                parts = relative + (entry["name"],)
+                name = entry["name"]
+                parts = relative + (name.casefold() if self.fold_glob else name,)
                 if len(child.as_posix()) > 1024 or len(child.parts) > 64:
                     self.limits.add("path_length")
                     continue
                 yield child, parts, entry["type"], entry.get("size", 0)
                 if entry["type"] == "dir":
-                    if entry["name"].casefold() in GENERATED_DIRS:
+                    if name.casefold() in GENERATED_DIRS:
                         self.ignored += 1
-                    elif len(parts) < MAX_DEPTH:
-                        queue.append((child, parts))
-                    else:
+                    elif not _may_match_below(parts, self.pattern):
+                        continue
+                    elif len(parts) >= MAX_DEPTH:
                         self.limits.add("depth")
+                    elif self.directories + len(queue) >= self.max_directories:
+                        self.limits.add("directories")
+                    else:
+                        queue.append((child, parts))
+
+    def candidates(self):
+        for path, parts, kind, size in self.entries():
+            if self.plan.pattern == "*" or _matches(parts, self.pattern):
+                yield path, kind, size
+
+    def name_matches(self):
+        plan = self.plan
+        needle = plan.query if plan.case_sensitive else plan.query.casefold()
+        for path, kind, _ in self.candidates():
+            name = path.name if plan.case_sensitive else path.name.casefold()
+            if needle not in name:
+                continue
+            if name == needle:
+                rank = 0
+            elif kind == "file" and name.rpartition(".")[0] == needle:
+                rank = 1
+            elif name.startswith(needle):
+                rank = 2
+            else:
+                rank = 3
+            display = path.as_posix()
+            yield rank, display.casefold(), display, kind
 
     def hits(self):
         from .engine import MAX_FILE, _read_file
         plan = self.plan
-        pattern = plan.pattern.split("/")
+        if plan.mode == "name":
+            # Rank across the whole bounded scan, retaining only enough paths
+            # for this page plus one to detect whether another page exists.
+            needed = min(plan.offset + plan.limit + 1, self.max_entries)
+            for _rank, _folded, display, kind in heapq.nsmallest(needed, self.name_matches()):
+                yield {"path": display, "type": kind}
+            return
         needle = plan.query if plan.case_sensitive else plan.query.casefold()
-        for path, parts, kind, size in self.entries():
-            if not _matches(parts, pattern):
-                continue
-            if plan.tool == "find":
+        for path, kind, size in self.candidates():
+            if plan.mode == "glob":
                 yield {"path": path.as_posix(), "type": kind}
                 continue
             if kind != "file":
@@ -185,9 +248,14 @@ class _Walk:
             if size > MAX_FILE:
                 self.skipped += 1
                 continue
-            if self.files >= MAX_FILES or self.bytes + size > MAX_BYTES:
-                self.limits.add("files" if self.files >= MAX_FILES else "read_bytes")
+            if self.files >= MAX_FILES:
+                self.limits.add("files")
                 return
+            if self.bytes + size > MAX_BYTES:
+                self.limits.add("read_bytes")
+                if self.bytes >= MAX_BYTES:
+                    return
+                continue  # A later, smaller file can still fit.
             self.files += 1
             self.bytes += size  # charge even when decoding fails
             try:
@@ -214,7 +282,13 @@ def execute(engine, plan):
             break
         page.append(match)
         used += size
-    return {"path": plan.path, "matches": page, "offset": plan.offset,
-            "next_offset": next_offset, "scan_truncated": bool(walk.limits),
-            "scan_limits": sorted(walk.limits), "scanned_entries": walk.scanned, "skipped": walk.skipped,
-            "ignored_directories": walk.ignored}
+    result = {"path": plan.path, "matches": page, "offset": plan.offset,
+              "next_offset": next_offset, "scan_truncated": bool(walk.limits),
+              "scan_limits": sorted(walk.limits), "scanned_entries": walk.scanned, "skipped": walk.skipped,
+              "ignored_directories": walk.ignored}
+    if plan.tool == "search":
+        result.update(mode=plan.mode, query=plan.query, scanned_directories=walk.directories)
+        if plan.mode == "name" and walk.limits:
+            result["scan_hint"] = (f"名称搜索已扫描 {walk.directories} 个目录、{walk.scanned} 个条目，结果可能不完整。"
+                                   "可将 path 指向具体模块或源码目录，或在 glob 中限定目录前缀。")
+    return result

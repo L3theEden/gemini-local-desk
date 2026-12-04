@@ -19,7 +19,7 @@ import threading
 import time
 import unicodedata
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from . import context as project_context
@@ -224,6 +224,7 @@ def _diff(path, before, after, new_file):
 
 def _page(content, plan):
     lines = io.StringIO(content).readlines()
+    byte_budget = min(MAX_READ, plan.limit_bytes)
     offset = plan.start - 1
     used = 0
     selected = []
@@ -231,10 +232,10 @@ def _page(content, plan):
     clipped_line = False
     for line in lines[offset:offset + plan.limit]:
         encoded = line.encode("utf-8")
-        if used + len(encoded) > MAX_READ:
+        if used + len(encoded) > byte_budget:
             byte_limit = True
             if not selected:
-                selected.append(encoded[:MAX_READ].decode("utf-8", errors="ignore"))
+                selected.append(encoded[:byte_budget].decode("utf-8", errors="ignore"))
                 clipped_line = True
             break
         selected.append(line)
@@ -300,6 +301,21 @@ class _Plan:
     limit_bytes: int = MAX_READ
     parent_identity: tuple | None = None
     missing_parents: tuple = ()
+    offset: int = 0
+
+
+@dataclass(frozen=True)
+class _ReadBatch:
+    # Each entry retains its reviewed path, pinned plan or preview error.
+    files: tuple
+
+
+def _read_error(exc):
+    if isinstance(exc, FileNotFoundError):
+        return "文件或父目录不存在。"
+    if isinstance(exc, OSError):
+        return "无法访问此文件或父目录。"
+    return str(exc)
 
 
 def _preview_read(path, args, base, fd, name):
@@ -484,7 +500,9 @@ class Engine:
         tool, args = request["tool"], request["args"]
         if isinstance(tool, str) and tool in search.FIELDS:
             return search.prepare(tool, args)
-        fields = {"context": set(), "mkdir": {"path"}, "list": {"path"},
+        if tool == "read_many":
+            return self._preview_read_many(args)
+        fields = {"context": set(), "mkdir": {"path"}, "list": {"path", "limit", "offset"},
                   "read": {"path", "start", "limit", "offset_bytes", "limit_bytes", "version"},
                   "write": {"path", "content"}, "edit": {"path", "old_text", "new_text", "edits"}, "run": {"task"},
                   "command": {"command", "cwd", "timeout_seconds"}}
@@ -521,8 +539,11 @@ class Engine:
         path = _relative(args.get("path", "." if tool == "list" else None), tool == "list")
         parts = PurePosixPath(path).parts
         if tool == "list":
+            limit = _integer(args.get("limit", MAX_ENTRIES), 1, MAX_ENTRIES, "limit")
+            offset = _integer(args.get("offset", 0), 0, MAX_SCAN, "offset")
             with self._directory(parts):
-                return {"title": f"列出目录 · {path}", "detail": "列出这一层可见的文件和子目录。"}, _Plan(tool, path)
+                detail = f"按目录和名称排序，从第 {offset + 1} 项起列出至多 {limit} 项。"
+                return {"title": f"列出目录 · {path}", "detail": detail}, _Plan(tool, path, limit=limit, offset=offset)
         missing = [] if tool == "write" else None
         with self._directory(parts[:-1], missing=missing) as (base, fd):
             if tool == "mkdir":
@@ -563,10 +584,46 @@ class Engine:
                       parent_identity=(parent.st_dev, parent.st_ino), missing_parents=tuple(missing or ()),
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
 
+    def _preview_read_many(self, args):
+        if not isinstance(args, dict) or set(args) != {"files"}:
+            raise ValueError("read_many 需要 files 列表。")
+        files = args["files"]
+        if not isinstance(files, list) or not 1 <= len(files) <= 8:
+            raise ValueError("files 应包含 1 至 8 项。")
+        entries, details = [], []
+        for item in files:
+            req = {"path": item} if isinstance(item, str) else item
+            if not isinstance(req, dict) or set(req) - {"path", "start", "limit"}:
+                raise ValueError("每项需要文件路径，可选 start 和 limit。")
+            path = _relative(req.get("path"))
+            start = _integer(req.get("start", 1), 1, MAX_FILE + 1, "start")
+            limit = _integer(req.get("limit", 40), 1, 1000, "limit")
+            description = f"{path} · 第 {start} 行起，最多 {limit} 行"
+            try:
+                _, plan = self.preview({"tool": "read", "args": {"path": path, "start": start, "limit": limit}})
+                entries.append((path, replace(plan, limit_bytes=MAX_READ // len(files)), None))
+            except (ValueError, OSError) as exc:
+                error = _read_error(exc)
+                entries.append((path, None, error))
+                description += " · " + error
+            details.append(description)
+        return {"title": f"批量读取 · {len(files)} 项", "detail": "\n".join(details)}, _ReadBatch(tuple(entries))
+
     def execute(self, approval_state, *, cancel_event=None):
         plan = approval_state
         if isinstance(plan, search.SearchPlan):
             return search.execute(self, plan)
+        if isinstance(plan, _ReadBatch):
+            files = []
+            for path, read_plan, error in plan.files:
+                if read_plan is not None:
+                    try:
+                        files.append(self.execute(read_plan))
+                        continue
+                    except (ValueError, OSError) as exc:
+                        error = _read_error(exc)
+                files.append({"path": path, "error": error})
+            return {"files": files, "read_count": sum("text" in item for item in files)}
         if not isinstance(plan, _Plan):
             raise ValueError("无效的操作预览。")
         if plan.tool == "context":
@@ -593,7 +650,16 @@ class Engine:
             return {"cwd": plan.path, "shell": plan.shell, "timeout_seconds": timeout, **result}
         if plan.tool == "list":
             with self._directory(parts) as (base, fd):
-                return self._list(plan.path, fd if fd is not None else base)
+                listing = self._list(plan.path, fd if fd is not None else base, max_entries=MAX_SCAN)
+            entries = listing["entries"]
+            end = plan.offset + plan.limit
+            if plan.offset or len(entries) > end or listing["truncated"]:
+                listing["scan_truncated"] = listing["truncated"]
+                listing["next_offset"] = end if end < len(entries) else None
+                listing["offset"] = plan.offset
+                listing["truncated"] |= listing["next_offset"] is not None
+            listing["entries"] = entries[plan.offset:end]
+            return listing
         if plan.tool in {"write", "edit"}:
             with self._write_lock:
                 self._commit_file(plan, parts)

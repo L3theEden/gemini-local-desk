@@ -158,7 +158,7 @@ const ChatView = (() => {
     flush();
     return parent;
   }
-  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
+  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",search:"search",read_many:"book",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
   const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",interrupted:"运行已中止",error:"未成功",expired:"已过期",stopped:"已停止"};
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
@@ -223,12 +223,45 @@ const ChatView = (() => {
         panel.append(more);
       }
     } else {
-      const empty = historyClipped ? "历史预览中没有完整条目。" : result.truncated || result.entries_truncated ? "本次扫描未找到可见条目。" : "此目录没有可见条目。";
+      const empty = historyClipped ? "历史预览中没有完整条目。" : result.offset > 0 ? "本页没有可见条目。" :
+        result.truncated || result.entries_truncated ? "本次扫描未找到可见条目。" : "此目录没有可见条目。";
       panel.append(node("p","directory-empty",empty));
     }
-    if (result.truncated || result.entries_truncated) panel.append(node("p","directory-notice","已达到目录扫描或返回数量上限，可能还有其他条目。"));
+    if (Number.isInteger(result.next_offset)) panel.append(node("p","directory-notice","下一页目录清单的 offset 为 " + result.next_offset + "。"));
+    if (result.scan_truncated || result.truncated && result.next_offset == null || result.entries_truncated)
+      panel.append(node("p","directory-notice","已达到目录扫描或返回数量上限，可能还有其他条目。"));
     if (historyClipped) panel.append(node("p","directory-notice",`聊天记录仅保留 ${entries.length} 项，可在原聊天查看本次返回的条目。`));
     return panel;
+  }
+
+  function discoveryView(result, clipped=false) {
+    const view = node("section","discovery-result");
+    if (Array.isArray(result.matches)) {
+      view.append(node("h3","",`本页命中 ${result.match_count ?? result.matches.length} 项`));
+      for (const hit of result.matches) {
+        const location = hit.line ? `:${hit.line}:${hit.column}` : hit.type === "dir" ? "/" : "";
+        view.append(node("code","",reviewText(hit.path) + location));
+        if (typeof hit.text === "string") view.append(node("pre","output",reviewText(hit.text)));
+      }
+      if (Number.isInteger(result.next_offset)) view.append(node("p","","下一页 offset 为 " + result.next_offset + "。"));
+      if (result.scan_truncated) view.append(node("p","",result.scan_hint || "扫描达到上限，可缩小搜索目录后重试。"));
+      if (result.skipped) view.append(node("p","",`已跳过 ${result.skipped} 项。`));
+    } else {
+      for (const file of result.files) {
+        const block = node("details","context-data");
+        block.append(node("summary","",reviewText(file.path) + (file.error ? " · 未读取" : " · 第 " + file.start + " 行起")),
+          node("pre","output",reviewText(file.error ?? file.text) || "（本页为空）"));
+        if (file.next_offset_bytes != null) block.append(node("p","","可从字节偏移 " + file.next_offset_bytes + " 续读。"));
+        else if (file.next_start) block.append(node("p","","可从第 " + file.next_start + " 行续读。"));
+        view.append(block);
+      }
+    }
+    if (clipped) {
+      const note = result.file_count > result.files?.length
+        ? `聊天记录保留了 ${result.files.length} / ${result.file_count} 项文件结果。` : "聊天记录仅保留部分结果。";
+      view.append(node("p","",note));
+    }
+    return view;
   }
 
   function pathOnlyValue(text) {
@@ -307,6 +340,7 @@ const ChatView = (() => {
     if (listed && entries && typeof result.path === "string") card.dataset.listedPath = result.path;
     const processTool = row.tool === "run" || row.tool === "command";
     const status = listed ? (entries ? `已列出 ${result.entry_count ?? entries.length} 项` : "清单缺失")
+      : row.tool === "read_many" && Array.isArray(result?.files) ? `已读取 ${result.read_count}/${result.file_count ?? result.files.length} 项`
       : row.tool === "ask_user" && row.state === "pending" ? "待回答"
       : row.tool === "ask_user" && row.state === "executed" ? "已回答"
       : row.tool === "ask_user" && row.state === "cancelled" ? "已取消"
@@ -330,6 +364,7 @@ const ChatView = (() => {
       }
     }
     else if (processTool && result) body.append(commandView(result,row.result_truncated));
+    else if (Array.isArray(result?.matches) || Array.isArray(result?.files)) body.append(discoveryView(result,row.result_truncated));
     else if (row.tool === "ask_user" && result?.answers) body.append(QuestionForm.resultView(result));
     else if (row.tool === "ask_user" && result?.cancelled) body.append(node("p","",result.message || "已取消这份问卷。"));
     else if (row.tool === "read" && typeof result?.text === "string") {
@@ -461,5 +496,5 @@ const ChatView = (() => {
     for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
   }
   document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
-  return {render, detail, reviewText, directoryView, commandStatus, commandView, clipboardContent};
+  return {render, detail, reviewText, directoryView, discoveryView, commandStatus, commandView, clipboardContent};
 })();

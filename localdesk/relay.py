@@ -10,7 +10,7 @@ from typing import Optional
 from .chat import Chat, RequestError
 
 
-READ_TOOLS = frozenset({"context", "list", "find", "grep", "read"})
+READ_TOOLS = frozenset({"context", "list", "find", "grep", "search", "read", "read_many"})
 FILE_TOOLS = READ_TOOLS | {"mkdir", "edit", "write"}
 POLICIES = {
     "ask": frozenset(),

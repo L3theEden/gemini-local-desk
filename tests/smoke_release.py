@@ -83,6 +83,9 @@ def main():
 
             found = turn("find", {"pattern": "*.py"})
             assert found["matches"] == [{"path": "settings.py", "type": "file"}]
+            assert turn("search", {"query": "SETT"})["matches"] == [{"path": "settings.py", "type": "file"}]
+            files = turn("read_many", {"files": ["sample.txt", {"path": "settings.py", "start": 2}]})["files"]
+            assert [f["text"] for f in files] == ["standalone ✓", "UNITS = 'hours'\n"]
             matches = turn("grep", {"query": "SHIFTS", "glob": "*.py"})
             hit, = matches["matches"]
             assert (hit["path"], hit["line"], hit["text"]) == ("settings.py", 1, "SHIFTS = 12")

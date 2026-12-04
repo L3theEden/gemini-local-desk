@@ -13,6 +13,7 @@ from localdesk.mac_ax import _localized_labels
 from localdesk.protocol import instructions
 from localdesk.desktop import DesktopBridge
 from localdesk.engine import Engine
+from localdesk import engine as engine_module
 from localdesk.server import DeskServer
 
 
@@ -417,6 +418,219 @@ class MacChatTests(unittest.TestCase):
             chat.send("sent")
         send.press.assert_called_once_with()
         self.assertIsNone(chat.posted_user)
+
+    def test_post_waits_for_the_same_windows_composer_to_be_rebuilt(self):
+        for missing in ("editor", "selector"):
+            with self.subTest(missing=missing):
+                window, chat = ChatWindow(), MacChat()
+                chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk test]"
+                window.user(chat.marker + "\n连接")
+                window.model("已连接")
+                pane = window.editor.get("AXParent").get("AXParent")
+                chat.last = _signature(_turns(pane))
+                button = next(n for n in pane.children if n.text("AXIdentifier") == "send_button")
+                button.press = Mock(wraps=button.press)
+                selector = next(n for n in pane.children if n.text("AXIdentifier") == "tab_stop_model_selector")
+                removable = window.editor.get("AXParent") if missing == "editor" else selector
+                original_index = pane.children.index(removable)
+                def repaint(_):
+                    if wait.call_count == 1:
+                        pane.children.remove(removable)  # Between the first and second receipt samples.
+                    elif wait.call_count == 2:
+                        pane.children.insert(original_index, removable)
+                with patch("localdesk.mac_chat.time.sleep", side_effect=repaint) as wait, \
+                        patch("localdesk.mac_chat.time.monotonic", side_effect=range(100)):
+                    self.assertTrue(chat.send("新的用户消息"))
+                    self.assertEqual(wait.call_count, 3)  # Two fresh consecutive samples after the gap.
+                button.press.assert_called_once_with()
+                self.assertEqual(_turns(pane)[-1], ("user", "新的用户消息"))
+
+    def test_missing_composer_wait_preserves_timeout_and_window_boundaries(self):
+        for event, reason in (("timeout", "已点击发送一次"), ("switch", "主窗口已更换"), ("minimize", "最小化"),
+                              ("sheet", "弹窗"), ("two editors", "标准主窗口")):
+            with self.subTest(event=event):
+                window, chat = ChatWindow(), MacChat()
+                chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk test]"
+                window.user(chat.marker + "\n连接")
+                window.model("已连接")
+                pane = window.editor.get("AXParent").get("AXParent")
+                chat.last = _signature(_turns(pane))
+                button = next(n for n in pane.children if n.text("AXIdentifier") == "send_button")
+                original_press = button.press
+                def submit():
+                    original_press()
+                    pane.children.remove(window.editor.get("AXParent"))
+                button.press = Mock(side_effect=submit)
+                def change(_):
+                    if event == "switch":
+                        window.api.app.attrs["AXMainWindow"] = Node("AXWindow")
+                    elif event == "minimize":
+                        window.window.attrs["AXMinimized"] = True
+                    elif event == "sheet":
+                        window.window.attrs["AXSheets"] = [Node("AXSheet")]
+                    elif event == "two editors":
+                        pane.children.extend([Node("AXTextArea"), Node("AXTextArea")])
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=[0, 0, 1, 8]), \
+                        patch("localdesk.mac_chat.time.sleep", side_effect=change) as wait, self.assertRaisesRegex(ValueError, reason):
+                    chat.send("新的用户消息")
+                button.press.assert_called_once_with()
+                self.assertEqual(wait.call_count, 1)
+                self.assertIsNone(chat.posted_user)
+
+    def test_five_entry_list_receipt_and_fast_java_read_through_ax_redraw(self):
+        names = [f"sample-{n}.xlsx" for n in range(1, 6)]
+        listing = {"tool": "list", "args": {"path": "sheets"}}
+        read = json.dumps({"tool": "read", "args": {"path": "DemoWorkbookBuilder.java"}})
+        payload = json.dumps({"result": {"tool": "list", "path": "sheets", "entries": [
+            {"name": name, "type": "file"} for name in names],
+            "truncated": False}}, ensure_ascii=False)
+        for variation in ("plain", "previous request", "posted result", "moving rows", "combined"):
+            with self.subTest(variation=variation):
+                window, chat = ChatWindow(), MacChat()
+                chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk test]"
+                window.user(chat.marker + "\n连接")
+                window.model("已连接")
+                window.user("较早的问题")
+                window.model("较早的回答")
+                window.user("列出目录，再读 Java 文件")
+                window.model(json.dumps(listing))
+                pane = window.editor.get("AXParent").get("AXParent")
+                chat.last = _signature(_turns(pane))
+                send = next(b for b in pane.children if b.text("AXIdentifier") == "send_button")
+                old_rows = window.rows.children[2:4]
+                def submit():
+                    wire = window.editor.text("AXValue")
+                    window.editor.set_text("")
+                    if variation in ("previous request", "combined"):
+                        window.rows.children[-1] = response(Node("AXStaticText", AXValue=
+                            "```json\n" + json.dumps(listing, indent=2, sort_keys=True) + "\n```\n"))
+                    if variation in ("posted result", "combined"):
+                        wire = "\n" + json.dumps(json.loads(wire), indent=2, sort_keys=True) + "\n"
+                    window.user(wire)
+                    window.model(read)  # The next completed answer is already visible at the first receipt sample.
+                send.press = Mock(side_effect=submit)
+                def redraw(_):
+                    if variation in ("moving rows", "combined"):
+                        if old_rows[0] in window.rows.children:
+                            del window.rows.children[2:4]
+                        else:
+                            window.rows.children[2:2] = old_rows
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=range(100)), \
+                        patch("localdesk.mac_chat.time.sleep", side_effect=redraw):
+                    self.assertTrue(chat.send(payload))
+                    self.assertIsNone(chat.poll())
+                    redraw(0)
+                    self.assertEqual(chat.poll(), read)
+                    chat.check_tool_turn()
+                    self.assertIsNone(chat.poll())
+                send.press.assert_called_once_with()
+
+    def test_xlsx_directory_delivery_then_java_read_approval_in_the_desk(self):
+        window, native = ChatWindow(), MacChat()
+        native.settle_seconds = 0.01
+        listing = {"tool": "list", "args": {"path": "sheets"}}
+        java_name = "DemoWorkbookBuilder.java"
+        java = "// Synthetic workbook builder\nclass DemoWorkbookBuilder {}\n"
+        read = {"tool": "read", "args": {"path": java_name}}
+        filenames = [f"synthetic-{n}.xlsx" for n in range(1, 6)]
+        pane = window.editor.get("AXParent").get("AXParent")
+        button = next(b for b in pane.children if b.text("AXIdentifier") == "send_button")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sheets").mkdir()
+            for filename in filenames:
+                (root / "sheets" / filename).write_bytes(b"\0synthetic binary")
+            (root / java_name).write_bytes(java.encode("utf-8"))
+            with DeskServer(Engine(root, {}), root, {}) as desk, \
+                    patch.object(engine_module, "_open_regular_file", wraps=engine_module._open_regular_file) as opens:
+                desktop = DesktopBridge(desk, factory=lambda: native, interval=0.005)
+                def until(fetch):
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        value = fetch()
+                        if value:
+                            return value
+                        time.sleep(0.005)
+                    self.fail("expected desk state did not appear")
+                try:
+                    with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api):
+                        key = desk.dispatch("/api/bridge/start", {"kind": "mac", "question": "列出表格名，再读取 Java 源码"})["id"]
+                    def pending(tool):
+                        preview = desk.dispatch("/api/bridge/status", {"bridge": key}).get("preview")
+                        return preview if preview and preview["tool"] == tool else None
+                    def cards():
+                        return [m for m in desk.dispatch("/api/chat/history", {})["messages"] if m["role"] == "tool"]
+                    def accept_text():
+                        wire = json.loads(window.editor.text("AXValue"))
+                        window.editor.set_text("")
+                        if "entries" in wire["result"]:
+                            window.rows.children[-1] = response(Node("AXStaticText", AXValue=
+                                "```json\n" + json.dumps(listing, indent=2) + "\n```\n"))
+                            window.user(json.dumps(wire, sort_keys=True, indent=2) + "\n")
+                            window.model(json.dumps(read))
+                        else:
+                            window.user(json.dumps(wire))
+                            window.model("已读取合成 Java 源码。")
+                    button.press = Mock(side_effect=accept_text)
+                    window.model(json.dumps(listing))
+                    first = until(lambda: pending("list"))
+                    result = desk.dispatch("/api/execute", {"id": first["id"]})["result"]
+                    self.assertEqual(sorted(entry["name"] for entry in result["entries"]), filenames)
+                    second = until(lambda: pending("read"))
+                    self.assertEqual([(c["tool"], c["state"], c.get("delivery")) for c in cards()],
+                                     [("list", "executed", "delivered"), ("read", "pending", None)])
+                    self.assertIn(java_name, second["title"] + second["detail"])
+                    self.assertEqual(button.press.call_count, 1)
+                    actual = desk.dispatch("/api/execute", {"id": second["id"]})["result"]
+                    self.assertEqual(actual["text"], java)
+                    until(lambda: desk.dispatch("/api/chat/history", {})["can_send"])
+                    self.assertEqual([(c["tool"], c["delivery"]) for c in cards()],
+                                     [("list", "delivered"), ("read", "delivered")])
+                    self.assertEqual(button.press.call_count, 2)
+                    self.assertEqual({call.args[2] for call in opens.call_args_list}, {java_name})
+                finally:
+                    desktop.close()
+
+    def test_structured_receipt_refuses_changed_requests_results_and_stale_copies(self):
+        request = '{"tool":"list","args":{"path":"."}}'
+        payload = '{"result":{"entries":[{"name":"a.xlsx"}],"truncated":false}}'
+        question = "先列出目录"
+        for variant in ("wrong request", "extra prose", "changed filename", "changed type", "duplicate key",
+                        "different user", "stale copy"):
+            with self.subTest(variant=variant):
+                window, chat = ChatWindow(), MacChat()
+                chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk test]"
+                window.user(chat.marker + "\n连接")
+                window.model("已连接")
+                window.user(question)
+                window.model(request)
+                pane = window.editor.get("AXParent").get("AXParent")
+                chat.last = _signature(_turns(pane))
+                button = next(b for b in pane.children if b.text("AXIdentifier") == "send_button")
+                def submit():
+                    wire = window.editor.text("AXValue")
+                    window.editor.set_text("")
+                    if variant in ("wrong request", "extra prose"):
+                        altered = request.replace('"."', '"src"') if variant == "wrong request" else request + "\n这是一个例子"
+                        window.rows.children[-1] = response(Node("AXStaticText", AXValue=altered))
+                    elif variant == "stale copy":
+                        # A previous copy and the real pending exchange are visible in the same chat.
+                        window.user(wire)
+                        window.model("旧答复")
+                        window.user(question)
+                        window.model(json.dumps(json.loads(request), indent=2))
+                    wire = {"changed filename": wire.replace("a.xlsx", "a.xlsx "),
+                            "changed type": wire.replace("false", "0"),
+                            "duplicate key": wire.replace('"truncated":', '"truncated":true,"truncated":'),
+                            "different user": "这是另一人输入的消息"}.get(variant, wire)
+                    window.user(wire)
+                    window.model('{"tool":"read","args":{"path":"DemoWorkbookBuilder.java"}}')
+                button.press = Mock(side_effect=submit)
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=range(100)), \
+                        patch("localdesk.mac_chat.time.sleep"), self.assertRaises(ValueError):
+                    chat.send(payload)
+                button.press.assert_called_once_with()
+                self.assertIsNone(chat.posted_user)
 
     def test_changed_chat_before_press_and_duplicate_anchor_after_press(self):
         for before_press in (True, False):

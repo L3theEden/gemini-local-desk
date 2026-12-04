@@ -691,9 +691,11 @@ function showResult(response, focus=true) {
   const directory = (response.result?.tool === "list" && !response.result.error && !response.result.cancelled) ||
     (response.result?.tool === "context" && Array.isArray(response.result.entries));
   const listing = $("manual-directory-result");
+  const discovery = Array.isArray(response.result?.matches) || Array.isArray(response.result?.files);
   listing.replaceChildren();
   if (directory) listing.append(ChatView.directoryView(response.result));
-  listing.hidden = !directory;
+  if (discovery) listing.append(ChatView.discoveryView(response.result));
+  listing.hidden = !directory && !discovery;
   const info = response.result;
   const command = info?.tool === "command" || info?.tool === "run";
   const terminal = $("manual-command-result");
@@ -709,7 +711,7 @@ function showResult(response, focus=true) {
   answerBox.replaceChildren(); answerBox.hidden = !questionResult;
   if (info?.tool === "ask_user" && info.answers) answerBox.append(QuestionForm.resultView(info));
   else if (questionResult) answerBox.textContent = info.message || "已取消这份问卷。";
-  $("desk-result").hidden = (directory && info.tool === "list") || command || !!questionResult;
+  $("desk-result").hidden = (directory && info.tool === "list") || discovery || command || !!questionResult;
   $("plain-intro").hidden = response.result?.tool !== "context";
   $("intro-text").textContent = response.result?.tool === "context" ? projectQuestion(response.result) : "";
   $("result-panel").hidden = false;

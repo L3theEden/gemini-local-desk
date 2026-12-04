@@ -236,6 +236,49 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(json.loads(row["result"]), {"result": full})
                 self.call("ack", id=key)
 
+    def test_read_many_history_fits_escaped_text_without_dropping_other_files(self):
+        self.connect()
+        self.api("policy", mode="read")
+        paths = [f"观测-{n}.txt" for n in range(8)]
+        long = ('\x01"\\🪐' * 400)
+        for path in paths[:-2]:
+            (self.root / path).write_text(long, encoding="utf-8")
+        (self.root / paths[-2]).write_text("短", encoding="utf-8")
+        completed = self.tool("batch", "read_many", files=paths)
+        full = json.loads(completed["reply"])["result"]["files"]
+        self.assertEqual([f["text"] for f in full[:-2]], [long] * 6)
+        row = self.history()["messages"][-1]
+        self.assertTrue(row["result_truncated"])
+        self.assertLessEqual(len(row["result"].encode()), chat.MAX_TOOL_RESULT)
+        stored = json.loads(row["result"])["result"]
+        self.assertEqual(stored["file_count"], 8)
+        common = len(stored["files"][0]["text"])
+        self.assertGreater(common, 0)
+        self.assertLess(common, len(long))
+        def prefix(length):
+            return [dict(f, text=f["text"][:length]) if "text" in f else f for f in full]
+        self.assertEqual(stored["files"], prefix(common))
+        self.assertEqual(stored["files"][-2:], full[-2:])
+        larger = {"result": {**stored, "files": prefix(common + 1)}}
+        self.assertGreater(len(json.dumps(larger, separators=(",", ":"), ensure_ascii=False).encode()), chat.MAX_TOOL_RESULT)
+
+    def test_read_many_history_reports_omitted_rows_when_only_metadata_exceeds_budget(self):
+        self.connect()
+        self.api("policy", mode="read")
+        paths = ["目录/" + ("测" * 30) + str(i) for i in range(8)]
+        with patch.object(chat, "MAX_TOOL_RESULT", 600):
+            completed = self.tool("metadata", "read_many", files=paths)
+            full = json.loads(completed["reply"])["result"]["files"]
+            row = self.history()["messages"][-1]
+            self.assertTrue(row["result_truncated"])
+            self.assertLessEqual(len(row["result"].encode()), chat.MAX_TOOL_RESULT)
+            stored = json.loads(row["result"])["result"]
+            kept = len(stored["files"])
+            self.assertTrue(0 < kept < stored["file_count"] == len(full))
+            self.assertEqual(stored["files"], full[:kept])
+            larger = {"result": {**stored, "files": full[:kept + 1]}}
+            self.assertGreater(len(json.dumps(larger, separators=(",", ":"), ensure_ascii=False).encode()), chat.MAX_TOOL_RESULT)
+
     def test_long_list_history_preserves_collected_count_scan_flag_and_whole_entries(self):
         self.connect()
         self.api("policy", mode="read")

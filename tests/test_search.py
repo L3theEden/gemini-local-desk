@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from localdesk import search
+from localdesk import engine, search
 from localdesk.engine import Engine, MAX_FILE
 
 
@@ -26,6 +26,133 @@ class SearchTests(unittest.TestCase):
     def search(self, tool, **args):
         _, plan = self.engine.preview({"tool": tool, "args": args})
         return self.engine.execute(plan)
+
+    def test_search_names_rank_before_pagination_without_opening_files(self):
+        query = "DemoWorkbookBuilder"
+        expected = [
+            "z/deep/demoworkbookbuilder", "z/deep/DemoWorkbookBuilder.java",
+            "A/DemoWorkbookBuilderTest.java", "b/DemoWorkbookBuilderUtils",
+            "AnyDemoWorkbookBuilder.java",
+        ]
+        for name in reversed(expected):
+            self.file(name, "body")
+        self.file("mentions-only.txt", query)
+        (self.root / "DemoWorkbookBuilderDocs").mkdir()
+        with patch("localdesk.engine._read_file", side_effect=AssertionError("name search opened a file")):
+            first = self.search("search", query=query, limit=2)
+            self.assertEqual((first["mode"], first["query"], first["next_offset"]), ("name", query, 2))
+            self.assertEqual([m["path"] for m in first["matches"]], expected[:2])
+            second = self.search("search", query=query, offset=first["next_offset"])
+            self.assertIsNone(second["next_offset"])
+            self.assertEqual([m["path"] for m in second["matches"]],
+                             [*expected[2:4], "DemoWorkbookBuilderDocs", expected[4]])
+            self.assertIn({"path": "DemoWorkbookBuilderDocs", "type": "dir"}, second["matches"])
+            case = self.search("search", query=query, case_sensitive=True, path="z/deep")
+            self.assertEqual(case["matches"], [{"path": expected[1], "type": "file"}])
+        self.assertFalse(first["scan_truncated"])
+
+    def test_search_name_is_literal_and_scoped_glob_uses_its_case_setting(self):
+        self.file("Projects/Module/Straße[test].JAVA")
+        self.file("Projects/Other/Straße[test].JAVA")
+        self.file("Projects/Module/StraßeTest.java")
+        args = {"path": "Projects", "query": "STRASSE[TEST]", "glob": "module/*.java"}
+        want = [{"path": "Projects/Module/Straße[test].JAVA", "type": "file"}]
+        self.assertEqual(self.search("search", **args)["matches"], want)
+        self.assertEqual(self.search("search", **args, case_sensitive=True)["matches"], [])
+        self.assertEqual(self.search("search", query="[test]", path=want[0]["path"])["matches"], want)
+        self.assertEqual(self.search("search", query="*.JAVA")["matches"], [])
+        self.assertEqual(self.search("search", query="absent")["matches"], [])
+
+    def test_search_content_is_grep_compatible_and_reads_only_requested_scope(self):
+        self.file("Project/Src/impl.JAVA", "first\nStraße STRASSE\nlast Straße\n")
+        self.file("Project/Src/README", "STRASSE")
+        self.file("Project/Assets/unused.java", "STRASSE")
+        self.file("Project/.git/secret.java", "STRASSE")
+        visited = []
+        original = self.engine._list
+        def listing(path, *args, **kwargs):
+            visited.append(path)
+            return original(path, *args, **kwargs)
+        args = {"path": "Project", "query": "strasse", "glob": "src/**/*.java"}
+        with patch.object(self.engine, "_list", side_effect=listing), patch.object(engine, "_read_file", wraps=engine._read_file) as opened:
+            first = self.search("search", mode="content", limit=1, **args)
+        self.assertEqual(visited, ["Project", "Project/Src"])
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(opened.call_args.args[2], "impl.JAVA")
+        second = self.search("search", mode="content", offset=first["next_offset"], **args)
+        legacy = self.search("grep", query="STRASSE", path="Project/Src/impl.JAVA", case_sensitive=False)
+        self.assertEqual(first["matches"] + second["matches"], legacy["matches"])
+        self.assertEqual([m["line"] for m in legacy["matches"]], [2, 3])
+        self.assertEqual(first["mode"], "content")
+        self.assertIsNone(second["next_offset"])
+        self.assertEqual(self.search("grep", **args, case_sensitive=False)["matches"], [])
+
+    def test_search_respects_protected_paths_and_reports_incomplete_name_scans(self):
+        self.file("public/Report.txt")
+        self.file("public/credentials-report.json")
+        self.file(".store/report.txt")
+        self.file("node_modules/report.txt")
+        outside = self.root.parent / "report.txt"
+        outside.write_text("outside")
+        os.link(outside, self.root / "hard-report.txt")
+        if os.name == "posix":
+            (self.root / "link-report.txt").symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.search("search", query="report", path="../outside")
+        self.assertEqual(self.search("search", query="report")["matches"],
+                         [{"path": "public/Report.txt", "type": "file"}])
+        self.assertEqual(self.search("search", query="report", path="node_modules")["matches"],
+                         [{"path": "node_modules/report.txt", "type": "file"}])
+        with patch.object(search, "NAME_MAX_DIRECTORIES", 1):
+            clipped = self.search("search", query="report")
+        self.assertEqual(clipped["matches"], [])
+        self.assertTrue(clipped["scan_truncated"])
+        self.assertIn("directories", clipped["scan_limits"])
+        self.assertIn("1 个目录", clipped["scan_hint"])
+        self.assertIsNone(clipped["next_offset"])
+
+    def test_name_search_finds_deep_class_across_hundreds_of_java_modules(self):
+        symbol = "DemoWorkbookBuilder"
+        for module in range(224):
+            stem = symbol if module == 223 else "Service" + str(module)
+            source = f"service-{module:03d}/src/main/java/org/example/report/{stem}.java"
+            self.file(source, f"class {stem} {{}}")
+            self.file(f"service-{module:03d}/src/test/java/org/example/ServiceTest.java")
+        with patch("localdesk.engine._read_file", side_effect=AssertionError("name search read content")):
+            found = self.search("search", query=symbol, limit=1)
+        self.assertEqual(found["matches"], [{"path": source, "type": "file"}])
+        self.assertGreater(found["scanned_directories"], 2000)
+        self.assertFalse(found["scan_truncated"])
+        self.assertNotIn("scan_hint", found)
+        for tool, args in [("find", {"pattern": symbol + ".java"}), ("grep", {"query": symbol}),
+                           ("search", {"query": symbol, "mode": "content"})]:
+            with self.subTest(tool=tool):
+                bounded = self.search(tool, **args)
+                self.assertEqual(bounded["matches"], [])
+                self.assertIn("directories", bounded["scan_limits"])
+
+    def test_name_scan_reports_its_entry_limits_and_workspace_scope(self):
+        for i in range(5):
+            self.file(f"module-{i}/Report.java")
+        for bound, reason in [("NAME_MAX_ENTRIES", "entries"), ("NAME_MAX_PER_DIRECTORY", "directory_entries")]:
+            with self.subTest(bound=bound), patch.object(search, bound, 3):
+                partial = self.search("search", query="Report")
+                scoped = self.search("search", query="Report", path="module-4")
+                self.assertIn(reason, partial["scan_limits"])
+                self.assertIn("path", partial["scan_hint"])
+                self.assertIn("glob", partial["scan_hint"])
+                self.assertEqual(scoped["matches"], [{"path": "module-4/Report.java", "type": "file"}])
+                self.assertFalse(scoped["scan_truncated"])
+
+    def test_remaining_content_budget_can_still_read_a_later_smaller_file(self):
+        self.file("a", "123")
+        self.file("b", "way too large")
+        self.file("c", "ok")
+        with patch.object(search, "MAX_BYTES", 5):
+            for tool, args in [("search", {"mode": "content"}), ("grep", {})]:
+                response = self.search(tool, query="ok", **args)
+                self.assertEqual([m["path"] for m in response["matches"]], ["c"])
+                self.assertIn("read_bytes", response["scan_limits"])
 
     def test_filename_globs_are_relative_to_the_search_root(self):
         for path in ("main.py", "src/a.py", "src/pkg/b.py", "other/b.py"):
@@ -158,6 +285,9 @@ class SearchTests(unittest.TestCase):
             preview, _ = self.engine.preview({"tool": "grep", "args": {"query": "一行", "glob": "*.txt"}})
             self.assertEqual(json.loads(preview["detail"])["query"], "一行")
         cases = [("grep", {"query": ""}), ("grep", {"query": "a\nb"}), ("grep", {"query": "x" * 257}),
+                 ("search", {}), ("search", {"query": ""}), ("search", {"query": "x", "mode": "regex"}),
+                 ("search", {"query": "x", "mode": []}), ("search", {"query": "x", "glob": "../*"}),
+                 ("search", {"query": "x", "limit": 101}), ("search", {"query": "x", "case_sensitive": 0}),
                  ("grep", {"query": "x", "case_sensitive": 1}), ("grep", {"query": "x", "offset": -1}),
                  ("find", {"pattern": "../../outside"}), ("find", {"pattern": "/tmp/*"}), ("find", {"pattern": ""}),
                  ("find", {"pattern": "*", "limit": False}), ("find", {"pattern": "*", "extra": 0})]

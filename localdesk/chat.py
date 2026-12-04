@@ -43,6 +43,17 @@ def _clip(text, budget):
     return raw[:budget].decode("utf-8", errors="ignore"), len(raw) > budget
 
 
+def _preview_length(upper, encode):
+    low, high = 0, min(upper, MAX_TOOL_RESULT)
+    while low < high:
+        length = (low + high + 1) // 2
+        if len(encode(length).encode("utf-8")) <= MAX_TOOL_RESULT:
+            low = length
+        else:
+            high = length - 1
+    return low
+
+
 def _history_result(result, reply):
     # These replies are bounded by the number of questions, choices and text
     # length. Keep complete answers so a restored transcript can show each one.
@@ -51,13 +62,15 @@ def _history_result(result, reply):
     shown, truncated = _clip(reply, MAX_TOOL_RESULT)
     if not truncated:
         return shown, False
-    if result.get("tool") == "list" and isinstance(result.get("entries"), list):
+    collections = {"list": "entries", "find": "matches", "grep": "matches", "search": "matches", "read_many": "files"}
+    collection = collections.get(result.get("tool"))
+    if collection and isinstance(result.get(collection), list):
         compact = json.dumps({"result": result}, ensure_ascii=False, separators=(",", ":"))
         if len(compact.encode("utf-8")) <= MAX_TOOL_RESULT:
             return compact, False
-        field, values = "entries", result["entries"]
-        summary = {"tool": "list", "path": result["path"], "truncated": result["truncated"],
-                   "entry_count": len(values)}
+        field, values = collection, result[collection]
+        summary = {key: value for key, value in result.items() if key != field}
+        summary[{"entries": "entry_count", "matches": "match_count", "files": "file_count"}[field]] = len(values)
     elif result.get("tool") in {"run", "command"} and isinstance(result.get("output"), str):
         field, values = "output", result["output"]
         summary = {key: result[key] for key in ("tool", "task", "shell", "cwd", "timeout_seconds", "cancelled",
@@ -69,23 +82,31 @@ def _history_result(result, reply):
     else:
         return shown, True
 
+    def encode(visible):
+        return json.dumps({"result": {**summary, field: visible}}, ensure_ascii=False, separators=(",", ":"))
+
+    if field == "files":
+        # Prioritize a path and its metadata/error for every file, including
+        # later ones. The actual JSON cost includes escapes as well as UTF-8.
+        metadata = [dict(item, text="") if "text" in item else item for item in values]
+        count = _preview_length(len(metadata), lambda n: encode(metadata[:n]))
+        retained = values[:count]
+
+        def encode_texts(length):
+            return encode([dict(item, text=item["text"][:length]) if "text" in item else item for item in retained])
+
+        longest = max((len(item.get("text", "")) for item in retained), default=0)
+        return encode_texts(_preview_length(longest, encode_texts)), True
+
     # Keep the end of shell output and of a named task whose earlier output
     # already fell outside the engine's collection limit.
     keep_tail = result.get("tool") == "command" or (result.get("tool") == "run" and result.get("output_truncated"))
 
     def encode_preview(length):
         visible = values[len(values) - length:] if keep_tail else values[:length]
-        return json.dumps({"result": {**summary, field: visible}},
-                          ensure_ascii=False, separators=(",", ":"))
+        return encode(visible)
 
-    low, high = 0, min(len(values), MAX_TOOL_RESULT)
-    while low < high:
-        length = (low + high + 1) // 2
-        if len(encode_preview(length).encode("utf-8")) <= MAX_TOOL_RESULT:
-            low = length
-        else:
-            high = length - 1
-    return encode_preview(low), True
+    return encode_preview(_preview_length(len(values), encode_preview)), True
 
 
 class Chat:

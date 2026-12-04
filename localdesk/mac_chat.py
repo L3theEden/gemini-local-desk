@@ -1,12 +1,13 @@
 """Exchange chat text with a single Gemini Mac window via macOS accessibility."""
 import hashlib
+import json
 import re
 import secrets
 import sys
 import time
 
 from .mac_ax import MacAX
-from .protocol import parse_bridge_request
+from .protocol import _message_text, decode, parse_bridge_request
 
 
 _RESPONSE_TEXT_BUTTONS = {"copy-button-copy-button", "code-widget-copy"}
@@ -19,17 +20,23 @@ def _descendants(node, containers):
             yield from _descendants(child, containers)
 
 
+class _ComposerUnavailable(ValueError):
+    """SwiftUI can temporarily detach the editor or its parent during a redraw."""
+
+
 def _composer(window):
     containers = {"AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea"}
     editors = [node for node in _descendants(window, containers)
                if node.text("AXRole") == "AXTextArea"]
-    if len(editors) != 1:
+    if not editors:
+        raise _ComposerUnavailable("未找到 Gemini 聊天输入区域。请在主窗口打开普通聊天后重试。")
+    if len(editors) > 1:
         raise ValueError("请在 Gemini 的标准主窗口打开普通聊天，关闭弹窗和迷你对话，再连接。")
     editor = editors[0]
     scroll = editor.get("AXParent")
     pane = scroll.get("AXParent") if scroll else None
     if not pane or not any(b.text("AXIdentifier") == "tab_stop_model_selector" for b in pane.children):
-        raise ValueError("无法识别 Gemini 聊天输入区域，请打开普通聊天。")
+        raise _ComposerUnavailable("无法识别 Gemini 聊天输入区域，请打开普通聊天。")
     return editor, pane
 
 
@@ -97,19 +104,26 @@ def _table_text(table):
 
 def _passive_tail(row, footer_labels):
     """Only the native blank cell and known disclaimer are idle after a completed reply."""
+    def texts(node):
+        values = (node.text(key) for key in ("AXDescription", "AXValue", "AXTitle"))
+        return {" ".join(value.split()) for value in values if value.strip()}
+
     children = row.children
     if len(children) != 1 or children[0].text("AXRole") != "AXCell":
         return False
     cell = children[0]
+    seen = texts(row) | texts(cell)
     if not cell.children:
-        return not any(cell.text(key) for key in ("AXDescription", "AXValue", "AXTitle"))
+        return not seen
     node = cell
     for _ in range(2):
         children = node.children
         if len(children) != 1 or children[0].text("AXRole") != "AXGroup":
             return False
         node = children[0]
-    return not node.children and (node.text("AXDescription") or node.text("AXValue")) in footer_labels
+        leaf_text = texts(node)
+        seen.update(leaf_text)
+    return not node.children and bool(leaf_text) and len(seen) == 1 and seen.issubset(footer_labels)
 
 
 def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
@@ -181,10 +195,39 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
     return turns
 
 
+def _turn_key(turn):
+    """Match the same structured exchange across Markdown and AX layout redraws."""
+    role, raw = turn
+    if not raw.lstrip().startswith(("{", "```")):
+        return turn
+    try:
+        if role == "assistant":
+            obj = parse_bridge_request(raw)
+        else:
+            obj = decode(_message_text(raw))
+            if not isinstance(obj, dict) or set(obj) != {"result"} or not isinstance(obj["result"], dict):
+                return turn
+        # Tool identifiers, sizes and offsets are integers. For floating-point
+        # values retain the exact spelling: decoding can round distinct literals.
+        stack = [obj]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, float):
+                return turn
+            if isinstance(value, dict):
+                stack.extend(value.values())
+            elif isinstance(value, list):
+                stack.extend(value)
+        text = json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    except (ValueError, RecursionError):
+        return turn
+    return role, text
+
+
 def _signature(turns, end=None):
     """Identify even two identical replies to two consecutive identical questions."""
     count = len(turns) if end is None else end
-    pair = turns[max(0, count - 2):count]
+    pair = [_turn_key(row) for row in turns[max(0, count - 2):count]]
     return (count, hashlib.sha256(repr(pair).encode("utf-8")).digest())
 
 
@@ -194,8 +237,12 @@ def _pair_marker(prompt, reply):
 
 
 def _unique_end(turns, rows):
-    """Locate the boundary only when this exact sequence identifies one occurrence."""
-    ends = (end for end in range(len(rows), len(turns) + 1) if turns[end - len(rows):end] == rows)
+    """Locate a unique sequence of turn keys. Never choose between repeated requests."""
+    def matches(turn, key):
+        return turn == key or (turn[0] == key[0] and key[1].startswith("{") and _turn_key(turn) == key)
+
+    ends = (start + len(rows) for start in range(len(turns) - len(rows) + 1)
+            if all(matches(turns[start + i], key) for i, key in enumerate(rows)))
     first = next(ends, None)
     return first if next(ends, None) is None else None
 
@@ -244,7 +291,8 @@ class MacChat:
     def _post(self, text, baseline, *, initial):
         # Use the verified prior question/answer and the new user bubble as the
         # receipt. SwiftUI can temporarily collapse or redraw much older rows.
-        anchor = baseline[-2:]
+        anchor = [_turn_key(row) for row in baseline[-2:]]
+        outgoing = _turn_key(("user", text))
         unique = bool(anchor) and _unique_end(baseline, anchor) == len(baseline)
 
         def boundary(turns):
@@ -282,31 +330,37 @@ class MacChat:
             time.sleep(0.1)
 
         deadline = time.monotonic() + 8
-        seen = None
+        seen = False
         while True:
-            _, _, turns = self._view()
-            if not initial:
+            try:
+                _, _, turns = self._view()
+            except _ComposerUnavailable:
+                # _view checks window identity, minimization and sheets first.
+                turns = []
+            if not initial and turns:
                 try:
                     turns = self._bound(turns)
                 except ValueError:
                     turns = []  # During re-layout the window can briefly expose no marker.
             end = boundary(turns)
             if end is not None and len(turns) > end:
-                if turns[end] == ("user", text):
-                    if seen == end:
+                if _turn_key(turns[end]) == outgoing:
+                    # A unique matching exchange can move to another index as
+                    # older rows collapse between two consecutive observations.
+                    if seen:
                         if not initial:
                             self.last = _signature(turns, end)
                         self.posted_user = _signature(turns, end + 1)
-                        receipt = anchor + [("user", text)]
+                        receipt = anchor + [outgoing]
                         self.receipt_rows = receipt if unique and _unique_end(turns, receipt) == end + 1 else None
                         return
-                    seen = end
+                    seen = True
                 elif turns[end][0] == "user":
                     raise ValueError("Gemini 中显示的已发送消息与预期不同，自动连接已停止。")
                 else:
-                    seen = None
+                    seen = False
             else:
-                seen = None
+                seen = False
             if time.monotonic() >= deadline:
                 raise ValueError("已点击发送一次，但未能确认 Gemini 收到消息。请核对原聊天最后一条消息，再重新连接。")
             time.sleep(0.15)
@@ -372,18 +426,21 @@ class MacChat:
             self.stop()
             raise
 
+    def _align_receipt(self, turns):
+        if self.receipt_rows is not None:
+            end = _unique_end(turns, self.receipt_rows)
+            if end is None:
+                raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
+            if self.posted_user is not None:
+                self.posted_user = _signature(turns, end)
+                end -= 1
+            self.last = _signature(turns, end)
+
     def poll(self):
         _, _, turns = self._view()
         turns = self._bound(turns)
+        self._align_receipt(turns)
         consumed = self.last[0] if self.last else 0
-        if self.receipt_rows is not None and (self.last != _signature(turns, consumed)
-                or self.posted_user != _signature(turns, consumed + 1)):
-            # The pre-send rows may expand again just after confirmation. Move
-            # only to the unique verified sequence ending with our exact message.
-            end = _unique_end(turns, self.receipt_rows)
-            if end is not None:
-                consumed = end - 1
-                self.last, self.posted_user = _signature(turns, consumed), _signature(turns, end)
         if self.last and (len(turns) < consumed or self.last != _signature(turns, consumed)):
             raise ValueError("原聊天中已接收的轮次发生变化，请核对后重新连接。")
         self.awaiting_reply = len(turns) > consumed
@@ -404,9 +461,12 @@ class MacChat:
             return None
         text = turns[index][1]
         signature = _signature(turns, index + 1)
+        # With a unique posted exchange, a change of its numeric row index
+        # doesn't restart the settle timer for the same following response.
+        candidate = signature[1] if self.receipt_rows and self.posted_user else signature
         # Gemini has exposed Copy response; wait for its final AX tree to settle as well.
-        if self.candidate != signature:
-            self.candidate, self.since = signature, time.monotonic()
+        if self.candidate != candidate:
+            self.candidate, self.since = candidate, time.monotonic()
         elif time.monotonic() - self.since >= self.settle_seconds:
             self.awaiting_reply = len(turns) > index + 1
             if self.awaiting_reply:
@@ -417,20 +477,26 @@ class MacChat:
                 else:
                     raise ValueError("原聊天已进入下一轮，先前的工具请求已失效。请核对后重新连接。")
             self.last = signature
+            if self.receipt_rows and self.posted_user:
+                self.receipt_rows.append(_turn_key(turns[index]))
+            else:
+                self.receipt_rows = None
             self.posted_user = None
-            self.receipt_rows = None
+            self.candidate = None
             return text
         return None
 
     def check_tool_turn(self):
         _, _, turns = self._view()
         turns = self._bound(turns)
+        self._align_receipt(turns)
         if self.last != _signature(turns):
             raise ValueError("原聊天轮次已改变，工具请求已失效。请核对后重新连接。")
 
     def send(self, text, *, wait_for_draft=False):
         editor, _, turns = self._view()
         turns = self._bound(turns)
+        self._align_receipt(turns)
         if not self.last or self.last != _signature(turns):
             raise ValueError("Gemini 已进入其他轮次。请核对原聊天和工作区，再接回或使用配对码。")
         if wait_for_draft and editor.get("AXValue") != "":

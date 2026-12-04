@@ -28,6 +28,16 @@
 
 上表依据公开文档与项目说明。企业租户里实际显示的入口、工具回复格式及复制粘贴策略，取决于使用中的账号、模型和设备。
 
+## 定位文件与读取上下文
+
+| 场景 | 对照与优先级 | 工作台用法 |
+| --- | --- | --- |
+| 知道类名，目录未知 | Pi 提供 `find`、`grep`、`ls`。工作台已有对应工具，但 1.4.0 的 Mac 追问和配对说明只教模型列目录、读路径。优先让模型直接找到目标。[Pi 内置工具源码](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) | 问「找出 DemoWorkbookBuilder 的源码」。`search(query)` 搜文件名，返回可直接读取的相对路径。文件名搜索只枚举目录项。 |
+| 从一段正文找实现 | Pi 提供文本搜索，Codex 的探索流程也使用 `rg` 定位匹配位置。[Pi 工具](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/grep.ts) · [Codex 探索与读取指南](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) | 用 `search(query, mode="content", glob="*.java")` 定位实现，或沿用 `grep`。工作台展示相对路径、行列、摘录和翻页位置。 |
+| 已知几处相关实现 | Codex 指南建议把互相独立的读取放在同一批。逐条往返 Gemini 会增加等待时间和审批次数。[Codex 批量读取指南](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) | 找到几个路径后，用 `read_many(files)` 在一张审批卡上列出范围，一次回传全部片段。每个文件单独核对版本，单项失败时保留其他项。 |
+
+其余差异主要影响高级检索与跨文件修改。Pi 的 `grep` 可使用正则表达式并附带上下文行。工作台按固定文本搜索，拿到行号后可用 `read_many` 获取多处上下文。OpenAI 的补丁接口可表达创建、更新、删除文件。工作台提供 `write` 及按单文件审批的多处 `edit`，本版优先缩短定位与阅读的往返。[Pi 的 grep 定义](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/grep.ts) · [OpenAI 补丁工具](https://developers.openai.com/api/docs/guides/tools-apply-patch)
+
 ## 实际验证
 
 v0.4.0 在独立 Chrome 配置中连接了官方 Gemini 网页的游客聊天。两轮均从本地工作台输入「介绍下这个项目是做什么的？」和后续问题。使用 **每次批准** 时，确认了 Gemini 的 `context` 请求；使用 **只读批准** 时，项目概览随连接消息发出。两轮中，工作台都收到了与合成 README 相符的回答，解释了如何把温室苗盘的孔位坐标转换为夜间补光轮值表，追问也答出了「三角齿刻度」。[网页版操作](../extension/README.md)

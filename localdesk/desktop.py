@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 
-from .protocol import parse_bridge_request
+from .protocol import DISCOVERY_GUIDE, parse_bridge_request
 
 
 def workspace_followup(text):
@@ -13,7 +13,8 @@ def workspace_followup(text):
             '读取文件用 {"tool":"read","args":{"path":"文件名"}}。需要工具时，填入实际相对路径，'
             '单独发送完整请求并根据返回的内容作答。需要我做选择时，用 ask_user 一起提出相关问题，等我提交答案。'
             '用户要求保存或新建文件时，用 write 提交 path 和完整 content，所缺目录会随写入创建。'
-            '需要运行项目命令时，通过 command 提交命令原文，等我批准后再根据结果回答。\n\n' + text)
+            '需要运行项目命令时，通过 command 提交命令原文，等我批准后再根据结果回答。'
+            + DISCOVERY_GUIDE + '\n\n' + text)
 
 
 def open_mac_chat():

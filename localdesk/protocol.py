@@ -74,6 +74,11 @@ def parse_bridge_request(text):
     return parse_request(source)
 
 
+DISCOVERY_GUIDE = ('只知道文件名、类名或片段时，先用 {"tool":"search","args":{"query":"文件名片段"}} 跨目录定位。'
+                   '查正文用 search 的 mode:"content"，可用 glob 限定文件类型。结果在 matches；'
+                   '已知多个路径时可一次用 {"tool":"read_many","args":{"files":["路径一","路径二"]}} 读取。')
+
+
 def instructions(task_names, *, context=None, question=""):
     sections = [
         """这段聊天已连接 Gemini Local Desk。「这个项目」指用户在本机工作台选定的目录。请根据该项目的实际文件回答用户，可在当前聊天里向工作台请求资料。
@@ -93,6 +98,10 @@ def instructions(task_names, *, context=None, question=""):
 {"tool":"write","args":{"path":"docs/总结.md","content":"文件的全部正文"}}  用户要求保存、新建或写入文件时，调用 write，提供项目相对路径和完整 UTF-8 文本。工作台会一并新建缺少的父目录。Markdown 保留标题、表格和换行。收到成功结果后报告实际路径。覆盖前先读完全文，按 next_start 或长行的 next_offset_bytes 续读；局部修改用 edit。
 查找和搜索可选 path、limit、offset，grep 另可选 glob 和 case_sensitive。结果给出 next_offset 时可翻页；扫描触及上限时缩小 path。""",
     ]
+    sections.append(DISCOVERY_GUIDE + ' 搜索支持 path、case_sensitive、limit、offset。列目录也可用 limit、offset，'
+                    '要列出全部时按 next_offset 续取，scan_truncated 表示扫描范围可能不完整。'
+                    'read_many 的 files 可含 1 至 8 个路径或 {"path":"相对路径","start":1,"limit":40}，'
+                    '结果按顺序列在 result.files 内。')
     shell = "Windows cmd.exe" if os.name == "nt" else "POSIX /bin/sh"
     sections.append('{"tool":"command","args":{"command":"git status --short","cwd":"."}}'
                     f'  在本机 {shell} 运行一条临时命令。cwd 是可选的项目相对目录。默认时限为 30 秒。'

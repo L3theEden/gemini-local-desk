@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__, questions
-from .protocol import decode, instructions, parse_bridge_request, parse_request
+from .protocol import DISCOVERY_GUIDE, decode, instructions, parse_bridge_request, parse_request
 from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
@@ -202,7 +202,7 @@ class DeskServer(ThreadingHTTPServer):
                     prompt = ('请将当前聊天连接到 Gemini Local Desk。后续操作本机项目时，单独返回工具请求，例如 '
                               '{"tool":"list","args":{"path":"."}}。读文件用 read(path)，写文件用 write(path, content)，'
                               '运行命令用 command(command, cwd)。等工作台返回 result 后再作答。\n'
-                              '本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
+                              + DISCOVERY_GUIDE + '\n本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
                     pair = MacPairing(secrets.token_urlsafe(24), previous_id, prompt, reply, now + self.pairing_ttl)
                     self.pairing = pair
                 return {"id": pair.id, "prompt": pair.prompt, "expires_in": max(1, int(pair.expires - now))}

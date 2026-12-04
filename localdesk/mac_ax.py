@@ -4,10 +4,34 @@ from ctypes.util import find_library
 from functools import lru_cache
 from pathlib import Path
 import plistlib
+import re
 
 
 class _Range(C.Structure):
     _fields_ = [("location", C.c_long), ("length", C.c_long)]
+
+
+def _footer_labels(strings):
+    # Build the plain-text form of links in the app's resources only.
+    # Conversation rows must match a complete label without interpreting markup.
+    def label(key):
+        value = strings.get(key)
+        if not isinstance(value, str):
+            return ""
+        visible = re.sub(r"\[([^\]\r\n]+)\]\((?:%@|https://[^)\s]+)\)", r"\1", value)
+        return " ".join(visible.split())
+
+    prefix = label("GENERAL_DISCLAIMER_MESSAGE_VIEW_ENTERPRISE_DISCLAIMER_PREFIX")
+    labels = {label("ENTERPRISE_TOS_V15_FOOTER")}
+    for audience in ("O18", "U18"):
+        for region in ("DEFAULT", "EEA_CH_GB_AFFLICATED"):
+            body = label(f"GENERAL_DISCLAIMER_MESSAGE_VIEW_MESSAGE_{audience}_{region}")
+            if body:
+                labels.add(body)
+                if prefix:
+                    labels.update((prefix + " " + body, prefix + body))
+    labels.discard("")
+    return labels
 
 
 @lru_cache(maxsize=2)
@@ -24,7 +48,6 @@ def _localized_labels(bundle, languages):
     groups = (
         (attachments, ("ATTACHMENT_CHIP_REMOVE", "CHAT_INPUT_REMOVE_ATTACHMENT", "FILE_ATTACHMENT_CHIP_RETRY",
                        "FILE_ATTACHMENT_CHIP_RETRY_TOOLTIP", "FILE_ATTACHMENT_CHIP_UPLOADING", "USER_SELECTION_CHIP_REMOVE")),
-        (footers, ("GENERAL_DISCLAIMER_MESSAGE_VIEW_MESSAGE_O18_DEFAULT", "GENERAL_DISCLAIMER_MESSAGE_VIEW_MESSAGE_U18_DEFAULT")),
         (stops, ("CHAT_INPUT_STOP_RESPONSE",)),
     )
     bases = {lang.replace("_", "-").split("-")[0].lower() for lang in (*languages, "en")}
@@ -37,6 +60,7 @@ def _localized_labels(bundle, languages):
         except (OSError, ValueError, plistlib.InvalidFileException):
             continue
         if isinstance(strings, dict):
+            footers.update(_footer_labels(strings))
             for labels, keys in groups:
                 labels.update(strings[key] for key in keys if isinstance(strings.get(key), str) and strings[key].strip())
     return frozenset(attachments), frozenset(footers), frozenset(label.casefold() for label in stops)

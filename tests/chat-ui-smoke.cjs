@@ -290,6 +290,25 @@ async function run() {
     await peer("ack",{id:"context"});
     await peer("answer",{id:contextQuestion,text:"概览已返回。"});
 
+    const locate = await ask("找出 notes 并读取开头");
+    await peer("request",{id:"lookup",text:JSON.stringify({tool:"search",args:{query:"NOTES"}})});
+    await page.locator("#execute").click();
+    const found = JSON.parse((await completedTool("lookup")).reply).result.matches;
+    assert.deepEqual(found,[{path:"notes.md",type:"file"}]);
+    const resultCard = feed.locator('[data-tool="search"] .tool-card');
+    await resultCard.locator(":scope > summary").click();
+    await resultCard.locator(".discovery-result").getByText("notes.md",{exact:true}).waitFor();
+    await peer("ack",{id:"lookup"});
+    await peer("request",{id:"read-group",text:JSON.stringify({tool:"read_many",args:{files:["notes.md","absent.md"]}})});
+    await page.locator("#execute").click(); await completedTool("read-group");
+    const batchCard = feed.locator('[data-tool="read_many"] .tool-card');
+    await batchCard.locator(":scope > summary").click();
+    await batchCard.getByText("notes.md · 第 1 行起",{exact:true}).click();
+    await batchCard.locator("pre").filter({hasText:"待校准"}).waitFor();
+    await batchCard.getByText("absent.md · 未读取",{exact:true}).waitFor();
+    await peer("ack",{id:"read-group"});
+    await peer("answer",{id:locate,text:"已找到记录文件。"});
+
     await input.fill("把记录改为已校准");
     await input.dispatchEvent("keydown", {key:"Enter", code:"Enter", isComposing:true});
     assert.equal(await input.inputValue(), "把记录改为已校准");
