@@ -10,7 +10,10 @@ from .mac_ax import MacAX
 from .protocol import _message_text, decode, parse_bridge_request
 
 
-_RESPONSE_TEXT_BUTTONS = {"copy-button-copy-button", "code-widget-copy"}
+_RESPONSE_TEXT_BUTTONS = {
+    "copy-button-copy-button", "code-widget-copy",
+    "code-widget-download-button-code-widget-download-button-code-widget-copy-button-code-widget-copy-button",
+}
 
 
 def _descendants(node, containers):
@@ -22,6 +25,10 @@ def _descendants(node, containers):
 
 class _ComposerUnavailable(ValueError):
     """SwiftUI can temporarily detach the editor or its parent during a redraw."""
+
+
+class _ContentUnavailable(ValueError):
+    """The only candidate for a verified exchange contains an unreadable AX code widget."""
 
 
 def _composer(window):
@@ -231,14 +238,40 @@ def _signature(turns, end=None):
     return (count, hashlib.sha256(repr(pair).encode("utf-8")).digest())
 
 
+def _object_placeholder(text):
+    return "\ufffc" in text and not text.replace("\ufffc", "").strip()
+
+
+def _stable_history(first, second):
+    """Older completed code widgets may temporarily expose just their attachment character."""
+    if len(first) != len(second):
+        return False
+    for index, (left, right) in enumerate(zip(first, second)):
+        role, a = left
+        if role != right[0]:
+            return False
+        b = right[1]
+        if index < len(first) - 2:
+            a, b = a.strip(), b.strip()
+            if role == "assistant" and _object_placeholder(a) != _object_placeholder(b):
+                readable = b if _object_placeholder(a) else a
+                if readable and readable not in {"[非文本内容]", "[表格]"}:
+                    continue
+        if a != b and _turn_key((role, a)) != _turn_key((role, b)):
+            return False
+    return True
+
+
 def _pair_marker(prompt, reply):
     # The Mac AX copy button may add a layout newline around the acknowledgement.
     return "pair:" + hashlib.sha256(repr((prompt, reply.strip())).encode("utf-8")).hexdigest()
 
 
-def _unique_end(turns, rows):
+def _unique_end(turns, rows, *, allow_placeholder=False):
     """Locate a unique sequence of turn keys. Never choose between repeated requests."""
     def matches(turn, key):
+        if allow_placeholder and turn[0] == key[0] == "assistant" and _object_placeholder(turn[1]):
+            return True
         return turn == key or (turn[0] == key[0] and key[1].startswith("{") and _turn_key(turn) == key)
 
     ends = (start + len(rows) for start in range(len(turns) - len(rows) + 1)
@@ -303,20 +336,17 @@ class MacChat:
             # Identical old exchanges cannot safely move the cursor during a redraw.
             return len(baseline) if turns[:len(baseline)] == baseline else None
 
-        editor, pane, turns = self._view()
+        view = self._view if initial else self._ready_view
+        editor, pane, turns = view()
         if initial and any(_rows(pane)):
             raise ValueError("请先在 Gemini 主窗口新建空白聊天。")
-        if not initial:
-            turns = self._bound(turns)
         if boundary(turns) != len(turns) or editor.get("AXValue") != "":
             raise ValueError("聊天记录已变化或输入框已有草稿，请检查 Gemini 后重新连接。")
         _check_composer(pane, self.ax.attachment_labels, empty=True)
         editor.set_text(text)
         deadline = time.monotonic() + 2
         while True:
-            checked, pane, turns = self._view()
-            if not initial:
-                turns = self._bound(turns)
+            checked, pane, turns = view()
             if (not checked.same(editor) or checked.get("AXValue") != text or boundary(turns) != len(turns)
                     or (initial and any(_rows(pane)))):
                 raise ValueError("聊天或草稿在发送前发生变化，已暂停。请检查 Gemini 草稿。")
@@ -351,6 +381,7 @@ class MacChat:
                         if not initial:
                             self.last = _signature(turns, end)
                         self.posted_user = _signature(turns, end + 1)
+                        self.awaiting_reply = True
                         receipt = anchor + [outgoing]
                         self.receipt_rows = receipt if unique and _unique_end(turns, receipt) == end + 1 else None
                         return
@@ -412,16 +443,18 @@ class MacChat:
                 turns = self._bound(turns)
                 if pairing and len(turns) != 2:
                     raise ValueError("请确认最新一组问答是本次完整的配对消息和确认短语，再重试。")
-                if len(turns) < 2 or turns[-2][0] != "user" or turns[-1][0] != "assistant":
+                if (len(turns) < 2 or turns[-2][0] != "user" or turns[-1][0] != "assistant"
+                        or _object_placeholder(turns[-1][1])):
                     raise ValueError("无法确认原聊天的最后一组问答，请等回答完成后重试。")
                 _check_composer(pane, self.ax.attachment_labels, empty=False, require_idle=True, stop_labels=self.ax.stop_labels)
                 return turns
 
             observed = baseline()
             time.sleep(self.settle_seconds)
-            if observed != baseline():
+            confirmed = baseline()
+            if not _stable_history(observed, confirmed):
                 raise ValueError("原聊天仍在变化，请等回答稳定后重试。")
-            self.last = _signature(observed)
+            self.last = _signature(confirmed)
         except Exception:
             self.stop()
             raise
@@ -430,18 +463,48 @@ class MacChat:
         if self.receipt_rows is not None:
             end = _unique_end(turns, self.receipt_rows)
             if end is None:
+                if _unique_end(turns, self.receipt_rows, allow_placeholder=True) is not None:
+                    raise _ContentUnavailable("Gemini 尚未显示先前回答的完整内容。")
                 raise ValueError("无法唯一核对原聊天中已发送的问答，请核对后重新连接。")
             if self.posted_user is not None:
                 self.posted_user = _signature(turns, end)
                 end -= 1
             self.last = _signature(turns, end)
 
+    def _ready_view(self):
+        """Before validating a tool or sending, wait briefly for unreadable AX text to return."""
+        deadline = None
+        while True:
+            editor, pane, turns = self._view()
+            turns = self._bound(turns)
+            try:
+                self._align_receipt(turns)
+            except _ContentUnavailable:
+                pass  # A possible match only warrants a retry, never a send.
+            else:
+                if turns[-1][0] != "assistant" or not _object_placeholder(turns[-1][1]):
+                    return editor, pane, turns
+            if deadline is None:
+                deadline = time.monotonic() + 2
+            if time.monotonic() >= deadline:
+                raise ValueError("Gemini 尚未显示可核对的完整回答。请等待原聊天内容加载后重新连接。")
+            time.sleep(0.1)
+
     def poll(self):
         _, _, turns = self._view()
         turns = self._bound(turns)
-        self._align_receipt(turns)
+        try:
+            self._align_receipt(turns)
+        except _ContentUnavailable:
+            # A consumed answer can disappear temporarily even when the chat
+            # is idle. Preserve the last verified activity until a new turn.
+            self.candidate = None
+            return None
         consumed = self.last[0] if self.last else 0
         if self.last and (len(turns) < consumed or self.last != _signature(turns, consumed)):
+            if len(turns) >= consumed and turns[consumed - 1][0] == "assistant" and _object_placeholder(turns[consumed - 1][1]):
+                self.candidate = None
+                return None
             raise ValueError("原聊天中已接收的轮次发生变化，请核对后重新连接。")
         self.awaiting_reply = len(turns) > consumed
         if not self.awaiting_reply:
@@ -454,7 +517,7 @@ class MacChat:
                 and self.posted_user != _signature(turns, consumed + 1)):
             raise ValueError("无法核对当前问题对应的原聊天轮次，请重新连接。")
         index = consumed + 1
-        if len(turns) <= index or turns[index][0] != "assistant" or not turns[index][1]:
+        if len(turns) <= index or turns[index][0] != "assistant" or not turns[index][1] or _object_placeholder(turns[index][1]):
             if any(role == "assistant" for role, _ in turns[index + 1:]):
                 raise ValueError("原聊天已进入其他问题，无法确认上一问的回答。请核对后重新连接。")
             self.candidate = None
@@ -487,16 +550,12 @@ class MacChat:
         return None
 
     def check_tool_turn(self):
-        _, _, turns = self._view()
-        turns = self._bound(turns)
-        self._align_receipt(turns)
+        _, _, turns = self._ready_view()
         if self.last != _signature(turns):
             raise ValueError("原聊天轮次已改变，工具请求已失效。请核对后重新连接。")
 
     def send(self, text, *, wait_for_draft=False):
-        editor, _, turns = self._view()
-        turns = self._bound(turns)
-        self._align_receipt(turns)
+        editor, _, turns = self._ready_view()
         if not self.last or self.last != _signature(turns):
             raise ValueError("Gemini 已进入其他轮次。请核对原聊天和工作区，再接回或使用配对码。")
         if wait_for_draft and editor.get("AXValue") != "":

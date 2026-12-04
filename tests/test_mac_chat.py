@@ -2,6 +2,7 @@ import json
 import plistlib
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -39,6 +40,17 @@ class Node:
 def response(*nodes):
     toolbar = Node("AXGroup", Node("AXButton", AXIdentifier="copy-button"))
     return Node("AXRow", Node("AXCell", Node("AXGroup", *nodes, toolbar)))
+
+
+def code_response(body=None, *, inline_actions=False):
+    attrs = {"AXIdentifier": "code-widget-download-button-code-widget-download-button-code-widget-copy-button-code-widget-copy-button",
+             "AXValue": "\ufffc", "AXHelp": "下载代码、下载代码、复制、复制"}
+    if body is not None:
+        attrs["AXDescription"] = body
+    widget = Node("AXButton", **attrs)
+    if inline_actions:
+        return Node("AXRow", Node("AXCell", Node("AXGroup", widget, Node("AXButton", AXIdentifier="copy-button"))))
+    return response(widget)
 
 
 class ChatWindow:
@@ -358,6 +370,145 @@ class MacChatTests(unittest.TestCase):
             self.assertIsNone(chat.poll())
             self.assertEqual(chat.poll(), "[非文本内容]")
             self.assertIsNone(chat.poll())
+
+    def test_resume_tolerates_only_older_completed_widgets_and_layout_changes(self):
+        window, chat = ChatWindow(), MacChat()
+        marker = "[Local Desk " + "6c" * 10 + "]"
+        call = '{"tool":"list","args":{"path":"."}}'
+        read = '{"tool":"read","args":{"path":"example.java"}}'
+        window.user(marker + "\n说明")
+        window.model("普通回答")
+        window.user("列目录")
+        window.rows.children.append(code_response("```json\n" + call + "\n```"))
+        window.user("读文件")
+        window.rows.children.append(code_response(inline_actions=True))
+        window.user("再列目录")
+        window.rows.children.append(code_response(call))
+        window.user("最后的问答")
+        window.model("已完成")
+        def redraw(_):
+            window.rows.children[1] = response(Node("AXStaticText", AXValue=" 普通回答\n"))
+            window.rows.children[3] = code_response(inline_actions=True)
+            window.rows.children[5] = code_response("```json\n" + read + "\n```", inline_actions=True)
+            window.rows.children[7] = code_response(json.dumps(json.loads(call), indent=2, sort_keys=True))
+        with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                patch("localdesk.mac_chat.time.sleep", side_effect=redraw):
+            chat.resume(marker)
+        self.assertIsNone(chat.poll())
+        pane = window.editor.get("AXParent").get("AXParent")
+        self.assertEqual(_turns(pane)[3], ("assistant", "\ufffc"))
+        self.assertEqual(_turns(pane)[5], ("assistant", "```json\n" + read + "\n```"))
+
+    def test_resume_requires_a_real_latest_answer_and_stable_roles_and_contents(self):
+        marker = "[Local Desk " + "0c" * 10 + "]"
+        for changed in ("latest placeholder", "latest replaces text", "old role", "user placeholder",
+                        "old edit", "placeholder inside prose", "last question", "last answer", "fewer rows"):
+            with self.subTest(changed=changed):
+                window, chat = ChatWindow(), MacChat()
+                window.user(marker + "\n说明")
+                window.model("早先的回答")
+                window.user("早先问题")
+                window.rows.children.append(code_response() if changed == "old role" else code_response("旧代码"))
+                window.user("最近的问题")
+                window.rows.children.append(code_response() if changed == "latest placeholder" else code_response("最新回答"))
+                def redraw(_):
+                    if changed == "latest replaces text":
+                        window.rows.children[-1] = code_response()
+                    elif changed == "old role":
+                        window.rows.children[3] = Node("AXRow", Node("AXHeading", AXDescription="旧代码"))
+                    elif changed == "user placeholder":
+                        window.rows.children[2] = Node("AXRow", Node("AXHeading", AXDescription="\ufffc"))
+                    elif changed in ("old edit", "placeholder inside prose"):
+                        window.rows.children[3] = code_response("新代码" if changed == "old edit" else "不同\ufffc")
+                    elif changed == "last question":
+                        window.rows.children[-2] = Node("AXRow", Node("AXHeading", AXDescription="最近的问题\n"))
+                    elif changed == "last answer":
+                        window.rows.children[-1] = code_response("另一回答")
+                    elif changed == "fewer rows":
+                        del window.rows.children[1:3]
+                with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api), \
+                        patch("localdesk.mac_chat.time.sleep", side_effect=redraw), self.assertRaises(ValueError):
+                    chat.resume(marker)
+                self.assertIsNone(chat.last)
+
+    def test_current_unreadable_widget_never_becomes_a_received_answer_or_an_approved_send(self):
+        call = '{"tool":"list","args":{"path":"."}}'
+        for restored in (call, '{"tool":"read","args":{"path":"other"}}', None):
+            with self.subTest(restored=restored):
+                window, chat = ChatWindow(), MacChat()
+                chat.ax, chat.window, chat.marker = window.api, window.window, "[Local Desk test]"
+                window.user(chat.marker + "\n说明")
+                window.rows.children.append(code_response(inline_actions=True))
+                for _ in range(3):
+                    self.assertIsNone(chat.poll())
+                self.assertIsNone(chat.candidate)
+                window.rows.children[-1] = code_response(call)
+                with patch("localdesk.mac_chat.time.monotonic", side_effect=[1, 2]):
+                    self.assertIsNone(chat.poll())
+                    self.assertEqual(chat.poll(), call)
+                window.rows.children[-1] = code_response()
+                pane = window.editor.get("AXParent").get("AXParent")
+                button = next(n for n in pane.children if n.text("AXIdentifier") == "send_button")
+                button.press = Mock(wraps=button.press)
+                def restore(_):
+                    window.rows.children[1] = code_response(restored)
+                with patch("localdesk.mac_chat.time.sleep", side_effect=restore), \
+                        patch("localdesk.mac_chat.time.monotonic", side_effect=range(100)):
+                    if restored == call:
+                        chat.check_tool_turn()
+                        window.rows.children[1] = code_response()
+                        self.assertTrue(chat.send('{"result":{"entries":[]}}'))
+                        button.press.assert_called_once_with()
+                    else:
+                        with self.assertRaises(ValueError):
+                            chat.send('{"result":{"entries":[]}}')
+                        button.press.assert_not_called()
+                        self.assertEqual(window.editor.text("AXValue"), "")
+
+    def test_idle_desk_remains_sendable_when_a_consumed_answer_temporarily_becomes_an_object(self):
+        native, window = MacChat(), ChatWindow()
+        native.settle_seconds = 0.005
+        masked = code_response()
+        sampled = threading.Event()
+        seen = 0
+        poll = native.poll
+        def observe():
+            nonlocal seen
+            answer = poll()
+            if window.rows.children[-1] is masked:
+                seen += 1
+                if seen >= 2:
+                    sampled.set()
+            return answer
+        def until(check):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if check():
+                    return
+                time.sleep(0.005)
+            self.fail("desk follow-up did not reach the native chat")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "poll", side_effect=observe):
+            root = Path(tmp)
+            with DeskServer(Engine(root, {}), root, {}) as desk:
+                desktop = DesktopBridge(desk, factory=lambda: native, interval=0.005)
+                try:
+                    with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api):
+                        key = desk.dispatch("/api/bridge/start", {"kind": "mac", "question": "已完成的问题"})["id"]
+                    window.rows.children.append(code_response("这就是完整回复。"))
+                    ready = lambda: desk.dispatch("/api/chat/history", {})["can_send"]
+                    until(ready)
+                    complete = window.rows.children[-1]
+                    window.rows.children[-1] = masked
+                    self.assertTrue(sampled.wait(2))
+                    self.assertTrue(ready())
+                    window.rows.children[-1] = complete
+                    desk.dispatch("/api/chat/send", {"bridge": key, "id": "after-redraw", "text": "新问题"})
+                    pane = window.editor.get("AXParent").get("AXParent")
+                    until(lambda: _turns(pane)[-1][0] == "user" and _turns(pane)[-1][1].endswith("新问题"))
+                    window.model("新回复")
+                    until(ready)
+                finally:
+                    desktop.close()
 
     def test_switch_and_existing_draft(self):
         self.chat.last = _signature(self.turns)
