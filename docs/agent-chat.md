@@ -1,5 +1,46 @@
 # 在工作台里和 Gemini 聊项目
 
+## 多题问答
+
+当一个决定会影响后续工作时，可以让 Gemini 先用 `ask_user` 提问。例如「我要给这个项目加一个导出功能。先问我想导出哪种格式、要哪些字段，等我选完再写方案。」
+
+1. 每张卡片包含 1 至 4 题。导出格式可以是单选题，例如 CSV、JSON。导出字段可以是多选题，例如日期、地点、备注。
+2. 逐题选择，或用自己的话回答。如果已经选了 CSV，还可以补充「使用 UTF-8 编码」。可以先翻看后面的题，再返回补答或修改。复核页会标出未答的问题，答齐后即可提交。
+3. 进入核对页查看整组答案，再提交给 Gemini。自动连接会将答案一起传回原聊天。手动传递时，在工作台粘贴 Gemini 的完整问题请求，答完复制结果，再粘回原聊天。
+
+答案只表达本轮偏好。接下来的文件修改、任务和临时命令仍按各自的权限处理。即使已选择「全部允许」，问答卡也会等待你作答。遇到不想回答的问题组，可以取消本次请求。
+
+下面是一条 Gemini 可以发送的完整工具请求。每题的 `id` 在这一组内唯一。`multiple` 省略时为单选。
+
+```json
+{
+  "tool": "ask_user",
+  "args": {
+    "questions": [
+      {"id": "format", "question": "先支持哪种导出格式？", "options": ["CSV", "JSON"]},
+      {"id": "fields", "question": "哪些字段要导出？", "options": ["日期", "地点", "备注"], "multiple": true}
+    ]
+  }
+}
+```
+
+例如，选择 CSV 并补充编码要求、勾选日期和地点后，回执中的 `result.answers` 会同时包含两题。Gemini 可以区分勾选和补充的文字。
+
+```json
+{
+  "format": {"question": "先支持哪种导出格式？", "selected": ["CSV"], "text": "使用 UTF-8 编码"},
+  "fields": {"question": "哪些字段要导出？", "selected": ["日期", "地点"], "text": ""}
+}
+```
+
+## 提问交互的设计依据
+
+| 产品 | 官方资料中的做法 | Local Desk 的取舍 |
+| --- | --- | --- |
+| Claude Code | `AskUserQuestion` 一次可发 1 至 4 题。每题有选项和多选标记，客户端可以收集自定义文本，再把答案交还模型。[Claude Code Agent SDK](https://code.claude.com/docs/en/agent-sdk/user-input) | 将相互关联的决定放在同一组。单选、多选都允许自由填写和补充说明。 |
+| OpenAI Codex | App Server 支持一次提出 1 至 3 个简短问题，并可提供自定义答案入口。响应按问题 ID 对应答案。[App Server 文档](https://developers.openai.com/codex/app-server/) · [官方响应类型](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ToolRequestUserInputResponse.ts) | 保留原题与稳定的 ID。即使返回前一题修改，答案仍对应同一问题。 |
+| VS Code Copilot | 聊天中的问题卡支持单选、多选及自由输入。多题界面提供前后导航，辅助技术可以读出当前题号与总题数。[问题卡](https://code.visualstudio.com/updates/v1_109#_ask-questions-tool-experimental) · [题号与导航](https://code.visualstudio.com/updates/v1_110#_question-carousel-accessibility) | 在对话里逐题作答。提交前把各题与答案集中显示，方便检查遗漏或修改决定。 |
+
 ## 交互参考
 
 | 参考产品 | 官方文档中的交互 | 在 Local Desk 中的应用 |

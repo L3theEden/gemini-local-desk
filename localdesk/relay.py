@@ -115,3 +115,10 @@ class Operation:
 class Ticket:
     expires: float
     operation: Operation
+
+
+@dataclass
+class QuestionReceipt:
+    expires: float
+    bridge_id: Optional[str]
+    result: dict

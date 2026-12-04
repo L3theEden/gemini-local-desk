@@ -23,12 +23,31 @@ function takeSessionToken() {
   const fragment = location.hash.slice(1);
   if (fragment) {
     history.replaceState(null,"",location.pathname + location.search);
-    try { sessionStorage.setItem(key,fragment); } catch { /* Storage may be unavailable. */ }
+    try {
+      if (sessionStorage.getItem(key) !== fragment) {
+        QuestionForm.retain([]);
+        sessionStorage.removeItem("gemini-local-desk.manual-question");
+      }
+      sessionStorage.setItem(key,fragment);
+    } catch { /* Storage may be unavailable. */ }
     return fragment;
   }
   try { return sessionStorage.getItem(key); } catch { return null; }
 }
 const token = takeSessionToken();
+const manualQuestionKey = "gemini-local-desk.manual-question";
+let manualQuestionId, shownQuestionResult = null, checkingQuestion = false, nextQuestionCheck = 0;
+let uncertainQuestionId = null, questionInput = null;
+try {manualQuestionId = sessionStorage.getItem(manualQuestionKey);} catch { /* Optional storage. */ }
+function rememberManualQuestion(id) {
+  if (manualQuestionId && id !== manualQuestionId) QuestionForm.forget(manualQuestionId);
+  manualQuestionId = id; shownQuestionResult = null; nextQuestionCheck = 0;
+  questionInput = id ? request.value : null;
+  try {
+    if (id) sessionStorage.setItem(manualQuestionKey,id);
+    else sessionStorage.removeItem(manualQuestionKey);
+  } catch { /* The active tab can still complete the questionnaire. */ }
+}
 const manualCommandKey = "gemini-local-desk.manual-command";
 let manualCommandId;
 try {manualCommandId = sessionStorage.getItem(manualCommandKey);} catch { /* Memory still works. */ }
@@ -70,6 +89,7 @@ function report(error, prefix="", action="", commandId=null) {
   if ([401,403].includes(error.status)) {
     ready = false; bridge = null; activeCommand = null; lastError = "";
     rememberManualCommand(null);
+    rememberManualQuestion(null);
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
     setTicket(null); clearManualResult();
     $("desk-prompt").textContent = ""; $("prompt-details").hidden = true;
@@ -122,11 +142,12 @@ function controls() {
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
   $("send-message").disabled = locked || busy || !input || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart);
   $("send-message").title = active ? "发送消息" : "连接并发送";
-  $("compose-status").textContent = updating ? "连接处理中…" : active && !historyData.can_send ? stateNames[phase] || "" : "";
+  const phaseLabel = phase === "approval" && ticket?.tool === "ask_user" ? "等待回答" : stateNames[phase];
+  $("compose-status").textContent = updating ? "连接处理中…" : active && !historyData.can_send ? phaseLabel || "" : "";
   const badge = active ? sourceNames[current] : "Gemini";
   $("model-label").textContent = badge;
   $("composer-source").textContent = active ? badge + " · 普通聊天" : "通过" + sourceNames[current] + "发送";
-  $("bridge-state").textContent = active ? stateNames[phase] || "已连接" : updating ? "连接处理中…" : "尚未连接";
+  $("bridge-state").textContent = active ? phaseLabel || "已连接" : updating ? "连接处理中…" : "尚未连接";
   $("bridge-setup").hidden = active;
   $("bridge-live").hidden = !active;
   for (const el of document.querySelectorAll("[data-source]")) {
@@ -153,6 +174,7 @@ function controls() {
   $("prepare-intro").disabled = request.disabled || !!request.value;
   $("copy-prompt").disabled = !$("desk-prompt").textContent;
   $("execute").disabled = $("cancel").disabled = locked || !!task || !ticket;
+  QuestionForm.lock(locked || !!task || (!!ticket && ticket.id === uncertainQuestionId));
   $("execute").textContent = task === "approve" ? "正在执行…" : "确认执行";
   if (ticket?.tool === "command" && activeCommand && activeCommand.id !== ticket.id) {
     $("execute").disabled = true;
@@ -177,18 +199,24 @@ function clearManualResult() {
   $("result-panel").hidden = true; $("desk-result").textContent = ""; $("intro-text").textContent = "";
   $("manual-directory-result").replaceChildren(); $("manual-directory-result").hidden = true;
   $("manual-command-result").replaceChildren(); $("manual-command-result").hidden = true;
+  $("manual-answers").replaceChildren(); $("manual-answers").hidden = true;
 }
 function setTicket(next,origin) {
   if (ticket?.id === next?.id) return;
   ticket = next; ticketSource = next ? origin : null;
+  const questionnaire = next?.tool === "ask_user";
+  review.toggleAttribute("data-questionnaire",questionnaire);
+  QuestionForm.open(questionnaire ? next : null);
+  $("tool-actions").hidden = $("review-detail").hidden = !!questionnaire;
   if (next) {
     clearManualResult();
-    $("review-heading").textContent = next.tool === "command" ? "允许执行这条临时命令？" :
+    $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "允许执行这条临时命令？" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
     $("review-title").textContent = ChatView.reviewText(next.title);
     $("tool-label").textContent = next.tool;
-    ChatView.detail($("review-detail"),next.tool,next.detail);
+    if (questionnaire && origin === "manual" && manualQuestionId !== next.id) rememberManualQuestion(next.id);
+    if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail);
     if (origin === "bridge") notifyApproval();
   } else { lastNotification?.close(); lastNotification = null; }
 }
@@ -199,11 +227,12 @@ function mountReview() {
     if (target) parent.append(review);
     else parent.prepend(review);
   }
-  $("review-title").hidden = !!target;
+  $("review-title").hidden = !!target || ticket?.tool === "ask_user";
 }
 function applyOverview(data) {
   if (data.bridge && data.bridge.id !== bridge?.id) {
     rememberManualCommand(null);
+    if (ticketSource !== "manual") rememberManualQuestion(null);
     if (ticketSource !== "manual") clearManualResult();
   }
   activeCommand = data.command || null;
@@ -214,11 +243,15 @@ function applyOverview(data) {
   if (bridge) source = bridge.kind;
   if (bridge) uncertainStart = false;
   const pending = bridge?.status?.preview;
-  if (ticketSource !== "manual" && (!task || !["approve","deny"].includes(task))) setTicket(pending || null,"bridge");
+  if (uncertainQuestionId && ticketSource === "bridge" && task !== "answer") {
+    notice(pending?.id === uncertainQuestionId ? "问卷仍待确认，可以核对后再次提交。" : "");
+    uncertainQuestionId = null;
+  }
+  if (ticketSource !== "manual" && !["approve","deny","answer"].includes(task)) setTicket(pending || null,"bridge");
   const last = bridge?.status?.last;
   $("bridge-last").textContent = last ? ChatView.reviewText(last.title || last.tool) : "";
   lastError = data.bridge_error || "";
-  document.title = (pending ? "待批准 · " : "") + "Gemini Local Desk · 项目对话";
+  document.title = (pending?.tool === "ask_user" ? "待回答 · " : pending ? "待批准 · " : "") + "Gemini Local Desk · 项目对话";
 }
 function renderChat(redraw=true) {
   const h = historyData;
@@ -264,11 +297,15 @@ async function refresh() {
     const follow = nearEnd();
     const previousCount = historyData.messages.length;
     applyOverview(overview);
+    // Only the full overview identifies the current bridge ticket. Session
+    // bootstrap omits its preview, and manual tickets are recovered separately.
+    QuestionForm.retain([overview.bridge?.status?.preview?.id,manualQuestionId]);
     if (!h.unchanged) historyData = h;
     if (localOffline) {localOffline = false; notice();}
     connection("ok","本机已连接");
     renderChat(!h.unchanged);
     void recoverManualCommand();
+    void recoverQuestion();
     if (follow && (previousCount !== historyData.messages.length || !h.unchanged && historyData.draft)) scroller.scrollTop = scroller.scrollHeight;
   } catch (err) {
     if (ready && !localOffline) {
@@ -487,7 +524,12 @@ function showResult(response, focus=true) {
     title.textContent = (info.tool === "command" ? "临时命令" : "命名任务") + " · " + ChatView.commandStatus(info,status);
     terminal.append(title,ChatView.commandView(info));
   }
-  $("desk-result").hidden = (directory && info.tool === "list") || command;
+  const answerBox = $("manual-answers");
+  const questionResult = info?.tool === "ask_user" && (info.answers || info.cancelled);
+  answerBox.replaceChildren(); answerBox.hidden = !questionResult;
+  if (info?.tool === "ask_user" && info.answers) answerBox.append(QuestionForm.resultView(info));
+  else if (questionResult) answerBox.textContent = info.message || "已取消这份问卷。";
+  $("desk-result").hidden = (directory && info.tool === "list") || command || !!questionResult;
   $("plain-intro").hidden = response.result?.tool !== "context";
   $("intro-text").textContent = response.result?.tool === "context" ? projectQuestion(response.result) : "";
   $("result-panel").hidden = false;
@@ -516,9 +558,54 @@ async function recoverManualCommand() {
     }
   } finally {recoveringManual = false;}
 }
+async function recoverQuestion() {
+  const id = manualQuestionId;
+  if (!id || id === shownQuestionResult || checkingQuestion || task || bridge || (ticket && ticket.id !== id) ||
+      Date.now() < nextQuestionCheck) return;
+  const gen = generation;
+  checkingQuestion = true; nextQuestionCheck = Date.now() + 3000;
+  try {
+    const saved = await api("questions/pending",{id});
+    if (manualQuestionId !== id || shownQuestionResult === id || generation !== gen || task || bridge || !ready) return;
+    if (saved.preview) {
+      setTicket(saved.preview,"manual");
+    } else if (saved.result) {
+      setTicket(null); shownQuestionResult = id; showResult({result:saved.result},false);
+      QuestionForm.forget(id);
+      if (request.value === questionInput) request.value = "";
+    }
+    if (uncertainQuestionId === id) {uncertainQuestionId = null; notice(saved.preview ? "问卷仍待确认，可以核对后再次提交。" : "");}
+    mountReview(); controls();
+  } catch (error) {
+    if (error.status === 409 && manualQuestionId === id && generation === gen && !task && !bridge) {
+      if (ticket?.id === id) setTicket(null);
+      if (uncertainQuestionId === id) uncertainQuestionId = null;
+      rememberManualQuestion(null); notice("这份问卷已失效，可重新粘贴请求。"); controls();
+    }
+  } finally {checkingQuestion = false;}
+}
+async function finishQuestion(answers) {
+  if (task || !ready || localOffline || ticket?.tool !== "ask_user") return;
+  const id = ticket.id, manual = ticketSource === "manual";
+  task = "answer"; ++generation; controls(); notice();
+  try {
+    const reply = answers ? await api("questions/submit",{id,answers}) : await api("cancel",{id});
+    if (ticket?.id !== id) return;
+    setTicket(null); mountReview();
+    if (manual) {
+      shownQuestionResult = id; if (request.value === questionInput) request.value = "";
+      showResult({result:reply.result});
+    } else feedback(answers ? "已提交整组回答" : "已取消问卷");
+  } catch (error) {
+    nextQuestionCheck = 0;
+    if (!error.status || error.status >= 500 || error.status === 409) uncertainQuestionId = id;
+    report(error,!error.status ? "请核对本机连接与问卷状态。" : "");
+  } finally {task = ""; ++generation; controls(); await refresh();}
+}
+QuestionForm.actions(answers => finishQuestion(answers),() => finishQuestion(null));
 async function preview() {
   if (request.disabled || !request.value.trim()) return;
-  task = "preview"; ++generation; controls(); notice(); rememberManualCommand(null); clearManualResult();
+  task = "preview"; ++generation; controls(); notice(); rememberManualCommand(null); rememberManualQuestion(null); clearManualResult();
   try {
     const next = await api("preview",{text:request.value});
     if ("result" in next) {request.value = ""; showResult(next);}
@@ -533,7 +620,7 @@ request.addEventListener("keydown",e => {
 $("desk-preview").onclick = preview;
 $("prepare-intro").onclick = () => {if (!request.disabled && !request.value) {request.value = '{"tool":"context","args":{}}'; void preview();}};
 async function resolveTicket(approve) {
-  if (!ticket || task) return;
+  if (!ticket || task || ticket.tool === "ask_user") return;
   const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";
   task = approve ? "approve" : "deny"; ++generation; controls(); notice();
   if (manual && command && approve) {

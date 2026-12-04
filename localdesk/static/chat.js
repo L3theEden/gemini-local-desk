@@ -108,7 +108,7 @@ const ChatView = (() => {
     flush();
     return parent;
   }
-  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal"};
+  const toolIcons = {context:"book",list:"folder",find:"search",grep:"search",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
   const states = {pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",interrupted:"运行已中止",error:"未成功",expired:"已过期",stopped:"已停止"};
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
@@ -211,12 +211,15 @@ const ChatView = (() => {
     if (listed && entries && typeof result.path === "string") card.dataset.listedPath = result.path;
     const processTool = row.tool === "run" || row.tool === "command";
     const status = listed ? (entries ? `已列出 ${result.entry_count ?? entries.length} 项` : "清单缺失")
+      : row.tool === "ask_user" && row.state === "pending" ? "待回答"
+      : row.tool === "ask_user" && row.state === "executed" ? "已回答"
+      : row.tool === "ask_user" && row.state === "cancelled" ? "已取消"
       : processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
     badge.append(icon(row.state === "executed" ? "check" : row.state === "error" ? "warning" : "clock"), status);
     arrow.append(icon("chevron"));
     summary.append(glyph,node("span","tool-name",reviewText(row.title || row.tool)),badge,arrow);
     card.append(summary,body);
-    if (row.detail && !listed) {
+    if (row.detail && !listed && row.tool !== "ask_user") {
       const output = node("pre","output");
       detail(output,row.tool,row.detail);
       body.append(node("h3","","操作预览"),output);
@@ -231,6 +234,8 @@ const ChatView = (() => {
       }
     }
     else if (processTool && result) body.append(commandView(result,row.result_truncated));
+    else if (row.tool === "ask_user" && result?.answers) body.append(QuestionForm.resultView(result));
+    else if (row.tool === "ask_user" && result?.cancelled) body.append(node("p","",result.message || "已取消这份问卷。"));
     else if (row.tool === "read" && typeof result?.text === "string") {
       const position = Number.isInteger(result.offset_bytes) ? "字节偏移 " + result.offset_bytes : "第 " + result.start + " 行起";
       body.append(node("h3","","文件内容 · " + position),node("pre","output",reviewText(result.text) || "（本页为空）"));

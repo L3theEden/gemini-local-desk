@@ -186,6 +186,29 @@ pre,code {font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Consolas,monos
 #review-title {display:block;font-size:14px;overflow-wrap:anywhere}
 .approval .output {margin-top:9px;background:var(--paper)}
 .approval-actions {justify-content:flex-end;margin-top:12px}
+#review[data-questionnaire] {border-color:var(--line);background:var(--well)}
+#review[data-questionnaire] .approval-title {color:var(--accent)}
+#review[data-questionnaire] .approval-icon {display:none}
+#question-form,.question-options {min-width:0;border:0;padding:0;margin:0}
+#question-step,.question-options legend {color:var(--muted);font-size:12px}
+#question-title {margin:4px 0 10px;font-size:16px;overflow-wrap:anywhere;white-space:pre-wrap}
+.question-options legend {margin-bottom:8px}
+.question-options label {display:flex;align-items:baseline;gap:9px;padding:9px 12px;margin:0 0 5px;background:var(--paper);border:1px solid var(--line);border-radius:9px;cursor:pointer}
+.question-options label:has(input:checked) {border-color:var(--accent);background:var(--wash)}
+.question-options input {accent-color:var(--accent);flex:none;margin:0}
+.question-options label span,.answer-list p,.answer-heading strong {white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.clear-answer-choice {padding:2px 4px;font-size:12px}
+.question-text-label {display:block;font-weight:550;font-size:13px;margin:9px 0 4px}
+#question-custom {display:block;width:100%;border-radius:9px;border:1px solid var(--line);background:var(--paper);padding:8px 10px;resize:vertical}
+.question-error {color:var(--danger);font-size:12px}
+.question-navigation {display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:13px}
+#question-cancel {margin-right:auto}
+.answer-list {padding-left:20px;margin:8px 0}
+.answer-list li {padding:5px 0}
+.answer-heading {display:flex;align-items:baseline;gap:8px;justify-content:space-between}
+.answer-heading .quiet {flex:none;padding:2px 6px}
+.answer-list p {margin:2px 0;color:var(--secondary)}
+.answer-choice::before {content:"• ";color:var(--accent)}
 .manual-result {border:1px solid var(--line);border-radius:14px;padding:15px;margin-top:18px}
 .section-head {justify-content:space-between;margin-bottom:10px}
 #plain-intro {margin:10px 0;font-size:13px}

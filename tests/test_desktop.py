@@ -144,6 +144,29 @@ class DesktopBridgeTests(unittest.TestCase):
             self.server.dispatch("/api/execute", {"id": ticket})
         self.assertFalse((self.root / "note.txt").exists())
 
+    def test_questionnaire_waits_for_one_complete_answer_in_the_bound_mac_chat(self):
+        self.server.dispatch("/api/policy", {"mode": "all"})
+        questions = [{"id": "format", "question": "用哪种格式？", "options": ["正文", "表格"]},
+                     {"id": "topics", "question": "要哪些内容？", "options": ["摘要", "示例"], "multiple": True}]
+        self.chat.ask("ask_user", questions=questions)
+        self.wait_for(lambda: self.status().get("preview"))
+        preview = self.status()["preview"]
+        self.assertEqual(preview["tool"], "ask_user")
+        self.assertTrue(self.chat.results.empty())
+        answers = {"format": {"selected": ["表格"], "text": ""},
+                   "topics": {"selected": ["摘要", "示例"], "text": "示例使用中文"}}
+        self.chat.draft = "先保留这段草稿"
+        result = self.server.dispatch("/api/questions/submit", {"id": preview["id"], "answers": answers})
+        self.wait_for(lambda: self.status()["chat_state"] == "waiting_user")
+        self.assertTrue(self.chat.results.empty())
+        self.chat.draft = ""
+        self.assertEqual(self.chat.results.get(timeout=4), result["result"])
+        self.wait_for(lambda: self.status()["state"] == "idle")
+        self.chat.messages.put("我会把中文示例和摘要整理成表格。")
+        self.wait_for(lambda: self.server.dispatch("/api/chat/history", {})["can_send"])
+        self.assertEqual(self.server.dispatch("/api/chat/history", {})["messages"][-1]["text"],
+                         "我会把中文示例和摘要整理成表格。")
+
     def test_slow_native_reply_can_still_complete_after_status_hint(self):
         self.desktop.reply_hint_after = 0.01
         self.wait_for(lambda: self.status()["chat_state"] == "waiting_user")

@@ -9,15 +9,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
-from . import __version__
+from . import __version__, questions
 from .protocol import decode, instructions, parse_bridge_request, parse_request
-from .relay import Bridge, Operation, POLICIES, RequestError, Ticket, Turn
+from .relay import Bridge, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
 class DeskServer(ThreadingHTTPServer):
     # Join worker threads after signalling the active temporary command to stop.
     daemon_threads = False
     ttl = 300
+    question_ttl = 30 * 60
+    max_question_receipts = 32
     max_pending = 12
 
     def __init__(self, engine, root, tasks, port=0):
@@ -26,6 +28,7 @@ class DeskServer(ThreadingHTTPServer):
         self.session_info = {"workspace": str(root), "tasks": sorted(tasks),
                              "version": __version__, "prompt": instructions(tasks)}
         self.pending = {}
+        self.question_receipts = {}
         self.mode = "ask"
         self.bridge = None
         self.bridge_error = None
@@ -42,6 +45,7 @@ class DeskServer(ThreadingHTTPServer):
         for route, name, mime in (("/", "index.html", "text/html"),
                                   ("/app.js", "app.js", "text/javascript"),
                                   ("/chat.js", "chat.js", "text/javascript"),
+                                  ("/questions.js", "questions.js", "text/javascript"),
                                   ("/style.css", "style.css", "text/css")):
             self.assets[route] = (static.joinpath(name).read_bytes(), mime + "; charset=utf-8")
         super().__init__(("127.0.0.1", port), DeskHandler)
@@ -52,6 +56,7 @@ class DeskServer(ThreadingHTTPServer):
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/execute": {"id"}, "/api/cancel": {"id"},
+                  "/api/questions/pending": {"id"}, "/api/questions/submit": {"id", "answers"},
                   "/api/command/stop": {"id"}, "/api/command/result": {"id"},
                   "/api/bridge/start": {"kind"}, "/api/bridge/status": {"bridge"},
                   "/api/bridge/request": {"bridge", "id", "text"},
@@ -118,6 +123,10 @@ class DeskServer(ThreadingHTTPServer):
                 if self.last_manual_command and body["id"] == self.last_manual_command[0]:
                     return {"state": "done", "result": self.last_manual_command[1]}
                 raise RequestError(409, "本机没有这次手动命令的结果。")
+            if route == "/api/questions/pending":
+                return self._manual_question(body["id"])
+            if route == "/api/questions/submit":
+                return self._answer_questions(body["id"], body["answers"])
             if route == "/api/preview":
                 response = self._prepare(parse_request(body["text"]))
             elif route in ("/api/execute", "/api/cancel"):
@@ -203,6 +212,8 @@ class DeskServer(ThreadingHTTPServer):
                 bridge.seen.clear()
                 self.pending = {key: ticket for key, ticket in self.pending.items()
                                 if ticket.operation.bridge is not bridge}
+                self.question_receipts = {key: receipt for key, receipt in self.question_receipts.items()
+                                          if receipt.bridge_id != bridge.id}
                 if reason is not None:
                     self.bridge_error = str(reason)[:2000]
                 response = {"ok": True, **bridge.status(self.mode)}
@@ -227,6 +238,9 @@ class DeskServer(ThreadingHTTPServer):
 
     def _expire_tickets(self):
         now = time.monotonic()
+        for key, receipt in list(self.question_receipts.items()):
+            if receipt.expires <= now:
+                del self.question_receipts[key]
         for key, ticket in list(self.pending.items()):
             if ticket.expires <= now:
                 del self.pending[key]
@@ -256,24 +270,38 @@ class DeskServer(ThreadingHTTPServer):
         return turn.snapshot()
 
     def _prepare(self, request, bridge=None):
-        public, state = self.engine.preview(request)
         tool = request["tool"]
+        if tool == "ask_user":
+            state = questions.prepare(request["args"])
+            public = questions.preview(state)
+        else:
+            public, state = self.engine.preview(request)
         op = Operation(state, tool, bridge)
         if bridge:
             bridge.turn.title = public["title"]
             bridge.chat.tool(bridge.turn.entry, "running", title=public["title"], detail=public["detail"])
-        if tool != "command" and tool in POLICIES[self.mode]:
+        if tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
         if len(self.pending) >= self.max_pending:
-            raise RequestError(429, "待确认请求过多，请取消已有预览或等待五分钟。")
+            raise RequestError(429, "待处理请求过多，请先处理已有请求。")
         key = secrets.token_urlsafe(24)
-        self.pending[key] = Ticket(time.monotonic() + self.ttl, op)
+        ttl = self.question_ttl if tool == "ask_user" else self.ttl
+        self.pending[key] = Ticket(time.monotonic() + ttl, op)
         return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
 
     def _consume(self, key, cancel):
         if not isinstance(key, str) or key not in self.pending:
+            receipt = self.question_receipts.get(key) if isinstance(key, str) else None
+            if cancel and receipt and receipt.result.get("cancelled"):
+                return {"ok": True, "result": receipt.result}
             raise RequestError(409, "预览已过期、已取消或已执行，请重新预览。")
         op = self.pending[key].operation
+        if op.tool == "ask_user":
+            if not cancel:
+                raise RequestError(409, "请填写答案并提交，或取消本次提问。")
+            result = {"tool": "ask_user", "cancelled": True, "message": "用户取消了本次提问。"}
+            self._finish_questions(key, op, result, "cancelled")
+            return {"ok": True, "result": result}
         if not cancel and op.tool == "command":
             if self.active_command or self.closing:
                 raise RequestError(409, "工作台正在关闭或上一条临时命令尚未结束。")
@@ -294,6 +322,42 @@ class DeskServer(ThreadingHTTPServer):
         elif op.tool == "command":
             return {"ok": True, "result": result}
         return {"ok": True}
+
+    def _manual_question(self, key):
+        if isinstance(key, str):
+            ticket = self.pending.get(key)
+            if ticket and ticket.operation.tool == "ask_user" and not ticket.operation.bridge:
+                return {"preview": {**questions.preview(ticket.operation.state), "id": key,
+                                    "tool": "ask_user", "source": "manual"}}
+            receipt = self.question_receipts.get(key)
+            if receipt and not receipt.bridge_id:
+                return {"result": receipt.result}
+        raise RequestError(409, "手工提问已失效或不属于这张票据。")
+
+    def _answer_questions(self, key, answers):
+        ticket = self.pending.get(key) if isinstance(key, str) else None
+        if ticket and ticket.operation.tool == "ask_user":
+            op = ticket.operation
+            result = questions.result(op.state, answers)
+            self._finish_questions(key, op, result, "executed")
+            return {"result": result}
+        receipt = self.question_receipts.get(key) if isinstance(key, str) else None
+        if receipt and "answers" in receipt.result:
+            previous = {qid: {"selected": value["selected"], "text": value["text"]}
+                        for qid, value in receipt.result["answers"].items()}
+            if answers == previous:
+                return {"result": receipt.result}
+        raise RequestError(409, "提问已失效或已提交，不能更改答案。")
+
+    def _finish_questions(self, key, op, result, outcome):
+        # The caller holds work_lock: submit/cancel/stop can produce only one result.
+        del self.pending[key]
+        if op.bridge:
+            op.bridge.finish(result, outcome)
+        if len(self.question_receipts) >= self.max_question_receipts:
+            del self.question_receipts[next(iter(self.question_receipts))]
+        self.question_receipts[key] = QuestionReceipt(time.monotonic() + self.question_ttl,
+                                                      op.bridge.id if op.bridge else None, result)
 
     def _perform(self, op, reply_to_transport):
         if op.cancel_event is None:

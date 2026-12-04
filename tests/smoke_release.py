@@ -46,7 +46,7 @@ def main():
                 with urlopen(req, timeout=5) as response:
                     return json.load(response)
 
-            for resource in ("/", "/style.css", "/app.js", "/chat.js"):
+            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js"):
                 with urlopen(origin + resource, timeout=5) as response:
                     assert response.read(), resource
             request = {"tool": "read", "args": {"path": "sample.txt"}}
@@ -98,6 +98,16 @@ def main():
             assert command["exit_code"] == 0 and command["output"].strip() == "locally-approved"
             assert command["timeout_seconds"] == 45
             assert not command["cancelled"] and not command["timed_out"]
+            questions = [{"id": "format", "question": "如何呈现结果？", "options": ["摘要", "表格"]}]
+            asked = api("bridge/request", {"bridge": bridge, "id": "format-choice",
+                        "text": json.dumps({"tool": "ask_user", "args": {"questions": questions}})})
+            assert asked["state"] == "pending" and asked["preview"]["tool"] == "ask_user"
+            choice = api("questions/submit", {"id": asked["preview"]["id"],
+                         "answers": {"format": {"selected": ["表格"], "text": "两列"}}})
+            assert choice["result"]["answers"]["format"]["text"] == "两列"
+            returned = api("bridge/status", {"bridge": bridge})
+            assert json.loads(returned["reply"]) == choice
+            api("bridge/ack", {"bridge": bridge, "id": "format-choice"})
             api("policy", {"mode": "read"})
             turn("mkdir", {"path": "docs"}, approval=True)
             turn("write", {"path": "docs/result.txt", "content": "verified"}, approval=True)

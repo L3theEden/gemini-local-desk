@@ -79,6 +79,10 @@ send.addEventListener("click", () => {
   if (text === "查看示例文件") window.answer('{"tool":"read","args":{"path":"example.json"}}');
   if (text === "打印示例记录") window.answer('{"tool":"run","args":{"task":"record"}}');
   if (text === "按原格式展示刚才的执行记录") window.answer(window.lastProgramResult);
+  if (text === "把报告偏好放在一组问题里") window.answer(JSON.stringify({tool:"ask_user",args:{questions:[
+    {id:"format",question:"使用哪种格式？",options:["文档","表格"]},
+    {id:"topics",question:"包含哪些内容？",options:["摘要","示例"],multiple:true}
+  ]}}));
   if (text === "将校准结果存起来") window.answer(JSON.stringify({tool:"write",args:{path:"checked.txt",content:"checked"}}));
   if (text === "模拟生成中") window.answer("正在计算温差", false);
   if (text === "模拟服务错误") {
@@ -88,7 +92,9 @@ send.addEventListener("click", () => {
   }
   try {
     const packet = JSON.parse(text);
-    if (packet.result?.tool === "read" && packet.result.path === "example.json") {
+    if (packet.result?.tool === "ask_user") {
+      window.answer("按已提交的选择使用" + packet.result.answers.format.selected[0] + "，" + packet.result.answers.topics.text);
+    } else if (packet.result?.tool === "read" && packet.result.path === "example.json") {
       window.answer("文件里的 tool 只是示例字段。");
     } else if (packet.result?.tool === "run" && packet.result.task === "record") {
       window.lastProgramResult = text;
@@ -473,6 +479,21 @@ async function smoke() {
     await sendQuestion("按原格式展示刚才的执行记录");
     await answers.filter({hasText:'"exit_code": 0'}).waitFor();
     assert.equal(toolRequests.length, beforeExamples + 2, "A later question can quote tool output as ordinary data");
+    await sendQuestion("把报告偏好放在一组问题里");
+    await desk.getByRole("radio",{name:"表格",exact:true}).check();
+    await desk.getByRole("button",{name:"下一题",exact:true}).click();
+    await desk.getByRole("checkbox",{name:"摘要",exact:true}).check();
+    await desk.getByRole("checkbox",{name:"示例",exact:true}).check();
+    const form = desk.locator("#question-form");
+    await form.locator("textarea").fill("同时列出版本号");
+    await form.getByRole("button",{name:"复核回答",exact:true}).click();
+    const countReceipts = () => chat.evaluate(() => window.sent.filter(text => {
+      try { return JSON.parse(text).result?.tool === "ask_user"; } catch { return false; }
+    }).length);
+    assert.equal(await countReceipts(),0);
+    await form.getByRole("button",{name:"确认提交",exact:true}).click();
+    await answers.filter({hasText:"按已提交的选择使用表格，同时列出版本号"}).waitFor();
+    assert.equal(await countReceipts(),1);
     await sendQuestion("模拟服务错误");
     await desk.locator('#messages > [data-role="system"]').filter({hasText:"服务暂不可用"}).waitFor();
     assert.equal(await chat.evaluate(() => window.sent.filter(text => text === "模拟服务错误").length), 1,

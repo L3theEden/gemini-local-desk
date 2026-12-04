@@ -9,6 +9,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./style.css">
   <script src="./chat.js" defer></script>
+  <script src="./questions.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -100,13 +101,24 @@
             <strong id="review-title"></strong>
             <p id="command-review-note" hidden>请核对整条命令、工作目录和时限。批准后将以当前系统用户的权限执行。</p>
             <pre id="review-detail" class="output" dir="auto"></pre>
-            <div class="approval-actions"><button id="cancel" class="secondary">拒绝</button><button id="execute" class="primary">确认执行</button></div>
+            <div class="approval-actions" id="tool-actions"><button id="cancel" class="secondary">拒绝</button><button id="execute" class="primary">确认执行</button></div>
+            <fieldset id="question-form" aria-labelledby="question-title" hidden>
+              <div id="question-step"></div>
+              <h3 id="question-title" dir="auto" tabindex="-1"></h3>
+              <div id="question-fields"></div>
+              <div class="question-navigation">
+                <button type="button" id="question-cancel" class="quiet">取消问卷</button>
+                <button type="button" id="question-back" class="secondary">上一题</button>
+                <button type="button" id="question-next" class="primary">下一题</button>
+              </div>
+            </fieldset>
           </section>
           <section class="manual-result" id="result-panel" aria-labelledby="result-heading" hidden>
             <div class="section-head"><h2 id="result-heading" tabindex="-1">手动执行结果</h2><button id="copy-result" class="secondary">复制结果</button></div>
             <div id="plain-intro" hidden><button id="copy-intro" class="primary">复制普通提问</button><details><summary>查看项目资料和问题</summary><pre id="intro-text" dir="auto"></pre></details></div>
             <div id="manual-directory-result" hidden></div>
             <div id="manual-command-result" hidden></div>
+            <div id="manual-answers" hidden></div>
             <pre id="desk-result" class="output" dir="auto"></pre>
           </section>
         </div>

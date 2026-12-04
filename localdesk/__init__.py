@@ -1,3 +1,3 @@
 """A local, user-reviewed tool desk for text chats."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

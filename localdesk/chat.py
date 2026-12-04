@@ -44,6 +44,10 @@ def _clip(text, budget):
 
 
 def _history_result(result, reply):
+    # These replies are bounded by the number of questions, choices and text
+    # length. Keep complete answers so a restored transcript can show each one.
+    if result.get("tool") == "ask_user":
+        return reply, False
     shown, truncated = _clip(reply, MAX_TOOL_RESULT)
     if not truncated:
         return shown, False
