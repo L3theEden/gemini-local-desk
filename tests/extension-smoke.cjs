@@ -1,7 +1,7 @@
-// Optional developer test. Requires Playwright, Chrome with Extensions.triggerAction,
+// Optional developer test. Requires Git, Playwright, Chrome with Extensions.triggerAction,
 // and a Python interpreter (override PYTHON if needed). No signed-in browser is used.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -14,6 +14,8 @@ const openingQuestion = "介绍下这个项目是做什么的？";
 const readmeFact = "GLD-731";
 const reply = '{"tool":"read","args":{"path":"sample.txt"}}';
 const exampleData = '{"tool":"write","args":{"path":"example-only.txt","content":"example"}}';
+const gitCommand = 'git status --short && echo "=== DIFF STAT ===" && git diff --stat && git diff --cached --stat && echo "=== MAIN DIFF ===" && git diff src/main';
+const rawQuotedCommand = '{"tool":"command","args":{"command":"' + gitCommand + '","cwd":"."}}';
 const dataQuestion = "解释 JSON 里的 tool 和 result。\n第二行  保留空格与引号：\"示例\"。";
 const tableAnswer = `<p>校准结果如下。</p><table><caption>观测记录</caption>
 <thead><tr><th>位置</th><th>读数</th><th>备注</th></tr></thead><tbody>
@@ -76,6 +78,10 @@ send.addEventListener("click", () => {
     window.answer(text.includes("${openingQuestion}") ? "${readmeFact} 日晷校准项目。" : "已连接工作台。");
   }
   if (text === "继续解释校准表") window.answer("表格用于校准日晷的读数。");
+  if (text === "逐次核对两条命令") window.answer(JSON.stringify({tool:"command",args:{command:"echo DESK_FIRST"}}));
+  if (text === "解释这样的命令格式") window.answer(${JSON.stringify(rawQuotedCommand)}, true, "这是一段命令格式示例：");
+  if (text === "展示重复字段的数据") window.answer(${JSON.stringify(rawQuotedCommand.replace('"cwd":"."', '"cwd":".","cwd":"."'))});
+  if (text === "展示缺少逗号的数据") window.answer(${JSON.stringify(rawQuotedCommand.replace(',"cwd"', '"cwd"'))});
   if (text === "展示校准结果表" || text === "展示单格示例表") {
     window.answer("");
     const body = historyEl.lastElementChild.querySelector("message-content");
@@ -103,7 +109,13 @@ send.addEventListener("click", () => {
   }
   try {
     const packet = JSON.parse(text);
-    if (packet.result?.tool === "ask_user") {
+    if (packet.result?.tool === "command") {
+      if (packet.result.output?.trim() === "DESK_FIRST") {
+        window.answer(${JSON.stringify(rawQuotedCommand)});
+      } else {
+        window.answer("收到第二条命令的退出码 " + packet.result.exit_code);
+      }
+    } else if (packet.result?.tool === "ask_user") {
       window.answer("按已提交的选择使用" + packet.result.answers.format.selected[0] + "，" + packet.result.answers.topics.text);
     } else if (packet.result?.tool === "read" && packet.result.path === "example.json") {
       window.answer("文件里的 tool 只是示例字段。");
@@ -200,6 +212,8 @@ async function smoke() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "localdesk-extension-"));
   const workspace = path.join(base, "example");
   fs.mkdirSync(workspace);
+  execFileSync("git", ["init", "--quiet", workspace]);
+  fs.mkdirSync(path.join(workspace, "src", "main"), {recursive:true});
   fs.writeFileSync(path.join(workspace, "sample.txt"), "sample result\n");
   fs.writeFileSync(path.join(workspace, "example.json"), exampleData);
   fs.writeFileSync(path.join(workspace, "README.md"), "# 合成项目\n将日晷读数转换成 " + readmeFact + " 校准表。\n");
@@ -221,7 +235,7 @@ async function smoke() {
     const starts = [], toolRequests = [];
     desk.on("request", request => {
       if (request.url().endsWith("/api/bridge/start")) starts.push(request.postDataJSON());
-      if (request.url().endsWith("/api/bridge/request")) toolRequests.push(JSON.parse(request.postDataJSON().text));
+      if (request.url().endsWith("/api/bridge/request")) toolRequests.push(request.postDataJSON().text);
     });
     await desk.goto(url);
     await desk.waitForFunction(() => document.querySelector("#desk-prompt")?.textContent);
@@ -486,7 +500,7 @@ async function smoke() {
     await answers.filter({hasText:"文件里的 tool 只是示例字段。"}).waitFor();
     await sendQuestion("打印示例记录");
     await answers.filter({hasText:"标准输出中的 tool 和 args 是记录的内容。"}).waitFor();
-    assert.deepEqual(toolRequests.slice(beforeExamples), [
+    assert.deepEqual(toolRequests.slice(beforeExamples).map(text => JSON.parse(text)), [
       {tool:"read",args:{path:"example.json"}}, {tool:"run",args:{task:"record"}}
     ], "Only the two completed assistant calls ran across remounted historical bubbles");
     const recorded = await chat.evaluate(() => window.sent.flatMap(text => {
@@ -500,6 +514,30 @@ async function smoke() {
     await sendQuestion("按原格式展示刚才的执行记录");
     await answers.filter({hasText:'"exit_code": 0'}).waitFor();
     assert.equal(toolRequests.length, beforeExamples + 2, "A later question can quote tool output as ordinary data");
+    const beforeCommands = toolRequests.length;
+    await sendQuestion("解释这样的命令格式");
+    await answers.filter({hasText:"这是一段命令格式示例"}).waitFor();
+    await sendQuestion("展示重复字段的数据");
+    await answers.filter({hasText:'"cwd":".","cwd":"."'}).waitFor();
+    await sendQuestion("展示缺少逗号的数据");
+    await answers.filter({hasText:'src/main""cwd"'}).waitFor();
+    assert.equal(toolRequests.length, beforeCommands, "Examples and ambiguous malformed objects stay in the conversation");
+    await sendQuestion("逐次核对两条命令");
+    await desk.locator("#review-detail").filter({hasText:"echo DESK_FIRST"}).waitFor();
+    await confirm.click();
+    await desk.locator("#review-detail").filter({hasText:gitCommand}).waitFor();
+    assert.equal(toolRequests.length, beforeCommands + 2);
+    assert.equal(toolRequests.at(-1), rawQuotedCommand, "The service receives the exact model response");
+    const commandResults = () => chat.evaluate(() => window.sent.flatMap(text => {
+      try { const r = JSON.parse(text).result; return r?.tool === "command" ? [r] : []; }
+      catch { return []; }
+    }));
+    assert.equal((await commandResults()).length, 1, "The second command waits for its own approval even in all mode");
+    await confirm.click();
+    await answers.filter({hasText:"收到第二条命令的退出码 0"}).waitFor();
+    const results = await commandResults();
+    assert.equal(results.length, 2);
+    assert(results[1].output.includes("=== DIFF STAT ===") && results[1].output.includes("=== MAIN DIFF ==="));
     await sendQuestion("把报告偏好放在一组问题里");
     await desk.getByRole("radio",{name:"表格",exact:true}).check();
     await desk.getByRole("button",{name:"下一题",exact:true}).click();

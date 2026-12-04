@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__, questions
-from .protocol import DISCOVERY_GUIDE, decode, instructions, parse_bridge_request, parse_request
+from .protocol import COMMAND_GUIDE, DISCOVERY_GUIDE, decode, instructions, parse_bridge_request, parse_request
 from .relay import Bridge, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
 
@@ -75,7 +75,8 @@ class DeskServer(ThreadingHTTPServer):
         if route not in shapes:
             raise RequestError(404, "未知接口。")
         optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
-                    "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"}}.get(route, set())
+                    "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
+                    "/api/chat/send": {"after_message"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
         if route == "/api/bridge/start":
@@ -165,7 +166,7 @@ class DeskServer(ThreadingHTTPServer):
                 if route == "/api/bridge/ack":
                     return bridge.ack(body["id"])
                 if route == "/api/chat/send":
-                    return bridge.chat.send(bridge, body["id"], body["text"])
+                    return bridge.chat.send(bridge, body["id"], body["text"], body.get("after_message"))
                 if route == "/api/bridge/delivered":
                     return bridge.chat.delivered(body["id"])
                 if route == "/api/bridge/answer":
@@ -202,7 +203,7 @@ class DeskServer(ThreadingHTTPServer):
                     prompt = ('请将当前聊天连接到 Gemini Local Desk。后续操作本机项目时，单独返回工具请求，例如 '
                               '{"tool":"list","args":{"path":"."}}。读文件用 read(path)，写文件用 write(path, content)，'
                               '运行命令用 command(command, cwd)。等工作台返回 result 后再作答。\n'
-                              + DISCOVERY_GUIDE + '\n本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
+                              + COMMAND_GUIDE + DISCOVERY_GUIDE + '\n本次请只回复以下一行配对码，不加标点、解释或代码块。\n' + reply)
                     pair = MacPairing(secrets.token_urlsafe(24), previous_id, prompt, reply, now + self.pairing_ttl)
                     self.pairing = pair
                 return {"id": pair.id, "prompt": pair.prompt, "expires_in": max(1, int(pair.expires - now))}

@@ -263,6 +263,8 @@ dialog form {margin-top:9px;text-align:right}
 .answer-actions {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-top:8px}
 .answer-actions .quiet {display:inline-flex;align-items:center;gap:5px;padding-left:2px;color:var(--muted)}
 .answer-actions svg {width:15px;height:15px}
+.command-retry {display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;margin-top:10px}
+.command-retry .history-note {margin:0}
 .docs-guide {flex:1 1 10em}
 .docs-guide[open] summary>svg {transform:rotate(180deg)}
 .docs-instructions {padding:8px 12px;border-left:2px solid var(--line);color:var(--secondary);font-size:13px}

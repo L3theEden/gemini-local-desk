@@ -281,6 +281,31 @@ const ChatView = (() => {
     }
   }
 
+  // Recognize a complete older chat reply solely to offer a follow-up question.
+  // Never reconstruct or submit a command from the displayed text.
+  function standaloneCommand(text) {
+    if (text.length > 24 * 1024) return false;
+    let source = text.trim();
+    const fence = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(source);
+    if (fence) source = fence[1].trim();
+    if (!source.startsWith("{") || !source.endsWith("}") || /^(?:[ \t]*```)/m.test(source)) return false;
+    let request;
+    try {request = JSON.parse(source);}
+    catch {
+      // A shell quote such as echo "done" can break the JSON string. Mask only
+      // that one single-line value and require the rest to be a complete request.
+      const value = /("command"\s*:\s*")([^{}\r\n]*?)"(?=\s*[,}])/;
+      const masked = source.replace(value,(field,prefix,body) =>
+        body.includes('"') && !/"\s*[:,]/.test(body) ? prefix + '…"' : field);
+      if (masked === source) return false;
+      try {request = JSON.parse(masked);} catch {return false;}
+    }
+    const args = request?.args;
+    return request?.tool === "command" && Object.keys(request).length === 2 &&
+      typeof args?.command === "string" && !!args.command.trim() &&
+      Object.keys(args).every(key => ["command","cwd","timeout_seconds"].includes(key));
+  }
+
   function googleDocsGuide(kind) {
     const guide = node("details","docs-guide"), summary = node("summary","quiet","导出到 Google 文档");
     summary.prepend(icon("chevron"));
@@ -438,6 +463,13 @@ const ChatView = (() => {
     }
     toggle.onclick = () => show(!raw);
     show(false); el.append(label,body);
+    if (!message.text_truncated && standaloneCommand(text)) {
+      const group = node("div","command-retry"), button = node("button","secondary","让 Gemini 重发命令");
+      button.type = "button"; button.dataset.resendCommand = message.id;
+      group.hidden = true;
+      group.append(node("p","history-note","这条回复没有进入命令审批。重发后，可在本机核对并批准。"),button);
+      el.append(group);
+    }
     if (path !== null) el.append(node("p","directory-hint","这条回复只包含路径。"),directoryRecovery(path));
     if (bridge?.kind === "mac" && /^\s*\[(?:非文本内容|表格)\]\s*$/m.test(text)) {
       el.append(node("p","history-note","这条回复含有只能在 Gemini Mac App 中查看的内容。回到原聊天查看后，可在工作台继续提问。"));

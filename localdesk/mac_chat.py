@@ -137,8 +137,11 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
     """Read the conversation in table order, without visiting sidebar history."""
     turns = []
     fragments = []
+    content_controls = {}
     unconfirmed_tail = False
     for row in _rows(pane):
+        if not fragments:
+            content_controls.clear()
         parts, headings = [], []
         complete = model_content = False
 
@@ -151,6 +154,14 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
                 return
             if role == "AXButton" and node.text("AXIdentifier") in _RESPONSE_TEXT_BUTTONS:
                 model_content = True
+                value = node.text("AXDescription") or node.text("AXValue")
+                # Two AX containers can refer to the same native content button.
+                # Different buttons with identical JSON still represent two blocks.
+                controls = content_controls.setdefault(value, [])
+                if not any(node.same(previous) for previous in controls):
+                    controls.append(node)
+                    parts.append(value or "[非文本内容]")
+                return
             if role in {"AXRow", "AXCell", "AXGroup", "AXScrollArea"}:
                 children = node.children
                 if role == "AXGroup" and any(c.text("AXIdentifier") == "copy-button" and c.text("AXRole") == "AXButton"

@@ -140,6 +140,11 @@ function resizeField() { field.style.height = "auto"; field.style.height = Math.
 function clearFieldIf(text) {
   if (field.value.trim() === text) {field.value = ""; resizeField();}
 }
+function currentCommandReply(history, bridgeId, messageId) {
+  const latest = history.messages.at(-1);
+  return !!bridgeId && history.bridge?.id === bridgeId && history.can_send &&
+    latest?.role === "assistant" && latest.id === messageId;
+}
 function controls() {
   const current = bridge?.kind || source || "web";
   const active = !!bridge, phase = historyData.state;
@@ -151,6 +156,10 @@ function controls() {
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
   $("send-message").disabled = locked || busy || !input || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
   $("send-message").title = active ? "发送消息" : continueMac ? "请先接回原聊天" : "连接并发送";
+  for (const button of $("messages").querySelectorAll("[data-resend-command]")) {
+    button.parentElement.hidden = locked || !currentCommandReply(historyData,bridge?.id,button.dataset.resendCommand);
+    button.disabled = busy || !!ticket || button.parentElement.hidden;
+  }
   const phaseLabel = phase === "approval" && ticket?.tool === "ask_user" ? "等待回答" : stateNames[phase];
   $("compose-status").textContent = updating ? "连接处理中…" : continueMac ? "先接回原聊天，再发送消息" : active && !historyData.can_send ? phaseLabel || "" : "";
   const badge = active ? sourceNames[current] : "Gemini";
@@ -445,22 +454,36 @@ const openPairDialog = createMacPairing(api,async () => {
 });
 $("mac-pair").onclick = $("error-pair").onclick = () => {if (ready && !bridge && !localOffline) openPairDialog();};
 $("mac-start").onclick = start; $("web-connect").onclick = start; $("bridge-stop").onclick = stop; $("activity-stop").onclick = stop;
-async function send() {
-  if ($("send-message").disabled || !field.reportValidity()) return;
-  if (!bridge) {await start(); return;}
-  const text = field.value.trim();
-  const id = lastSend?.text === text && lastSend.bridge === bridge.id ? lastSend.id : crypto.randomUUID();
-  lastSend = {id,text,bridge:bridge.id};
+async function send(retryMessage = null) {
+  const retry = retryMessage !== null;
+  if (retry) {
+    if (!ready || localOffline || task || changingPolicy || ticket || !currentCommandReply(historyData,bridge?.id,retryMessage)) return;
+  } else {
+    if ($("send-message").disabled || !field.reportValidity()) return;
+    if (!bridge) {await start(); return;}
+  }
+  const bridgeId = bridge.id;
+  const text = retry ? "请重发紧邻本消息的上一条 command 工具请求。保持原命令、工作目录和时限不变。只回复一个完整有效的 JSON 对象，按 JSON 规则转义命令中的双引号和反斜杠。若上一条回复不是这条命令，请告诉我。请等待我在本机核对并批准后再继续。" : field.value.trim();
+  const id = retry ? "resend-command-" + retryMessage :
+    lastSend?.text === text && lastSend.bridge === bridgeId ? lastSend.id : crypto.randomUUID();
+  const outgoing = {id,text,bridge:bridgeId};
+  if (retry) outgoing.after_message = retryMessage;
+  else lastSend = outgoing;
   task = "submit"; ++generation; controls(); notice();
   try {
-    await api("chat/send",lastSend);
-    clearFieldIf(text); lastSend = null;
+    await api("chat/send",outgoing);
+    if (!retry) {clearFieldIf(text); lastSend = null;}
     scroller.scrollTop = scroller.scrollHeight;
   } catch (err) {
-    report(err,!err.status ? "提交状态未确认。请先核对原聊天和本页记录。再次发送相同草稿会沿用同一消息标识。" : "");
+    report(err,!err.status ? retry ? "重发请求状态未确认，请先核对原聊天和本页记录。" :
+      "提交状态未确认。请先核对原聊天和本页记录。再次发送相同草稿会沿用同一消息标识。" : "");
   } finally {task = ""; ++generation; await refresh(); controls();}
 }
 $("composer").addEventListener("submit",e => {e.preventDefault(); void send();});
+$("messages").addEventListener("click",event => {
+  const button = event.target.closest("[data-resend-command]");
+  if (button && !button.disabled && !button.parentElement.hidden) void send(button.dataset.resendCommand);
+});
 field.addEventListener("keydown",e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {e.preventDefault(); void send();}
 });

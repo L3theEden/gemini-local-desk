@@ -246,6 +246,37 @@
     try { return JSON.stringify(JSON.parse(fenced ? fenced[1] : text)) === s.lastResult.json; }
     catch { return false; }
   }
+  // Some Gemini replies preserve shell quotes inside the command value without
+  // JSON escaping them. Forward only this unambiguous shape. The workbench
+  // parses the original text and shows the exact command for mandatory review.
+  function hasUnescapedCommandQuotes(text) {
+    const prefix = /^\{[ \t\r\n]*"tool"[ \t\r\n]*:[ \t\r\n]*"command"[ \t\r\n]*,[ \t\r\n]*"args"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"command"[ \t\r\n]*:[ \t\r\n]*"/.exec(text);
+    if (!prefix) return false;
+    const rest = text.slice(prefix[0].length);
+    const end = /"(?=[ \t\r\n]*[,}])/.exec(rest);
+    if (!end || end.index > 8192) return false;
+    const command = rest.slice(0, end.index);
+    const quotes = command.split('"').length - 1;
+    // A field with a missing comma can otherwise be swallowed into the command.
+    if (!quotes || quotes % 2 || /"\s*:/.test(command) || [...command].length > 4096 ||
+        /[\\{}\[\]\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(command)) return false;
+
+    let tail = rest.slice(end.index + 1);
+    const keys = new Set();
+    const option = /^[ \t\r\n]*,[ \t\r\n]*"(cwd|timeout_seconds)"[ \t\r\n]*:[ \t\r\n]*("(?:[^"\\\x00-\x1f]|\\.)*"|-?(?:0|[1-9][0-9]*))/;
+    while (keys.size < 2) {
+      const item = option.exec(tail);
+      if (!item) break;
+      if (keys.has(item[1])) return false;
+      try {
+        const value = JSON.parse(item[2]);
+        if (item[1] === "cwd" ? typeof value !== "string" : !Number.isInteger(value)) return false;
+      } catch { return false; }
+      keys.add(item[1]);
+      tail = tail.slice(item[0].length);
+    }
+    return /^[ \t\r\n]*}[ \t\r\n]*}[ \t\r\n]*$/.test(tail);
+  }
   function requestText(model) {
     if (!complete(model)) return null;
     const bodies = finalBodies(model);
@@ -276,7 +307,7 @@
       const obj = JSON.parse(text);
       return obj && Object.keys(obj).length === 2 && typeof obj.tool === "string" &&
         obj.args && typeof obj.args === "object" && !Array.isArray(obj.args) ? text : null;
-    } catch { return null; }
+    } catch { return hasUnescapedCommandQuotes(text) ? text : null; }
   }
 
   function handshakeTurn(s) {

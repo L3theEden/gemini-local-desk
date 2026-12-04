@@ -140,6 +140,35 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.call("status")["outbound"]["id"], "q2")
         self.assertRaises(RequestError, self.call, "answer", id="q1", text="changed")
 
+    def test_follow_up_is_queued_only_after_the_expected_answer(self):
+        self.connect()
+        self.call("answer", id="original", text="上一条命令")
+        original = self.history()["messages"][-1]["id"]
+        self.send("other", "来自另一标签页的问题")
+        self.call("delivered", id="other")
+        self.call("answer", id="other", text="另一问的回答")
+        latest = self.history()
+        follow_up = {"bridge": self.bridge, "id": "repeat", "text": "请重发命令", "after_message": original}
+        with self.assertRaises(RequestError) as stale:
+            self.api("chat/send", **follow_up)
+        self.assertEqual(stale.exception.status, 409)
+        self.assertEqual(self.history(), latest)
+        self.assertNotIn("outbound", self.call("status"))
+
+        follow_up["after_message"] = latest["messages"][-1]["id"]
+        accepted = self.api("chat/send", **follow_up)
+        self.assertEqual(accepted, {"ok": True, "id": "repeat"})
+        self.call("delivered", id="repeat")
+        self.call("answer", id="repeat", text="已重发。")
+        completed = self.history()
+        self.assertEqual(self.api("chat/send", **follow_up), accepted)
+        self.assertEqual(self.history(), completed)
+        self.assertNotIn("outbound", self.call("status"))
+        self.call("stop")
+        self.connect()
+        with self.assertRaises(RequestError):
+            self.api("chat/send", **follow_up)
+
     def test_tool_timeline_approval_result_and_delivery(self):
         opened = self.start("建立说明")
         first = self.tool("t1", "write", path="README.md", content="hello\n")

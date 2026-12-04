@@ -390,6 +390,67 @@ async function run() {
     await peer("ack",{id:"denied"});
     await peer("answer",{id:deniedQuestion,text:"已保留原状态。"});
 
+    // An older transport stored this whole request as an ordinary answer when
+    // unescaped shell quotes made its JSON invalid. The button sends a question.
+    const reissueName = "recover-reissued";
+    const corrected = JSON.stringify({tool:"command",args:{command:'echo "fixture only" && '+shellLine(reissueName),cwd:"资料"}});
+    const malformed = corrected.replace(String.raw`\"fixture only\"`, '"fixture only"');
+    assert.throws(() => JSON.parse(malformed));
+    const fenced = ["```json",malformed,"```"].join("\n");
+    const retry = feed.getByRole("button",{name:"让 Gemini 重发命令"});
+    const example = await ask("展示一份命令格式说明");
+    await peer("answer",{id:example,text:"下面是文档示例。\n"+fenced});
+    await feed.getByText("下面是文档示例。",{exact:true}).waitFor();
+    assert.equal(await retry.count(),0);
+    const old = await ask("查看临时项目检查");
+    await peer("answer",{id:old,text:malformed});
+    await retry.waitFor();
+    const oldRetry = feed.locator("[data-role=assistant]").last().locator("[data-resend-command]");
+    const oldRow = await oldRetry.getAttribute("data-resend-command");
+    // Simulate a second controller advancing the conversation before the next poll.
+    await page.route("**/api/chat/history",r => r.request().postDataJSON().after !== undefined ?
+      r.fulfill({json:{unchanged:true}}) : r.continue());
+    await api("chat/send",{bridge,id:"other-controller",text:"继续普通聊天"});
+    await peer("delivered",{id:"other-controller"}); await peer("answer",{id:"other-controller",text:"继续原聊天。"});
+    const staleSend = page.waitForResponse(r => r.url().endsWith("/api/chat/send"));
+    await retry.click();
+    const staleResponse = await staleSend;
+    assert.equal(staleResponse.status(),409);
+    assert.equal(staleResponse.request().postDataJSON().after_message,oldRow);
+    await page.getByText("原聊天已进入其他轮次，请核对最新回复。",{exact:true}).waitFor();
+    assert.equal((await peer("status")).outbound,undefined);
+    await page.unroute("**/api/chat/history");
+    await feed.getByText("继续原聊天。",{exact:true}).waitFor();
+    assert.equal(await feed.locator('[data-resend-command="'+oldRow+'"]').isVisible(),false);
+
+    const reissue = await ask("重新准备项目检查");
+    await peer("answer",{id:reissue,text:fenced});
+    await retry.waitFor();
+    const sourceMessage = await retry.getAttribute("data-resend-command");
+    await input.fill("保留这份未发送的草稿");
+    const questionPosts = [];
+    const capture = r => {if (r.url().endsWith("/api/chat/send")) questionPosts.push(r.postDataJSON());};
+    page.on("request",capture);
+    const sent = page.waitForResponse(r => r.url().endsWith("/api/chat/send") && r.status() === 200);
+    await retry.evaluate(button => {button.click(); button.click();});
+    await sent; page.off("request",capture);
+    const reissued = (await peer("status")).outbound;
+    assert.equal(questionPosts.length,1); assert.equal(reissued.id,questionPosts[0].id);
+    assert.equal(questionPosts[0].after_message,sourceMessage); assert.equal(questionPosts[0].bridge,bridge);
+    assert.match(reissued.text,/原命令.*JSON.*转义.*批准/); assert(!reissued.text.includes("fixture only"));
+    assert.equal(await input.inputValue(),"保留这份未发送的草稿");
+    await peer("delivered",{id:reissued.id});
+    assert.equal((await peer("request",{id:"reissued-preview",text:corrected})).state,"pending");
+    await page.locator("#review-detail").filter({hasText:'echo "fixture only"'}).waitFor();
+    assert(!started(reissueName));
+    await page.locator("#execute").click();
+    const reissuedResult = JSON.parse((await completedTool("reissued-preview")).reply).result;
+    assert.equal(reissuedResult.exit_code,4); assert(reissuedResult.output.includes(reissueName));
+    assert.equal(fs.readFileSync(path.join(workdir,reissueName+".count"),"utf8"),"ran\n");
+    await peer("ack",{id:"reissued-preview"}); await peer("answer",{id:reissued.id,text:"已收到本次检查结果。"});
+    await feed.getByText("已收到本次检查结果。",{exact:true}).waitFor();
+    assert.equal(await retry.count(),0);
+
     const failQuestion = await requestCommand("failed");
     await page.locator("#execute").click();
     const failResult = JSON.parse((await completedTool("failed")).reply).result;

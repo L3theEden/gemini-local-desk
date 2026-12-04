@@ -177,13 +177,18 @@ class Chat:
             return "generating"
         return "ready"
 
-    def send(self, bridge, key, text):
+    def send(self, bridge, key, text, after_message=None):
         key = _id(key)
         digest = hashlib.sha256(_text(text, 32 * 1024)).digest()
         if key in self.sent:
             if self.sent[key] != digest:
                 raise RequestError(409, "同一消息 ID 的内容已改变。")
             return {"ok": True, "id": key}
+        if after_message is not None:
+            _id(after_message)
+            latest = self.messages[-1] if self.messages else None
+            if not latest or latest["role"] != "assistant" or latest["id"] != after_message:
+                raise RequestError(409, "原聊天已进入其他轮次，请核对最新回复。")
         if self.phase(bridge) != "ready" or key in self.answers or key in bridge.seen:
             raise RequestError(409, "上一轮仍在处理，或消息 ID 已经使用。")
         if len(self.sent) >= MAX_IDS or len(self.answers) >= MAX_IDS:

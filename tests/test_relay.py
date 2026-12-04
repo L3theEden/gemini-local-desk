@@ -48,6 +48,38 @@ class RelayTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse(raw + extra)
 
+    def test_only_standalone_command_shell_quotes_can_be_recovered_for_review(self):
+        cmd = 'echo "a b" && echo "结束"'
+        raw = '{"tool":"command","args":{"command":"' + cmd + '","timeout_seconds":90,"cwd":"."}}'
+        expected = {"tool": "command", "args": {"command": cmd, "timeout_seconds": 90, "cwd": "."}}
+        for parse in (parse_request, parse_bridge_request):
+            for text in (raw, raw.replace(',"args"', ',\n  "args"'), "```json\n" + raw + "\n```&#x20;"):
+                self.assertEqual(parse(text), expected)
+            # Fully valid JSON can contain backslashes, embedded JSON or different key orders.
+            clean = {"args": {"command": r'echo "{\"key\":1}"', "cwd": "."}, "tool": "command"}
+            self.assertEqual(parse(json.dumps(clean)), clean)
+        for malformed in (
+                raw.replace('"a b"', '"a b'), raw.replace("a b", r"a\b"), raw.replace("a b", "{a}"),
+                raw.replace("a b", "[a]"), raw.replace("a b", "a\nb"), raw.replace("a b", "a" * 4096),
+                raw.replace("a b", "a\u202eb"), raw.replace(',"timeout_seconds"', '"timeout_seconds"'),
+                raw.replace('"timeout_seconds":90', '"timeout_seconds":true'),
+                raw.replace('"cwd":"."', '"cwd":"bad "path""'), raw.replace('"cwd":"."', '"cwd":2'),
+                raw.replace('"cwd":"."', '"cwd":".","cwd":"."'), raw.replace('"cwd":"."', '"other":1'),
+                raw.replace('"tool":"command"', '"tool":"write"'), raw + raw, raw + " 这是示例",
+                "说明\n```json\n" + raw + "\n```", json.dumps({"result": raw})):
+            with self.subTest(text=malformed[:100]), self.assertRaises(ValueError):
+                parse_bridge_request(malformed)
+        bridge = self.start()
+        self.api("policy", mode="all")
+        preview = self.api("bridge/request", bridge=bridge, id="q", text=raw)["preview"]
+        self.assertEqual(preview["detail"].split("\n\n")[-1], cmd)
+        self.assertEqual(self.api("bridge/request", bridge=bridge, id="q", text=raw)["preview"]["id"], preview["id"])
+        self.api("cancel", id=preview["id"])
+        reply = self.api("bridge/status", bridge=bridge)["reply"]
+        self.assertTrue(json.loads(reply)["result"]["cancelled"])
+        with self.assertRaises(RequestError):
+            self.api("execute", id=preview["id"])
+
     def test_pairing_after_restart_verifies_once_and_never_replays_old_tools(self):
         self.desk._mac_available = lambda: True
         attempts = []

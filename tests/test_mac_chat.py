@@ -1,5 +1,7 @@
 import json
 import plistlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -11,7 +13,7 @@ from types import SimpleNamespace
 
 from localdesk.mac_chat import MacChat, _check_composer, _signature, _turns
 from localdesk.mac_ax import _localized_labels
-from localdesk.protocol import instructions
+from localdesk.protocol import instructions, parse_bridge_request
 from localdesk.desktop import DesktopBridge
 from localdesk.engine import Engine
 from localdesk import engine as engine_module
@@ -42,12 +44,16 @@ def response(*nodes):
     return Node("AXRow", Node("AXCell", Node("AXGroup", *nodes, toolbar)))
 
 
-def code_response(body=None, *, inline_actions=False):
+def code_widget(body=None):
     attrs = {"AXIdentifier": "code-widget-download-button-code-widget-download-button-code-widget-copy-button-code-widget-copy-button",
              "AXValue": "\ufffc", "AXHelp": "下载代码、下载代码、复制、复制"}
     if body is not None:
         attrs["AXDescription"] = body
-    widget = Node("AXButton", **attrs)
+    return Node("AXButton", **attrs)
+
+
+def code_response(body=None, *, inline_actions=False):
+    widget = code_widget(body)
     if inline_actions:
         return Node("AXRow", Node("AXCell", Node("AXGroup", widget, Node("AXButton", AXIdentifier="copy-button"))))
     return response(widget)
@@ -103,6 +109,123 @@ class MacChatTests(unittest.TestCase):
         partial = Node("AXRow", Node("AXStaticText", AXDescription="Unfinished"))
         pane = Node("AXGroup", Node("AXScrollArea", Node("AXGroup", user, explicit, partial)))
         self.assertEqual(_turns(pane), [("user", "Question"), ("assistant", "A quoted example\n```json\n{}\n```")])
+
+    def test_same_code_control_and_distinct_duplicate_or_mixed_content(self):
+        request = {"tool": "command", "args": {"command": "echo localdesk-check"}}
+        fenced = "```json\n" + json.dumps(request) + "\n```"
+        widget = code_widget(fenced)
+        other = code_widget(fenced)
+        # Different AX wrappers for the same underlying native element compare equal via AX.
+        alias = code_widget(fenced)
+        alias.same = lambda previous: previous is widget
+        for case, content in (
+            ("one widget", [widget]),
+            ("same element", [widget, Node("AXGroup", alias)]),
+            ("two distinct widgets", [widget, other]),
+            ("step before code", [Node("AXStaticText", AXValue="第一步：检查项目。"), widget]),
+            ("example after code", [widget, Node("AXStaticText", AXValue="以上只是示例。")]),
+            ("two objects in one widget", [code_widget(fenced + "\n" + fenced)]),
+            ("placeholder with code", [code_widget(), widget]),
+        ):
+            with self.subTest(case=case):
+                pane = Node("AXGroup", Node("AXScrollArea", response(*content)))
+                role, text = _turns(pane)[0]
+                self.assertEqual(role, "assistant")
+                if case in ("one widget", "same element"):
+                    self.assertEqual(parse_bridge_request(text), request)
+                else:
+                    with self.assertRaises(ValueError):
+                        parse_bridge_request(text)
+
+    @unittest.skipUnless(shutil.which("git"), "requires git for the synthetic repository")
+    def test_consecutive_git_commands_each_require_native_desk_approval(self):
+        window, native = ChatWindow(), MacChat()
+        native.settle_seconds = 0.005
+        first = "git status --short"
+        second = ('git status --short && echo "=== DIFF STAT ===" && git diff --stat && git diff --cached --stat '
+                  '&& echo "=== MAIN DIFF ===" && git diff src/main')
+        valid = json.dumps({"tool": "command", "args": {"command": first, "cwd": "."}})
+        # The native reply printed the shell quotes verbatim inside the JSON string.
+        native_second = '{"tool":"command","args":{"command":"' + second + '","cwd":"."}}'
+        fence = "```json\n" + native_second + "\n```"
+        def until(get):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                result = get()
+                if result:
+                    return result
+                time.sleep(0.005)
+            self.fail("expected desk state did not appear")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "--quiet", "--template=", "."], cwd=root, check=True)
+            source = root / "src/main/Example.txt"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"base\n")
+            subprocess.run(["git", "-c", "core.hooksPath=disabled-hooks", "add", "--", "src/main/Example.txt"],
+                           cwd=root, check=True, capture_output=True)
+            source.write_bytes(b"base\nsynthetic-line\n")
+            engine = Engine(root, {})
+            with DeskServer(engine, root, {}) as desk, patch.object(engine, "execute", wraps=engine.execute) as execute:
+                desktop = DesktopBridge(desk, factory=lambda: native, interval=0.005)
+                def executed():
+                    return [c.args[0].content for c in execute.call_args_list if c.args[0].tool == "command"]
+                def history():
+                    return desk.dispatch("/api/chat/history", {})["messages"]
+                try:
+                    with patch.object(sys, "platform", "darwin"), patch("localdesk.mac_chat.MacAX", return_value=window.api):
+                        key = desk.dispatch("/api/bridge/start", {"kind": "mac", "question": "检查合成项目的 Git 变更"})["id"]
+                    desk.dispatch("/api/policy", {"mode": "all"})
+                    def pending():
+                        return desk.dispatch("/api/bridge/status", {"bridge": key}).get("preview")
+                    window.rows.children.append(response(Node("AXStaticText", AXValue="第一步。以下是请求示例："),
+                                                         Node("AXButton", AXIdentifier="code-widget-copy", AXDescription=valid)))
+                    until(lambda: history()[-1]["role"] == "assistant")
+                    self.assertIsNone(pending())
+                    self.assertEqual(executed(), [])
+                    self.assertIn("请求示例", history()[-1]["text"])
+                    window.user("请现在逐条执行")
+                    window.rows.children.append(code_response(valid, inline_actions=True))
+                    one = until(pending)
+                    self.assertEqual(one["tool"], "command")
+                    self.assertTrue(one["detail"].endswith(first))
+                    self.assertEqual(executed(), [])
+                    pane = window.editor.get("AXParent").get("AXParent")
+                    post = next(n for n in pane.children if n.text("AXIdentifier") == "send_button")
+                    original_post = post.press
+                    def submit():
+                        original_post()
+                        if post.press.call_count == 1:
+                            window.rows.children.append(code_response())  # Currently only U+FFFC is exposed.
+                        else:
+                            window.model("两次变更检查已完成。")
+                    post.press = Mock(side_effect=submit)
+                    answer = desk.dispatch("/api/execute", {"id": one["id"]})["result"]
+                    self.assertEqual(answer["exit_code"], 0)
+                    self.assertIn("src/main/Example.txt", answer["output"])
+                    until(lambda: history()[-1].get("delivery") == "delivered")
+                    self.assertIsNone(pending())
+                    self.assertEqual(executed(), [first])
+                    widget = code_widget(fence)
+                    window.rows.children[-1] = response(widget, Node("AXGroup", widget))
+                    two = until(pending)
+                    self.assertNotEqual(one["id"], two["id"])
+                    self.assertTrue(two["detail"].endswith(second))
+                    self.assertEqual(executed(), [first])
+                    with self.assertRaises(ValueError):
+                        desk.dispatch("/api/execute", {"id": one["id"]})
+                    answer = desk.dispatch("/api/execute", {"id": two["id"]})["result"]
+                    self.assertEqual(answer["exit_code"], 0)
+                    for evidence in ("=== DIFF STAT ===", "=== MAIN DIFF ===", "+synthetic-line"):
+                        self.assertIn(evidence, answer["output"])
+                    until(lambda: history()[-1]["text"] == "两次变更检查已完成。")
+                    self.assertEqual(executed(), [first, second])
+                    cards = [m for m in history() if m["role"] == "tool"]
+                    self.assertEqual([(m["tool"], m["state"], m["delivery"]) for m in cards],
+                                     [("command", "executed", "delivered")] * 2)
+                    self.assertEqual(post.press.call_count, 2)
+                finally:
+                    desktop.close()
 
     def test_nested_table_rows_are_content_and_cannot_be_dispatched_as_tools(self):
         def cell(text):

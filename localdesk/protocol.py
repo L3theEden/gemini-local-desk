@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import unicodedata
 
 
 def _unique_pairs(pairs):
@@ -26,6 +27,37 @@ def decode(text):
 
 
 _SPACE_ENTITIES = ("&#x20;", "&#32;", "&nbsp;", "&#xa0;", "&#160;")
+
+# Some chat replies paste shell quotes literally into this one field. Stop at
+# the first possible JSON value boundary; never absorb another field/object.
+_COMMAND_FIELD = re.compile(
+    r'^\s*\{\s*"tool"\s*:\s*"command"\s*,\s*"args"\s*:\s*\{\s*"command"\s*:\s*"'
+    r'([^\\{}\[\]\x00-\x1f]{1,4096}?)"(?=\s*[,}])'
+)
+
+
+def _decode_request(source):
+    try:
+        return decode(source)
+    except ValueError as error:
+        if not isinstance(error.__cause__, json.JSONDecodeError):
+            raise
+        match = _COMMAND_FIELD.match(source)
+        if not match:
+            raise
+        command = match[1]
+        quotes = command.count('"')
+        if (not quotes or quotes % 2 or re.search(r'"\s*:', command)
+                or any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in command)):
+            raise
+        corrected = source[:match.start(1)] + command.replace('"', r'\"') + source[match.end(1):]
+        req = decode(corrected)
+        args = req["args"]
+        if (set(args) - {"command", "cwd", "timeout_seconds"}
+                or not isinstance(args.get("cwd", "."), str)
+                or type(args.get("timeout_seconds", 30)) is not int):
+            raise
+        return req
 
 
 def _message_text(text):
@@ -53,7 +85,7 @@ def parse_request(text):
                 or fences[1][1].strip()):
             raise ValueError("每次预览一个请求，请复制单个 JSON 对象或含一个 json 代码块的回复。")
         source = source[fences[0].end():fences[1].start()]
-    req = decode(source)
+    req = _decode_request(source)
     if not isinstance(req, dict) or set(req) != {"tool", "args"}:
         raise ValueError("请求必须包含 tool 和 args 两个字段。")
     if not isinstance(req["tool"], str) or not isinstance(req["args"], dict):
@@ -77,6 +109,9 @@ def parse_bridge_request(text):
 DISCOVERY_GUIDE = ('只知道文件名、类名或片段时，先用 {"tool":"search","args":{"query":"文件名片段"}} 跨目录定位。'
                    '查正文用 search 的 mode:"content"，可用 glob 限定文件类型。结果在 matches；'
                    '已知多个路径时可一次用 {"tool":"read_many","args":{"files":["路径一","路径二"]}} 读取。')
+
+COMMAND_GUIDE = (r'收到 result 后如需下一条命令，仍须单独发一个完整 JSON 请求，等用户再次批准。'
+                 r'命令里的双引号按 JSON 写成 \"，例如 {"tool":"command","args":{"command":"echo \"hello world\""}}。')
 
 
 def instructions(task_names, *, context=None, question=""):
@@ -107,7 +142,7 @@ def instructions(task_names, *, context=None, question=""):
                     f'  在本机 {shell} 运行一条临时命令。cwd 是可选的项目相对目录。默认时限为 30 秒。'
                     '需要较长时间的构建或测试，可在 args 中设置 timeout_seconds，取 1 至 600 的整数秒数。'
                     '用户核对整条命令和时限，每次批准后才启动。等待 result，再根据实际输出和退出码作答。'
-                    '用户拒绝或中止后，停止这项操作；若命令失败，先查看错误再决定下一步。')
+                    '用户拒绝或中止后，停止这项操作；若命令失败，先查看错误再决定下一步。' + COMMAND_GUIDE)
     if task_names:
         names = json.dumps(sorted(task_names), ensure_ascii=False)
         sections.append('{"tool":"run","args":{"task":"名称"}}  可运行本机命名任务 ' + names)
