@@ -45,7 +45,8 @@ def main():
                 raise ValueError("任务配置必须是任务名到参数数组的 JSON 对象")
             print("提示：--tasks 参数已软废弃，已自动映射为本次会话的受信任命令。", file=sys.stderr)
         engine = Engine(root, tasks)
-        server = DeskServer(engine, root, tasks, args.port, allowlist_path=workspace_allowlist_path(root))
+        server = DeskServer(engine, root, tasks, args.port, allowlist_path=workspace_allowlist_path(root),
+                            state_dir=Path.home() / ".gemini-local-desk")
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(2, f"启动失败：{exc}\n")
     desktop = DesktopBridge(server)

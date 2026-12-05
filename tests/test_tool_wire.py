@@ -15,7 +15,7 @@ from localdesk.relay import Bridge
 
 
 CASES = json.loads(Path(__file__).with_name("tool-wire-cases.json").read_text(encoding="utf-8"))
-TOOLS = {"context", "list", "read", "search", "write", "edit", "mkdir", "run", "ask_user", "command", "tool_help"}
+TOOLS = {"context", "list", "read", "search", "write", "edit", "mkdir", "run", "ask_user", "command", "tool_help", "move", "remove"}
 
 
 class ToolWireTests(unittest.TestCase):
@@ -54,8 +54,7 @@ class ToolWireTests(unittest.TestCase):
             self.assertNotIn("next_offset_bytes", text)
         for text in (startup, pair):
             self.assertIn("顶层 results", text)
-        self.assertIn("手动传递请逐条发送", manual)
-        self.assertNotIn("批量数组含", manual)
+        self.assertIn("批量数组含", manual)
         self.assertNotIn("\nrun ", instructions([]))
         read_usage = tool_help({"tool": "read"}, [])["usage"]
         self.assertIn("next_offset_bytes 非空时用作 offset_bytes", read_usage)

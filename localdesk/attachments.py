@@ -1,11 +1,28 @@
 """User-selected project references through the Engine's existing safe readers."""
 
 import json
+import re
 
 
 MAX_REFERENCES = 5
 MAX_FILE_BYTES = 16 * 1024
 MAX_TOTAL_BYTES = 32 * 1024
+_MENTION = re.compile(r"(?:^|[\s(\[{\"'`])@([^\s)\]}\"'`,;!?，。；！？]+)")
+
+
+def validate_mentions(text):
+    """Reject protected typed paths without opening or implicitly reading them."""
+    from .engine import _relative
+    if not isinstance(text, str):
+        raise ValueError("请输入有效消息。")
+    for match in _MENTION.finditer(text):
+        path = match.group(1).rstrip(".:：")
+        if not path:
+            continue
+        try:
+            _relative(path, allow_root=True)
+        except ValueError as exc:
+            raise ValueError(f"输入中的 @{path} 是受保护或无效的项目路径，请移除后重试。") from exc
 
 
 def _cost(item):

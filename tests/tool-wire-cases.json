@@ -223,5 +223,19 @@
     "name": "unidentified-invalid-unicode",
     "text": "{\"example\":\"\\ud800\"}",
     "kind": "answer"
+  },
+  {
+    "name": "move-duplicate-src",
+    "text": "{\"tool\":\"move\",\"args\":{\"src\":\"a\",\"src\":\"b\",\"dst\":\"c\"}}",
+    "kind": "tool_error",
+    "tool": "move",
+    "contains": "重复"
+  },
+  {
+    "name": "remove-missing-args",
+    "text": "{\"tool\":\"remove\"}",
+    "kind": "tool_error",
+    "tool": "remove",
+    "contains": "缺少 args"
   }
 ]

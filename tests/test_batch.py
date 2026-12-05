@@ -45,8 +45,10 @@ class BatchWireTests(unittest.TestCase):
                 self.assertEqual((verdict["kind"], verdict["tool"]), ("tool_error", "batch"))
                 self.assertIn("批量请求格式错误", verdict["error"])
 
-    def test_manual_transfer_rejects_arrays(self):
-        self.assertRaisesRegex(ValueError, "手动传递", parse_request, batch(("read", {"path": "a"})))
+    def test_manual_transfer_uses_the_same_batch_shape(self):
+        text = batch(("read", {"path": "a"}), ("command", {"command": "echo ok"}))
+        self.assertEqual(parse_request(text), parse_bridge_request(text))
+        self.assertRaises(BatchFormatError, parse_request, batch(("read", {"path": "a"})))
 
     def test_guides_mention_batching(self):
         guide = instructions({})

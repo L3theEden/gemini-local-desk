@@ -79,6 +79,13 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual(len(listing["entries"]), 100)
         self.assertEqual(listing["next_offset"], 100)
 
+    def test_typed_protected_mentions_are_blocked_without_reading_or_treating_email_as_path(self):
+        for text in ("读取 @.env", "@id_rsa", "看 (@./.env)", "`@secrets.json`", "读取 @../outside"):
+            with self.assertRaises(ValueError, msg=text):
+                attachments.validate_mentions(text)
+        for text in ("mail user@example.com", "读 @README.md", "看 @src/app.py。", "联系 @alice", "查看 @."):
+            attachments.validate_mentions(text)
+
 
 class HandoffTests(unittest.TestCase):
     def test_only_verified_results_and_first_and_recent_goals_enter_handoff(self):

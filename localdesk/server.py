@@ -17,6 +17,8 @@ from .engine import legacy_task_command, validate_command_text
 from .git_command import GIT_POLICY_LEVELS
 from .protocol import decode, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, GitGrant, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
+from . import attachments
+from .workbench import FEATURE_SHAPES, WorkbenchFeatures
 
 
 MAX_AUTO_COMMAND_SECONDS = 30
@@ -74,7 +76,7 @@ def _batch_item_size(result):
     return len(json.dumps({"result": result}, ensure_ascii=False).encode("utf-8"))
 
 
-class DeskServer(ThreadingHTTPServer):
+class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
     # Join worker threads after signalling the active temporary command to stop.
     daemon_threads = False
     ttl = 300
@@ -83,7 +85,7 @@ class DeskServer(ThreadingHTTPServer):
     max_question_receipts = 32
     max_pending = 12
 
-    def __init__(self, engine, root, tasks=None, port=0, allowlist_path=None):
+    def __init__(self, engine, root, tasks=None, port=0, allowlist_path=None, state_dir=None):
         tasks = tasks or {}
         self.engine = engine
         self.diagnostics = Diagnostics()
@@ -98,6 +100,7 @@ class DeskServer(ThreadingHTTPServer):
         self.allowlist_revision = 0
         self.legacy_tasks = self._build_legacy_tasks(tasks)
         self.bridge = None
+        self.manual_bridge = None
         self.bridge_error = None
         self.on_bridge_start = None
         self.on_bridge_stop = None
@@ -113,6 +116,7 @@ class DeskServer(ThreadingHTTPServer):
         self.active_command = None
         self.last_manual_command = None
         self.closing = False
+        self._init_workspace_features(state_dir)
         static = files("localdesk").joinpath("static")
         self.assets = {}
         for route, name, mime in (("/", "index.html", "text/html"),
@@ -143,17 +147,21 @@ class DeskServer(ThreadingHTTPServer):
                   "/api/bridge/request": {"bridge", "id", "text"}, "/api/bridge/classify": {"bridge", "text"},
                   "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
                   "/api/bridge/delivered": {"bridge", "id"},
-                  "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}}
+                  "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}, **FEATURE_SHAPES}
         if route not in shapes:
             raise RequestError(404, "未知接口。")
-        optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
+        optional = {"/api/bridge/start": {"question", "refs"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
                     "/api/allowlist/add": {"cwd", "alias", "source"}, "/api/allowlist/remove": {"cwd"}, "/api/execute": {"remember"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
-                    "/api/chat/send": {"after_message"}, "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
+                    "/api/chat/send": {"after_message", "refs"}, "/api/cancel": {"user_feedback"},
+                    "/api/handoff/preview": {"next_goal"}, "/api/handoff/prepare": {"next_goal"},
+                    "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
             raise RequestError(400, "请求字段不正确。")
+        if route in FEATURE_SHAPES:
+            return self._dispatch_feature(route, body)
         if route == "/api/bridge/start":
-            return self._start_bridge(body["kind"], body.get("question", ""))
+            return self._start_bridge(body["kind"], body.get("question", ""), refs=body.get("refs", []))
         if route == "/api/bridge/resume":
             return self._resume_bridge(body["bridge"])
         if route == "/api/bridge/pair/begin":
@@ -197,9 +205,10 @@ class DeskServer(ThreadingHTTPServer):
                             **self._allowlist_overview(self.allowlist.entries()), "bridge": meta,
                             "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,
-                            "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
+                            "mac_available": self._mac_available(), "bridge_error": self.bridge_error,
+                            "manual_batch": self._manual_batch_status()}
                 if route == "/api/session":
-                    return {**self.session_info, **overview, "discovered_commands": self.engine.discover_commands()}
+                    return {**self.session_info, **overview, "discovered_commands": []}
                 if live:
                     meta["status"] = live.status(self.mode)
                     meta["status"].pop("reply", None)
@@ -212,6 +221,8 @@ class DeskServer(ThreadingHTTPServer):
                 if mode != self.mode:
                     self.mode = mode
                     self.allowlist_revision += 1
+                    if self.workspace_store:
+                        self.workspace_store.open_workspace(self.engine.root, mode=mode)
                 return {"mode": mode}
             if route == "/api/git-auto":
                 return self._set_git_auto(body["enabled"])
@@ -257,11 +268,16 @@ class DeskServer(ThreadingHTTPServer):
                 request = parse_request(body["text"])
                 if request["tool"] == "tool_help":
                     return {"result": self._tool_help(request["args"])}
-                response = self._prepare(request)
+                if request["tool"] == "batch":
+                    response = self._prepare_manual_batch(request)
+                else:
+                    if self.manual_bridge and self.manual_bridge.turn and self.manual_bridge.turn.reply is None:
+                        raise RequestError(409, "请先完成当前手动批量请求。")
+                    response = self._prepare(request)
             elif route == "/api/cancel":
                 key = body["id"]
                 ticket = self.pending.get(key) if isinstance(key, str) else None
-                response = self._consume(key, True)
+                response = self._consume(key, True, user_feedback=body.get("user_feedback"))
             else:
                 bridge = self._match(body["bridge"], allow_stopped=route == "/api/bridge/status")
                 if route == "/api/bridge/status":
@@ -269,7 +285,7 @@ class DeskServer(ThreadingHTTPServer):
                 if route == "/api/bridge/ack":
                     return bridge.ack(body["id"])
                 if route == "/api/chat/send":
-                    return bridge.chat.send(bridge, body["id"], body["text"], body.get("after_message"))
+                    return self._send_user_message(bridge, body)
                 if route == "/api/bridge/delivered":
                     return bridge.chat.delivered(body["id"])
                 if route == "/api/bridge/classify":
@@ -341,7 +357,12 @@ class DeskServer(ThreadingHTTPServer):
                 pair = self.pairing
                 if not pair or pair.previous_id != previous_id or pair.expires <= now or replace == pair.id:
                     reply = "GLD-" + secrets.token_hex(12).upper()
-                    prompt = pairing_instructions(self.session_info["tasks"], reply)
+                    context = None
+                    if "context" in POLICIES[self.mode]:
+                        _, plan = self.engine.preview({"tool": "context", "args": {}})
+                        context = self.engine.execute(plan)
+                    prompt = pairing_instructions(self.session_info["tasks"], reply, context=context,
+                                                  handoff=self.handoff_pending["summary"] if self.handoff_pending else None)
                     pair = MacPairing(secrets.token_urlsafe(24), previous_id, prompt, reply, now + self.pairing_ttl)
                     self.pairing = pair
                 return {"id": pair.id, "prompt": pair.prompt, "expires_in": max(1, int(pair.expires - now))}
@@ -362,13 +383,23 @@ class DeskServer(ThreadingHTTPServer):
                 if pair.previous_id != (old.id if old else None):
                     raise RequestError(409, "工作台连接已更换，请重新配对。")
                 new = Bridge("mac", pairing_id=key)
-                if old and old.kind == "mac":
+                if old and old.kind == "mac" and not self.handoff_pending:
                     new.chat = old.chat
             try:
                 self.on_bridge_pair(new.id, pair.prompt, pair.reply)
             except Exception as exc:
                 raise RequestError(409, str(exc) or "请确认原聊天已回复配对码，再重试。") from exc
             with self.work_lock:
+                if new.chat is not getattr(old, "chat", None):
+                    package = self.handoff_pending
+                    self._bind_journal(new, parent_id=package["parent_id"] if package else None)
+                    if package:
+                        goals = package.get("context", {}).get("user_goals", [])
+                        new.chat.first_goal = goals[0] if goals else None
+                        new.chat._append("system", package["summary"])
+                    self.handoff_pending = None
+                    self._archive_chat(old)
+                    self.send_cache.clear()
                 new.chat.resume("已与所选 Gemini App 聊天配对。从下一条新消息开始同步。此前的本地记录保留在上方。")
                 self.bridge = new
                 self.bridge_error = None
@@ -405,12 +436,13 @@ class DeskServer(ThreadingHTTPServer):
             raise RequestError(409, "桥接已停止或会话已更换。")
         return bridge
 
-    def _start_bridge(self, kind, question):
+    def _start_bridge(self, kind, question, *, refs=None):
         if (not isinstance(question, str) or len(question) > 2000 or "\x00" in question
                 or any(0xD800 <= ord(c) <= 0xDFFF for c in question)):
             raise RequestError(400, "第一个问题应为 2000 字以内的文本。")
         if not question.strip():
             question = ""
+        attachments.validate_mentions(question)
         with self.lifecycle_lock:
             with self.work_lock:
                 if kind not in ("web", "mac"):
@@ -421,8 +453,19 @@ class DeskServer(ThreadingHTTPServer):
                     self.bridge_error = "当前工作台不支持连接 macOS 桌面 App。"
                     raise RequestError(400, self.bridge_error)
                 previous = self.bridge
+                data = attachments.prepare(self.engine, [] if refs is None else refs)
+                wire_question = attachments.compose(question, refs_data=data, reverted_files=self.reverted_files)
+                handoff_package = self.handoff_pending
+                if handoff_package:
+                    wire_question = handoff_package["summary"] + ("\n\n【用户请求】\n" + wire_question if wire_question else "")
                 bridge = self.bridge = Bridge(kind)
+                self._bind_journal(bridge, parent_id=handoff_package["parent_id"] if handoff_package else None)
                 bridge.chat.start(question)
+                if handoff_package:
+                    goals = handoff_package.get("context", {}).get("user_goals", [])
+                    if goals and not bridge.chat.first_goal:
+                        bridge.chat.first_goal = goals[0]
+                    bridge.chat._append("system", handoff_package["summary"])
                 opening = {"question_id": bridge.chat.question_id, "handshake": bridge.chat.handshake}
                 self.bridge_error = None
                 include_context = "context" in POLICIES[self.mode]
@@ -431,7 +474,7 @@ class DeskServer(ThreadingHTTPServer):
                 if include_context:
                     _, plan = self.engine.preview({"tool": "context", "args": {}})
                     context = self.engine.execute(plan)
-                prompt = instructions(self.session_info["tasks"], context=context, question=question)
+                prompt = instructions(self.session_info["tasks"], context=context, question=wire_question)
                 if self.on_bridge_start:
                     self.on_bridge_start(kind, bridge.id, prompt)
                     if kind == "mac":
@@ -443,10 +486,17 @@ class DeskServer(ThreadingHTTPServer):
                 reason = str(exc) or "无法启动聊天连接。"
                 self.fail_bridge(bridge.id, reason)
                 with self.work_lock:
+                    self._archive_chat(bridge)
                     if self._can_resume(previous):
                         self.bridge = previous
+                        self.journal = getattr(previous.chat, "journal", None)
                 raise RequestError(400, reason) from exc
             with self.work_lock:
+                self._archive_chat(previous)
+                self.send_cache.clear()
+                self.reverted_files.clear()
+                if self.handoff_pending is handoff_package:
+                    self.handoff_pending = None
                 self.pairing = None
             self.diagnostics.record("server", "bridge_started", bridge=kind)
             return {"id": bridge.id, "kind": kind, "prompt": prompt, **opening}
@@ -601,7 +651,7 @@ class DeskServer(ThreadingHTTPServer):
         while True:
             with self.work_lock:
                 self._expire_tickets()
-                if bridge is not self.bridge or bridge.stopped or self.closing:
+                if not self._current_operation_bridge(bridge) or bridge.stopped or self.closing:
                     # Stopping already marked the item rows and discarded the
                     # turn; nothing further can be delivered to this chat.
                     return {"ok": True}
@@ -685,7 +735,7 @@ class DeskServer(ThreadingHTTPServer):
         if len(self.pending) >= self.max_pending:
             self._fail_remaining_batch(turn, bridge, index)
             return turn.snapshot()
-        op = Operation(state, item["tool"], bridge, batch_turn=turn, batch_index=index)
+        op = Operation(state, item["tool"], bridge, batch_turn=turn, batch_index=index, engine=self.engine)
         key = secrets.token_urlsafe(24)
         self.pending[key] = Ticket(time.monotonic() + self.ttl, op)
         bridge.chat.tool(turn.entries[index], "pending", title=public["title"], detail=public["detail"], preview_id=key)
@@ -716,7 +766,7 @@ class DeskServer(ThreadingHTTPServer):
                 reason = str(exc) if isinstance(exc, (ValueError, OSError)) else "本机工具执行失败。"
                 result, outcome = {"tool": op.tool, "error": reason}, "error"
         with self.work_lock:
-            if bridge.stopped or bridge is not self.bridge:
+            if bridge.stopped or not self._current_operation_bridge(bridge):
                 turn.results[index] = result
                 turn.cursor = index + 1
             elif self._batch_item_live(bridge, turn, index):
@@ -878,7 +928,7 @@ class DeskServer(ThreadingHTTPServer):
             public = questions.preview(state)
         else:
             public, state = self.engine.preview(request)
-        op = Operation(state, tool, bridge)
+        op = Operation(state, tool, bridge, engine=self.engine)
         if batch is not None:
             op.batch_turn, op.batch_index = batch
         if bridge:
@@ -886,7 +936,8 @@ class DeskServer(ThreadingHTTPServer):
             if batch is None:
                 bridge.turn.title = public["title"]
             bridge.chat.tool(row, "running", title=public["title"], detail=public["detail"])
-        if not always_review and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
+        recoverable = tool != "remove" or public.get("recoverable") is True
+        if not always_review and recoverable and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
         if tool == "command":
             eligible = self.mode == "all" and (state.timeout_seconds is None or state.timeout_seconds <= MAX_AUTO_COMMAND_SECONDS)
@@ -901,7 +952,7 @@ class DeskServer(ThreadingHTTPServer):
             if op.bound_command is not None:
                 rule = self.engine.command_rule(op.bound_command)
                 public["program"] = rule["program"]
-            if eligible and bridge and not always_review and not self.active_command and not self.closing:
+            if eligible and bridge and bridge.kind != "manual" and not always_review and not self.active_command and not self.closing:
                 if self._authorize_command(op, rule):
                     return op
         if len(self.pending) >= self.max_pending:
@@ -1014,7 +1065,18 @@ class DeskServer(ThreadingHTTPServer):
         op.remember_rules = rules
         return op
 
-    def _consume(self, key, cancel):
+    def _consume(self, key, cancel, *, user_feedback=None):
+        if user_feedback is not None:
+            if not cancel:
+                raise RequestError(400, "反馈仅用于拒绝操作。")
+            if not isinstance(user_feedback, str) or "\x00" in user_feedback:
+                raise RequestError(400, "拒绝意见应为文本。")
+            try:
+                size = len(user_feedback.encode("utf-8"))
+            except UnicodeEncodeError as exc:
+                raise RequestError(400, "拒绝意见含无效字符。") from exc
+            if size > 2000:
+                raise RequestError(400, "拒绝意见最多 2,000 字节。")
         if not isinstance(key, str) or key not in self.pending:
             receipt = self.question_receipts.get(key) if isinstance(key, str) else None
             if cancel and receipt and receipt.result.get("cancelled"):
@@ -1024,7 +1086,9 @@ class DeskServer(ThreadingHTTPServer):
         if op.tool == "ask_user":
             if not cancel:
                 raise RequestError(409, "请填写答案并提交，或取消本次提问。")
-            result = {"tool": "ask_user", "cancelled": True, "message": "用户取消了本次提问。"}
+            result = {"tool": "ask_user", "cancelled": True, "status": "cancelled", "message": "用户取消了本次提问。"}
+            if user_feedback:
+                result["user_feedback"] = user_feedback
             self._finish_questions(key, op, result, "cancelled")
             return {"ok": True, "result": result}
         if not cancel and op.tool == "command":
@@ -1044,7 +1108,9 @@ class DeskServer(ThreadingHTTPServer):
                 op.bridge.chat.tool(row, "running")
             return op
         self.diagnostics.record("tool", "cancelled", tool=op.tool, bridge=op.bridge.kind if op.bridge else "manual")
-        result = {"tool": op.tool, "cancelled": True, "message": "用户拒绝了本次操作。"}
+        result = {"tool": op.tool, "cancelled": True, "status": "cancelled", "message": "用户拒绝了本次操作。"}
+        if user_feedback:
+            result["user_feedback"] = user_feedback
         if op.bridge and op.batch_turn is not None:
             # A denied item is one result; the batch continues with the rest.
             turn = op.batch_turn
@@ -1053,9 +1119,7 @@ class DeskServer(ThreadingHTTPServer):
             return Operation(turn, "batch", op.bridge)
         if op.bridge:
             op.bridge.finish(result, "cancelled")
-        elif op.tool == "command":
-            return {"ok": True, "result": result}
-        return {"ok": True}
+        return {"ok": True, "result": result}
 
     def _manual_question(self, key):
         if isinstance(key, str):
@@ -1117,6 +1181,11 @@ class DeskServer(ThreadingHTTPServer):
             # Every per-item lock is released here, so the rest of the batch
             # continues in this worker, including further command items.
             return self._run_batch(Operation(op.batch_turn, "batch", op.bridge), reply_to_transport)
+        if op.tool == "undo" and op.undo_remaining:
+            continuation = self._undo_checkpoints(op.undo_remaining)
+            return {**response, **continuation}
+        if op.bridge and op.bridge.kind == "manual":
+            return self._manual_batch_status()
         return response
 
     def _remember_command(self, op, outcome):
@@ -1125,7 +1194,7 @@ class DeskServer(ThreadingHTTPServer):
         if outcome != "executed":
             return {"allowlist_saved": False, "allowlist_warning": "命令未成功完成，未加入白名单。"}
         if (self.closing or self.mode != "all" or self.allowlist_revision != op.remember_revision
-                or (op.bridge and (op.bridge is not self.bridge or op.bridge.stopped))):
+                or (op.bridge and (not self._current_operation_bridge(op.bridge) or op.bridge.stopped))):
             return {"allowlist_saved": False, "allowlist_warning": "工作台状态已变化，未加入白名单。"}
         try:
             self.allowlist.add(self.engine.command_rule(op.state), expected=op.remember_rules)
@@ -1146,6 +1215,8 @@ class DeskServer(ThreadingHTTPServer):
         # Auto-approved work reserves the lock at dispatch instead of waiting
         # behind another operation. Its caller releases the reservation.
         with nullcontext() if op.authorization else self.execution_lock:
+            if op.engine is not None and op.engine is not self.engine:
+                raise RequestError(409, "工作区已切换，请重新预览操作。")
             authorized = True
             if op.bridge:
                 with self.work_lock:
@@ -1171,6 +1242,9 @@ class DeskServer(ThreadingHTTPServer):
                     else:
                         output = self.engine.execute(op.state, cancel_event=op.cancel_event)
                     result = {"tool": op.tool, **output}
+                    if op.tool == "undo":
+                        with self.work_lock:
+                            self._note_undo(result)
                     failed_run = op.tool in {"run", "command"} and (result.get("timed_out") or result.get("exit_code", 0) != 0)
                     outcome = "error" if failed_run else "executed"
                     if op.tool == "command" and result.get("cancelled"):
@@ -1203,7 +1277,7 @@ class DeskServer(ThreadingHTTPServer):
                 receipt = {"result": result}
             if op.bridge and op.batch_turn is not None:
                 with self.work_lock:
-                    if op.bridge.stopped or op.bridge is not self.bridge:
+                    if op.bridge.stopped or not self._current_operation_bridge(op.bridge):
                         # Rows are already stop-marked; keep the result with the
                         # batch turn for a transcript that may still be viewed.
                         turn.results[op.batch_index] = result
@@ -1234,6 +1308,7 @@ class DeskServer(ThreadingHTTPServer):
             if self.active_command:
                 self.active_command[1].cancel_event.set()
         super().server_close()
+        self._archive_chat(self.bridge)
 
 
 class DeskHandler(BaseHTTPRequestHandler):

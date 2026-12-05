@@ -57,7 +57,8 @@ class ExactEditTests(unittest.TestCase):
         result = self.engine.execute(plan)
         expected = original.replace(old, new).encode()
         self.assertEqual(self.file.read_bytes(), expected)
-        self.assertEqual(result, {"path": "notes.md", "bytes_written": len(expected)})
+        self.assertEqual((result["path"], result["bytes_written"]), ("notes.md", len(expected)))
+        self.assertTrue(result["checkpoint_id"])
         self.assertEqual(list(self.root.iterdir()), [self.file])
 
     def test_empty_replacement_can_remove_a_file_body(self):
