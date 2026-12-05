@@ -1,0 +1,130 @@
+"""Bounded, process-local recovery records. File access stays in Engine."""
+
+from __future__ import annotations
+
+import difflib
+import secrets
+import stat
+from dataclasses import dataclass
+
+
+MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class FileState:
+    data: bytes | None
+    revision: tuple | None
+
+    @property
+    def mode(self):
+        return None if not self.revision else stat.S_IMODE(self.revision[2])
+
+
+@dataclass
+class Checkpoint:
+    id: str
+    tool: str
+    before: dict
+    after: dict
+    created_dirs: tuple = ()
+    undone: bool = False
+
+
+def line_stats(before, after):
+    old = (before or b"").decode("utf-8", errors="replace").splitlines()
+    new = (after or b"").decode("utf-8", errors="replace").splitlines()
+    # Avoid quadratic matching for pathological generated files.
+    if len(old) * len(new) > 4_000_000:
+        start = 0
+        while start < min(len(old), len(new)) and old[start] == new[start]:
+            start += 1
+        tail = 0
+        while tail < min(len(old), len(new)) - start and old[-tail - 1] == new[-tail - 1]:
+            tail += 1
+        return {"added": len(new) - start - tail, "removed": len(old) - start - tail}
+    added = removed = 0
+    for tag, i, j, x, y in difflib.SequenceMatcher(None, old, new, autojunk=True).get_opcodes():
+        if tag != "equal":
+            removed += j - i
+            added += y - x
+    return {"added": added, "removed": removed}
+
+
+def diff_hunks(text):
+    """Parse our own unified diff into line-numbered, inert display data."""
+    import re
+    hunks, current = [], None
+    old = new = 0
+    for line in text.splitlines():
+        header = re.fullmatch(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@.*", line)
+        if header:
+            old, new = map(int, header.groups())
+            current = {"old_start": old, "new_start": new, "lines": []}
+            hunks.append(current)
+        elif current is not None and line[:1] in {" ", "+", "-"}:
+            kind = {" ": "context", "+": "add", "-": "remove"}[line[0]]
+            current["lines"].append({"kind": kind, "old_lineno": None if kind == "add" else old,
+                                     "new_lineno": None if kind == "remove" else new, "text": line[1:]})
+            old += kind != "add"
+            new += kind != "remove"
+    return hunks
+
+
+class Checkpoints:
+    def __init__(self, budget=MAX_CHECKPOINT_BYTES):
+        self.budget = budget
+        self.used = 0
+        self.records = {}
+        self.baseline = {}
+        self.head = {}
+
+    def require_space(self, before, after):
+        cost = sum(len(state.data or b"") for states in (before, after) for state in states.values())
+        if self.used + cost > self.budget:
+            raise ValueError("本会话的 32 MiB 撤销快照预算已用完，请新建会话后继续修改。")
+        return cost
+
+    def record(self, tool, before, after, created_dirs=()):
+        cost = self.require_space(before, after)
+        checkpoint = Checkpoint(secrets.token_urlsafe(18), tool, before, after, tuple(created_dirs))
+        self.records[checkpoint.id] = checkpoint
+        self.used += cost
+        for path, state in before.items():
+            self.baseline.setdefault(path, state)
+        self.head.update(after)
+        return checkpoint
+
+    def get(self, key):
+        if not isinstance(key, str) or key not in self.records or self.records[key].undone:
+            raise ValueError("这项修改已撤销或快照不属于当前会话。")
+        return self.records[key]
+
+    def reverted(self, checkpoint, actual):
+        checkpoint.undone = True
+        self.head.update(actual)
+        # Restoring bytes publishes a new inode. Earlier steps in a reverse
+        # rollback chain must compare against that verified restored identity.
+        for prior in self.records.values():
+            if prior.undone:
+                continue
+            for path, restored in actual.items():
+                expected = prior.after.get(path)
+                if expected and expected.data == restored.data and expected.mode == restored.mode:
+                    prior.after[path] = restored
+
+    def overview(self):
+        return [{"id": cp.id, "checkpoint_id": cp.id, "tool": cp.tool,
+                 "paths": list(cp.before), "undone": cp.undone}
+                for cp in self.records.values()]
+
+    def changed_files(self):
+        result = []
+        for path, first in self.baseline.items():
+            current = self.head[path]
+            if first.data == current.data and first.mode == current.mode:
+                continue
+            ids = [cp.id for cp in self.records.values() if path in cp.before and not cp.undone]
+            result.append({"path": path, **line_stats(first.data, current.data),
+                           "checkpoint_ids": ids, "checkpoint_id": ids[-1] if ids else None})
+        return result

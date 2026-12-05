@@ -83,7 +83,8 @@ class EngineTests(unittest.TestCase):
 
             with patch.object(os, "link", side_effect=publish):
                 result = self.tools.execute(plan)
-            self.assertEqual(result, {"path": path, "bytes_written": len(expected)})
+            self.assertEqual((result["path"], result["bytes_written"]), (path, len(expected)))
+            self.assertEqual(self.tools.checkpoint_overview()[-1]["id"], result["checkpoint_id"])
             self.assertEqual((self.root / path).read_bytes(), expected)
         self.assertEqual((existing / "notes.md").read_bytes(), b"separate namesake")
         self.assertEqual(list(existing.rglob(".localdesk-*")), [])

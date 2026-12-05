@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from . import context as project_context
 from . import discovery
 from . import search
+from .checkpoints import Checkpoints, FileState, diff_hunks, line_stats
 from .allowlist import literal_argv
 from .git_command import git_commands
 from .tool_contract import EDIT_ITEM, READ_BYTES, READ_LINES, TOOL_ARGS
@@ -133,6 +134,16 @@ def _read_file(base, fd, name, *, max_bytes=MAX_FILE, revision=None):
         if len(data) > max_bytes:
             raise ValueError("文件已变化，请重新预览。")
     return _text(data), _stamp(first)
+
+
+def _read_binary(base, fd, name, *, max_bytes=MAX_RANGE_FILE, revision=None):
+    with _open_regular_file(base, fd, name, revision) as (stream, first):
+        if first.st_size > max_bytes:
+            raise ValueError("文件超过可恢复快照的 8 MiB 上限。")
+        data = stream.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("文件已变化，请重新预览。")
+    return FileState(data, _stamp(first))
 
 
 def _integer(value, low, high, field):
@@ -315,6 +326,23 @@ class _Plan:
     parent_identity: tuple | None = None
     missing_parents: tuple = ()
     offset: int = 0
+    raw: bytes | None = None
+    restore_mode: int | None = None
+
+
+@dataclass(frozen=True)
+class _MovePlan:
+    source: _Plan
+    destination: _Plan
+    tool: str = "move"
+
+
+@dataclass(frozen=True)
+class _UndoPlan:
+    checkpoint_id: str
+    current: tuple
+    conflict: bool
+    tool: str = "undo"
 
 
 @dataclass(frozen=True)
@@ -536,6 +564,7 @@ class Engine:
                 raise ValueError("命名任务需要名称和非空的命令参数数组。")
             self.tasks[name] = tuple(argv)
         self._write_lock = threading.Lock()
+        self._checkpoints = Checkpoints()
 
     @contextmanager
     def _directory(self, parts, *, missing=None):
@@ -623,6 +652,10 @@ class Engine:
             argv = _task_argv(self.tasks[name], self.root)
             detail = json.dumps(argv, ensure_ascii=False, indent=2)
             return {"title": f"运行任务 · {name}", "detail": detail}, _Plan(tool, task=name, argv=argv)
+        if tool == "move":
+            return self._preview_move(args)
+        if tool == "remove":
+            return self._preview_remove(args["path"])
         path = _relative(args.get("path", "." if tool == "list" else None), tool == "list")
         parts = PurePosixPath(path).parts
         if tool == "list":
@@ -664,10 +697,203 @@ class Engine:
         detail = _diff(path, before, content, revision is None)
         if missing:
             detail = f"同时创建目录：{'/'.join(parts[:-1])}\n\n" + detail
-        return ({"title": f"{action} · {path}", "detail": detail},
+        return ({"title": f"{action} · {path}", "detail": detail,
+                 "hunks": diff_hunks(detail), "recoverable": True},
                 _Plan(tool, path, content=content, revision=revision,
                       parent_identity=(parent.st_dev, parent.st_ino), missing_parents=tuple(missing or ()),
                       original_digest=hashlib.sha256(before.encode("utf-8")).digest()))
+
+    def _state(self, path):
+        parts = PurePosixPath(_relative(path)).parts
+        missing = []
+        with self._directory(parts[:-1], missing=missing) as (base, fd):
+            if missing:
+                return FileState(None, None)
+            try:
+                return _read_binary(base, fd, parts[-1])
+            except FileNotFoundError:
+                return FileState(None, None)
+
+    def _published_state(self, path, expected):
+        # A simultaneous external editor may win immediately after publication.
+        # Keep our expected bytes but never bless its new identity for Undo.
+        try:
+            current = self._state(path)
+            if current.data == expected:
+                return current
+        except (OSError, ValueError):
+            pass
+        return FileState(expected, ())
+
+    def _preview_remove(self, path):
+        path = _relative(path)
+        parts = PurePosixPath(path).parts
+        with self._directory(parts[:-1]) as (base, fd):
+            state = _read_binary(base, fd, parts[-1])
+            parent = os.fstat(fd) if fd is not None else base.stat()
+            if not state.revision[2] & 0o222 or not os.access(base / parts[-1], os.W_OK, dir_fd=fd):
+                raise ValueError("文件为只读，请选择可写文件。")
+        self._checkpoints.require_space({path: state}, {path: FileState(None, None)})
+        try:
+            detail = _diff(path, _text(state.data), "", False)
+        except ValueError:
+            detail = f"删除普通文件（{len(state.data)} 字节）；本会话保留可恢复快照。"
+        return ({"title": f"删除文件 · {path}", "detail": detail, "destructive": True,
+                 "recoverable": True, "hunks": diff_hunks(detail)},
+                _Plan("remove", path, revision=state.revision,
+                      parent_identity=(parent.st_dev, parent.st_ino),
+                      original_digest=hashlib.sha256(state.data).digest()))
+
+    def _new_file_plan(self, path, data, *, current=None, mode=None):
+        path = _relative(path)
+        parts = PurePosixPath(path).parts
+        missing = []
+        with self._directory(parts[:-1], missing=missing) as (base, fd):
+            parent = os.fstat(fd) if fd is not None else base.stat()
+            if current is None:
+                current = FileState(None, None) if missing else self._state(path)
+            if current.data is None and not missing:
+                try:
+                    os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ValueError("目标已存在，请重新预览。")
+        return _Plan("write", path, revision=current.revision, raw=data, restore_mode=mode,
+                     parent_identity=(parent.st_dev, parent.st_ino), missing_parents=tuple(missing),
+                     original_digest=hashlib.sha256(current.data or b"").digest())
+
+    def _preview_move(self, args):
+        src, dst = _relative(args["src"]), _relative(args["dst"])
+        if src == dst:
+            raise ValueError("src 和 dst 必须是不同路径。")
+        _, source = self._preview_remove(src)
+        before = self._state(src)
+        if before.revision != source.revision:
+            raise ValueError("源文件已变化，请重新预览。")
+        target = self._state(dst)
+        if target.data is not None:
+            raise ValueError("移动目标已存在，不会覆盖。")
+        destination = self._new_file_plan(dst, before.data, mode=before.mode)
+        states = {src: before, dst: target}
+        self._checkpoints.require_space(states, {src: FileState(None, None), dst: before})
+        return ({"title": f"移动文件 · {src} → {dst}", "detail":
+                 f"将 {src} 移动到 {dst}，不覆盖已有目标。\n{len(before.data)} 字节；本会话保留可恢复快照。",
+                 "recoverable": True, "paths": [src, dst]}, _MovePlan(source, destination))
+
+    def _unlink_file(self, plan):
+        parts = PurePosixPath(plan.path).parts
+        with self._directory(parts[:-1]) as (base, fd):
+            parent = os.fstat(fd) if fd is not None else base.stat()
+            if plan.parent_identity and plan.parent_identity != (parent.st_dev, parent.st_ino):
+                raise ValueError("父目录自预览后已变化，请重新预览。")
+            current = _read_binary(base, fd, parts[-1], revision=plan.revision)
+            if hashlib.sha256(current.data).digest() != plan.original_digest:
+                raise ValueError("文件自预览后已变化，请重新预览。")
+            with self._directory(parts[:-1]) as (live_base, live_fd):
+                live = os.fstat(live_fd) if live_fd is not None else live_base.lstat()
+                if not os.path.samestat(live, parent) or _link(live):
+                    raise ValueError("删除时父目录已变化，请重新预览。")
+            if _stamp(os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)) != current.revision:
+                raise ValueError("文件自预览后已变化，请重新预览。")
+            os.unlink(base / parts[-1], dir_fd=fd)
+
+    def _execute_move(self, plan):
+        src, dst = plan.source.path, plan.destination.path
+        with self._write_lock:
+            before = {src: self._state(src), dst: self._state(dst)}
+            if before[src].revision != plan.source.revision or before[dst].data is not None:
+                raise ValueError("移动源或目标自预览后已变化，请重新预览。")
+            self._checkpoints.require_space(before, {src: FileState(None, None), dst: before[src]})
+            created = self._commit_file(plan.destination, PurePosixPath(dst).parts)
+            published = self._published_state(dst, before[src].data)
+            try:
+                self._unlink_file(plan.source)
+            except BaseException:
+                # Remove only the exact destination we just published.
+                if published.revision and self._state(dst) == published:
+                    self._restore_state(dst, FileState(None, None), published)
+                self._cleanup_dirs(created)
+                raise
+            after = {src: FileState(None, None), dst: published}
+            cp = self._checkpoints.record("move", before, after, created)
+        return {"src": src, "dst": dst, "paths": [src, dst], "checkpoint_id": cp.id,
+                "moved": True, "bytes_moved": len(before[src].data)}
+
+    def checkpoint_overview(self):
+        with self._write_lock:
+            return self._checkpoints.overview()
+
+    def changed_files(self):
+        with self._write_lock:
+            return self._checkpoints.changed_files()
+
+    def preview_undo(self, checkpoint_id):
+        with self._write_lock:
+            cp = self._checkpoints.get(checkpoint_id)
+            current = {path: self._state(path) for path in cp.before}
+            conflict = any(current[path] != expected for path, expected in cp.after.items())
+            details, hunks = [], []
+            for path, original in cp.before.items():
+                try:
+                    diff = _diff(path, _text(current[path].data or b""), _text(original.data or b""),
+                                 current[path].data is None)
+                except ValueError:
+                    diff = f"恢复 {path} 的原始字节内容。"
+                details.append(path + "\n" + diff)
+                hunks.extend(dict(hunk, path=path) for hunk in diff_hunks(diff))
+            if conflict:
+                details.insert(0, "该文件在此次操作后又有新改动。请核对差异，确认后才会覆盖回退。")
+            return ({"title": "撤销修改", "detail": "\n\n".join(details), "hunks": hunks,
+                     "conflict": conflict, "paths": list(cp.before), "checkpoint_id": cp.id},
+                    _UndoPlan(cp.id, tuple(current.items()), conflict))
+
+    def _restore_state(self, path, desired, current):
+        if desired.data is None:
+            if current.data is not None:
+                parts = PurePosixPath(path).parts
+                with self._directory(parts[:-1]) as (base, fd):
+                    parent = os.fstat(fd) if fd is not None else base.stat()
+                plan = _Plan("remove", path, revision=current.revision,
+                             parent_identity=(parent.st_dev, parent.st_ino),
+                             original_digest=hashlib.sha256(current.data).digest())
+                self._unlink_file(plan)
+            return ()
+        plan = self._new_file_plan(path, desired.data, current=current, mode=desired.mode)
+        return self._commit_file(plan, PurePosixPath(path).parts)
+
+    def _cleanup_dirs(self, dirs):
+        for path, identity in reversed(dirs):
+            parts = PurePosixPath(path).parts
+            try:
+                with self._directory(parts[:-1]) as (base, fd):
+                    st = os.stat(base / parts[-1], dir_fd=fd, follow_symlinks=False)
+                    if not _link(st) and stat.S_ISDIR(st.st_mode) and (st.st_dev, st.st_ino) == identity:
+                        os.rmdir(base / parts[-1], dir_fd=fd)
+            except OSError:
+                pass
+
+    def _execute_undo(self, plan):
+        with self._write_lock:
+            cp = self._checkpoints.get(plan.checkpoint_id)
+            reviewed = dict(plan.current)
+            if any(self._state(path) != state for path, state in reviewed.items()):
+                raise ValueError("文件自撤销预览后又有变化，请重新预览。")
+            restored = []
+            try:
+                # Inverse of move restores the source before removing its destination.
+                for path, desired in cp.before.items():
+                    self._restore_state(path, desired, reviewed[path])
+                    restored.append(path)
+            except BaseException:
+                for path in reversed(restored):
+                    self._restore_state(path, reviewed[path], self._state(path))
+                raise
+            actual = {path: self._state(path) for path in cp.before}
+            self._checkpoints.reverted(cp, actual)
+            self._cleanup_dirs(cp.created_dirs)
+            return {"checkpoint_id": cp.id, "status": "reverted", "reverted_files": list(cp.before),
+                    "changed_files": self._checkpoints.changed_files()}
 
     def _preview_file_read(self, plan, version):
         parts = PurePosixPath(plan.path).parts
@@ -765,6 +991,10 @@ class Engine:
 
     def execute(self, approval_state, *, cancel_event=None):
         plan = approval_state
+        if isinstance(plan, _UndoPlan):
+            return self._execute_undo(plan)
+        if isinstance(plan, _MovePlan):
+            return self._execute_move(plan)
         if isinstance(plan, search.SearchPlan):
             return search.execute(self, plan)
         if isinstance(plan, _ReadBatch):
@@ -824,10 +1054,26 @@ class Engine:
                 listing["truncated"] |= listing["next_offset"] is not None
             listing["entries"] = entries[plan.offset:end]
             return listing
-        if plan.tool in {"write", "edit"}:
+        if plan.tool in {"write", "edit", "remove"}:
             with self._write_lock:
-                self._commit_file(plan, parts)
-            return {"path": plan.path, "bytes_written": len(plan.content.encode("utf-8"))}
+                before = {plan.path: self._state(plan.path)}
+                self._checkpoints.require_space(before, {plan.path: FileState(None if plan.tool == "remove"
+                                                            else plan.content.encode("utf-8"), None)})
+                if plan.tool == "remove":
+                    self._unlink_file(plan)
+                    after = {plan.path: FileState(None, None)}
+                    created = ()
+                else:
+                    created = self._commit_file(plan, parts)
+                    after = {plan.path: self._published_state(plan.path, plan.content.encode("utf-8"))}
+                cp = self._checkpoints.record(plan.tool, before, after, created)
+            result = {"path": plan.path, "checkpoint_id": cp.id, "paths": [plan.path],
+                      **line_stats(before[plan.path].data, after[plan.path].data)}
+            if plan.tool == "remove":
+                result["deleted"] = True
+            else:
+                result["bytes_written"] = len(plan.content.encode("utf-8"))
+            return result
         with self._directory(parts[:-1]) as (base, fd):
             if plan.tool == "mkdir":
                 parent = os.fstat(fd) if fd is not None else base.stat()
@@ -871,6 +1117,11 @@ class Engine:
                         raise ValueError("新建目录已变化，请重新预览。")
                     parent = child
                 self._write(plan, base, fd, parts, parent)
+                paths = []
+                for index, (_, _, original) in enumerate(created):
+                    name = PurePosixPath(*parts[:len(prefix) + index + 1]).as_posix()
+                    paths.append((name, (original.st_dev, original.st_ino)))
+                return tuple(paths)
             except BaseException:
                 # Roll back only our own directories while they are still empty.
                 for path, parent_fd, original in reversed(created):
@@ -968,10 +1219,12 @@ class Engine:
         at = {"src_dir_fd": fd, "dst_dir_fd": fd} if fd is not None else {}
         try:
             with os.fdopen(tmp_fd, "wb") as stream:
-                stream.write(plan.content.encode("utf-8"))
+                stream.write(plan.raw if plan.raw is not None else plan.content.encode("utf-8"))
                 stream.flush()
-                if plan.revision is not None and POSIX:
-                    os.fchmod(stream.fileno(), stat.S_IMODE(plan.revision[2]) & 0o777)
+                mode = plan.restore_mode if plan.restore_mode is not None else (
+                    stat.S_IMODE(plan.revision[2]) if plan.revision is not None else None)
+                if mode is not None and POSIX:
+                    os.fchmod(stream.fileno(), mode & 0o777)
                 os.fsync(stream.fileno())
             # The open POSIX directory remains valid after a rename. Verify it
             # is still the approved pathname immediately before publishing.
@@ -986,9 +1239,9 @@ class Engine:
                     except FileExistsError as exc:
                         raise ValueError("目标文件已存在，请重新预览。") from exc
                 else:
-                    current, revision = _read_file(base, fd, parts[-1])
-                    if (revision != plan.revision or not os.access(target, os.W_OK, dir_fd=fd)
-                            or hashlib.sha256(current.encode("utf-8")).digest() != plan.original_digest):
+                    current = _read_binary(base, fd, parts[-1], max_bytes=MAX_RANGE_FILE)
+                    if (current.revision != plan.revision or not os.access(target, os.W_OK, dir_fd=fd)
+                            or hashlib.sha256(current.data).digest() != plan.original_digest):
                         raise ValueError("文件自预览后已变化，请重新预览。")
                     os.replace(tmp, target, **at)
         finally:

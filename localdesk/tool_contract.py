@@ -34,6 +34,8 @@ TOOL_ARGS = {
     "read": Fields(("files",)),  # Single-file forms use READ_LINES or READ_BYTES.
     "edit": Fields(("path", "edits")),
     "write": Fields(("path", "content")),
+    "move": Fields(("src", "dst")),
+    "remove": Fields(("path",)),
     "command": Fields(("command",), COMMAND_METADATA.optional),
     "mkdir": Fields(("path",)),
     "run": Fields(("task",)),
