@@ -9,6 +9,8 @@
 | 启动参数、本机 HTTP、审批与执行调度 | [\_\_main\_\_.py](localdesk/__main__.py)、[server.py](localdesk/server.py)、[relay.py](localdesk/relay.py) |
 | 工具字段、消息解析、提示词、文件操作 | [tool_contract.py](localdesk/tool_contract.py)、[protocol.py](localdesk/protocol.py)、[engine.py](localdesk/engine.py) |
 | 项目命令白名单、Git 自动执行 | [allowlist.py](localdesk/allowlist.py)、[git_command.py](localdesk/git_command.py) |
+| 会话存储、文件引用与续接 | [workbench.py](localdesk/workbench.py)、[workspaces.py](localdesk/workspaces.py)、[attachments.py](localdesk/attachments.py)、[handoff.py](localdesk/handoff.py) |
+| 文件快照、冲突回退与差异 | [checkpoints.py](localdesk/checkpoints.py)、[engine.py](localdesk/engine.py) |
 | 工作台时间线、页面与诊断 | [chat.py](localdesk/chat.py)、[static/](localdesk/static/)、[diagnostics.py](localdesk/diagnostics.py) |
 | Mac 桥接、聊天识别与辅助功能 | [desktop.py](localdesk/desktop.py)、[mac_chat.py](localdesk/mac_chat.py)、[mac_ax.py](localdesk/mac_ax.py) |
 | 网页回复识别、扩展传输与页面交互 | [watcher.js](extension/watcher.js)、[worker.js](extension/worker.js)、[pages.js](extension/pages.js) |
@@ -16,15 +18,18 @@
 ## 工具协议与对话
 
 - 在 `tool_contract.py` 维护工具参数，包括必填、可选字段及 `read.files[]`、`edit.edits[]`、`ask_user.questions[]` 等嵌套项。校验器、首轮字段速查和 `tool_help` 共用这些定义。类型、范围和互斥条件由工具实现校验。
-- Mac 和网页首次连接、重新配对时共用同一套说明，列出常用及按需工具的字段和三行命令格式。首轮仅在当前权限允许 `context` 时附项目概览。普通追问直接把用户原文发到绑定聊天。手动传递提供完整说明。范围、默认值和示例放在 `tool_help`，配置命名任务后才在速查和目录列出 `run`。[提示词设计](docs/prompt-design.md)
+- Mac 和网页首次连接、重新配对共用 JSON 协议与八个常用工具的规范字段，按需工具 `ask_user`、`move`、`remove` 只给目录提示，细节用 `tool_help` 查询。`run` 不再可调用；`--tasks` 只映射会话级受信任 `command`。`mkdir` 仅保留引擎兼容。允许 `context` 的模式才读取项目概览与至多 3 KiB 的 `AGENTS.md` / `CONTRIBUTING.md`。普通无引用、无撤销同步的追问保持原文。[提示词设计](docs/prompt-design.md)
 - 自动连接只把绑定聊天当前轮次的完整、独立工具请求交给审批和执行流程。回复中的引用和示例、项目文件、工具回显都按资料处理。能识别的独立请求若格式有误，回传未执行状态，同一轮连续错误最多自动反馈两次。
-- 单独的 `command` 使用三行。首行是 `LOCALDESK_COMMAND_V1`，第二行是 JSON 元数据，第三行是命令原文。审批卡逐字显示第三行，解析器继续接受有效的旧 JSON 命令。同一回复出现多个三行命令块时整条退回。前一步成功即可继续的步骤可在第三行用 `&&` 串联，后一步依赖输出内容时先等回执。
-- Mac 和网页自动连接可用一个 JSON 数组提交 2 至 8 个独立请求。允许 `context`、`list`、`search`、`read`、`tool_help` 和 JSON 形式的 `command`。批内命令按 JSON 转义，逐项走单条命令的授权、审批和中止流程。结构错误整批退回。单项执行失败或被拒后记录该项结果，继续处理其余项。整批按输入顺序一次回传顶层 `results`，压缩正文或输出时保留实际退出码、超时和中止状态。[批量工具请求](docs/batch-tool-requests.md)
-- 手动传递逐条提交。读取多个已知路径可用一条 `read.files`，逐文件结果在 `result.files`。续读时沿用该文件的 `path`。优先将非空 `next_offset_bytes` 作为 `offset_bytes` 并带上 `version`，否则将非空 `next_start` 作为 `start`。
+- `command` 单发和批量均使用 JSON，审批卡逐字展示解码后的命令，不修复或猜测内容。保留 `LOCALDESK_COMMAND_V1` 三行解析，连续第二次命令格式错误才提示它。多个三行块整条退回。`&&` 仅用于前一步成功即可继续，依赖输出时等待回执。默认逐条审批，明确授权的精确规则或当前 Git 档位才自动执行。
+- Mac、网页和手动传递均可用一个 JSON 数组提交 2 至 8 个独立请求。允许 `context`、`list`、`search`、`read`、`tool_help` 和 JSON 形式的 `command`。批内命令按 JSON 转义，逐项走单条命令的授权、审批和中止流程。结构错误整批退回。单项执行失败或被拒后记录该项结果，继续处理其余项。整批按输入顺序一次回传顶层 `results`，压缩正文或输出时保留实际退出码、超时和中止状态。[批量工具请求](docs/batch-tool-requests.md)
+- 手动批量队列与自动桥接隔离，在 `/api/overview` 恢复当前审批或已有整批回执。手动命令始终逐项审批。读取多个已知路径可用一条 `read.files`，逐文件结果在 `result.files`。续读时沿用该文件的 `path`。优先将非空 `next_offset_bytes` 作为 `offset_bytes` 并带上 `version`，否则将非空 `next_start` 作为 `start`。
 
 ## 审批、连接与诊断
 
-- 临时命令默认逐条审批。「全部允许」模式下，已连接的聊天可按当前项目白名单精确匹配命令和工作目录，或按本次工作台授予的 Git 权限运行独立 Git 命令或纯 Git `&&` 链。自动执行直接调用已核定的程序，手动提交的临时命令始终逐条审批。命名任务 `run` 使用 `--tasks` 中配置的程序和参数，遵循当前审批模式。
+- 临时命令默认逐条审批。「全自动」模式下，已连接的聊天可按当前项目白名单精确匹配命令和工作目录，或按本次工作台授予的 Git 权限运行独立 Git 命令或纯 Git `&&` 链。自动执行直接调用已核定的程序，手动提交的临时命令始终逐条审批。旧 `--tasks` 数组仅在当前项目映射会话受信任命令，切换项目时清空。Git 分为只读与读写两档，只在全自动模式生效，重启、切换工作区后关闭。
+- `write`、`edit`、`move`、`remove` 执行前保存可恢复快照。总预算 32 MiB，预算不足不修改文件。`remove` 在询问、只读、读写下强制审批，全自动仅在可恢复时执行。撤销先核对当前指纹，冲突生成新差异与一次性确认票据，执行时再复核；禁止直接传 `force`。撤销后下一问同步一次路径，重试不得重复注入。
+- 正常 CLI 启动启用私有 JSONL，嵌入式 `DeskServer` 测试可显式传临时 `state_dir`。历史只读，不能恢复审批或发送状态。单会话 2 MiB、单项目 20 场、最近项目 10 项，大工具结果保留至多 4 KiB 摘要与真实退出状态。切换工作区必须空闲并轮换引擎、规则和会话，旧票据全部失效。
+- `@` 用户引用最多 5 项，文件每项 16 KiB、序列化资料总计 32 KiB、目录 100 项。沿用文件安全规则；主动选择视为当次授权。字面 `@.env` 等保护路径也在服务端发送前拦截。续接摘要只使用本机真实结果，包括失败命令的退出码，保留父会话标识与原目标。
 - 审批票据只用一次，执行时复核目标。文件工具限制项目内路径，Shell 命令以本机系统用户权限运行。本机 API 只监听回环地址，并校验 Host、Origin 和会话令牌。
 - Mac 和网页发送前核对绑定聊天，发送后核对回执。聊天切换、断连或回执缺失时保留未确认状态，接回时核对原聊天和已确认位置，避免重复发送或执行。
 - 诊断只记录固定事件和允许的追踪字段。服务端最多 256 条，浏览器最多 48 条。保留重复事件合并和服务失联时的浏览器导出。聊天原文、路径、文件和命令内容、凭据及原始错误留在各自的运行上下文。
@@ -37,7 +42,7 @@
 | --- | --- |
 | Python 单元和合成桥接 | `python3 -m unittest discover -s tests -v` |
 | 构建和发行包冒烟 | `python3 scripts/build.py` 后运行 `python3 tests/smoke_release.py` |
-| 工作台页面 | `node tests/chat-ui-smoke.cjs` |
+| 工作台页面 | `node tests/chat-ui-smoke.cjs` 与 `node tests/v2-ui-smoke.cjs` |
 | 网页扩展完整往返 | `node tests/extension-smoke.cjs` |
 | 网页回复识别与 Python 分类一致性 | `node tests/watcher-wire-smoke.cjs` |
 
