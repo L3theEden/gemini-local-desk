@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini Local Desk · UI 重构交互原型与组件图鉴</title>
+  <style>
+    :root {
+      --font-sans: "IBM Plex Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      --text-brand: 16px;
+      --text-heading: 18px;
+      --text-body: 14px;
+      --text-sm: 13px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --dur-fast: 160ms;
+      --dur-base: 210ms;
+      --topbar-h: 48px;
+      --sidebar-w: 244px;
+      --drawer-w: 420px;
+      --radius-sm: 4px;
+      --radius-md: 6px;
+    }
+    [data-theme="dark"] {
+      --bg-canvas: #0D0E10;
+      --bg-surface: #15171B;
+      --bg-elevated: #1C1F25;
+      --bg-hover: #22262E;
+      --border-hairline: #252830;
+      --border-strong: #363B47;
+      --text-primary: #F2F2EE;
+      --text-muted: #9499A3;
+      --accent-vermilion: #E84A3A;
+      --accent-vermilion-hover: #F25B4C;
+      --accent-on-vermilion: #FFFFFF;
+      --status-pass: #34C77B;
+      --status-pass-bg: rgba(52, 199, 123, 0.12);
+      --status-pass-border: rgba(52, 199, 123, 0.32);
+      --status-fail: #FF5A52;
+      --status-fail-bg: rgba(255, 90, 82, 0.12);
+      --status-fail-border: rgba(255, 90, 82, 0.35);
+      --status-pending: #F59E0B;
+      --status-pending-bg: rgba(245, 158, 11, 0.11);
+      --diff-add-bg: rgba(52, 199, 123, 0.12);
+      --diff-add-text: #7BE6AD;
+      --diff-del-bg: rgba(255, 90, 82, 0.13);
+      --diff-del-text: #FF948E;
+      --watermark-opacity: 0.055;
+      --shadow-drawer: -12px 0 32px rgba(0, 0, 0, 0.45);
+    }
+    [data-theme="light"] {
+      --bg-canvas: #F6F6F4;
+      --bg-surface: #ECECE8;
+      --bg-elevated: #FFFFFF;
+      --bg-hover: #E3E3DE;
+      --border-hairline: #DCDCD6;
+      --border-strong: #BEBEB6;
+      --text-primary: #111214;
+      --text-muted: #575B63;
+      --accent-vermilion: #D93829;
+      --accent-vermilion-hover: #BF2D20;
+      --accent-on-vermilion: #FFFFFF;
+      --status-pass: #16794B;
+      --status-pass-bg: rgba(22, 121, 75, 0.1);
+      --status-pass-border: rgba(22, 121, 75, 0.28);
+      --status-fail: #C92A2A;
+      --status-fail-bg: rgba(201, 42, 42, 0.09);
+      --status-fail-border: rgba(201, 42, 42, 0.3);
+      --status-pending: #B45309;
+      --status-pending-bg: rgba(180, 83, 9, 0.09);
+      --diff-add-bg: rgba(22, 121, 75, 0.1);
+      --diff-add-text: #115E3A;
+      --diff-del-bg: rgba(201, 42, 42, 0.09);
+      --diff-del-text: #A51D1D;
+      --watermark-opacity: 0.06;
+      --shadow-drawer: -8px 0 24px rgba(17, 18, 20, 0.12);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background-color: var(--bg-canvas); color: var(--text-primary);
+      font-family: var(--font-sans); font-size: var(--text-body); line-height: 1.55;
+      -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
+    }
+    button, input, textarea, select { font-family: inherit; font-size: var(--text-body); color: inherit; }
+    button { cursor: pointer; background: none; border: none; padding: 0; }
+    :focus-visible { outline: 2px solid var(--accent-vermilion); outline-offset: 2px; }
+    h1, h2, h3, p, ul, ol { margin: 0; }
+    code, pre { font-family: var(--font-mono); }
+    .app-shell { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+    .topbar {
+      height: var(--topbar-h); flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 0 16px; background-color: var(--bg-canvas);
+      border-bottom: 1px solid var(--border-hairline); z-index: 20;
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-link { display: inline-flex; align-items: center; gap: 9px; white-space: nowrap; }
+    .brand-wordmark { font-size: var(--text-brand); font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+    .v-divider { width: 1px; height: 18px; background-color: var(--border-hairline); flex-shrink: 0; }
+    .project-picker {
+      display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px;
+      border-radius: var(--radius-sm); font-size: var(--text-body); font-weight: 500;
+      color: var(--text-primary); max-width: 220px;
+      transition: background-color var(--dur-fast) var(--ease-out);
+    }
+    .project-picker:hover { background-color: var(--bg-hover); }
+    .project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .segmented {
+      display: inline-flex; align-items: center; padding: 2px;
+      background-color: var(--bg-surface); border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+    }
+    .segmented-btn {
+      height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
+      font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); white-space: nowrap;
+      transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+    }
+    .segmented-btn:hover { color: var(--text-primary); }
+    .segmented-btn[aria-pressed="true"] {
+      background-color: var(--bg-elevated); color: var(--text-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    }
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 30px; padding: 0 8px; border-radius: var(--radius-sm);
+      font-size: var(--text-sm); color: var(--text-muted);
+      transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+    }
+    .icon-btn:hover { background-color: var(--bg-hover); color: var(--text-primary); }
+    .channel-trigger {
+      display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px;
+      border-radius: var(--radius-sm); border: 1px solid var(--border-hairline);
+      background-color: var(--bg-surface); font-size: var(--text-sm); font-weight: 500; white-space: nowrap;
+      transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+    }
+    .channel-trigger:hover { border-color: var(--border-strong); background-color: var(--bg-elevated); }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background-color: var(--status-pass); flex-shrink: 0; }
+    .status-dot.offline { background-color: var(--status-fail); }
+    .workspace-body { position: relative; flex: 1; display: flex; min-height: 0; overflow: hidden; }
+    .sidebar {
+      width: var(--sidebar-w); flex-shrink: 0; display: flex; flex-direction: column;
+      background-color: var(--bg-surface); border-right: 1px solid var(--border-hairline);
+      transition: margin-left var(--dur-base) var(--ease-out);
+    }
+    .sidebar.collapsed { margin-left: calc(var(--sidebar-w) * -1); }
+    .sidebar-header { padding: 12px; border-bottom: 1px solid var(--border-hairline); }
+    .btn-subtle-full {
+      width: 100%; height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+      background-color: var(--bg-elevated); font-size: var(--text-body); font-weight: 500;
+      transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+    }
+    .btn-subtle-full:hover { border-color: var(--text-muted); }
+    .sidebar-section { flex: 1; overflow-y: auto; padding: 10px 8px; }
+    .sidebar-group-title { padding: 6px 8px; font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); }
+    .session-item {
+      width: 100%; text-align: left; padding: 8px 10px; border-radius: var(--radius-sm);
+      display: flex; flex-direction: column; gap: 2px;
+      transition: background-color var(--dur-fast) var(--ease-out);
+    }
+    .session-item:hover { background-color: var(--bg-hover); }
+    .session-item.active { background-color: var(--bg-elevated); box-shadow: inset 2px 0 0 var(--accent-vermilion); }
+    .session-title { font-size: var(--text-body); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-meta { font-size: var(--text-sm); color: var(--text-muted); display: flex; justify-content: space-between; }
+    .sidebar-footer { padding: 10px 8px; border-top: 1px solid var(--border-hairline); display: flex; flex-direction: column; gap: 2px; }
+    .rail-action {
+      width: 100%; height: 34px; padding: 0 10px; border-radius: var(--radius-sm);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: var(--text-body); color: var(--text-primary);
+      transition: background-color var(--dur-fast) var(--ease-out);
+    }
+    .rail-action:hover { background-color: var(--bg-hover); }
+    .rail-count { font-size: var(--text-sm); color: var(--text-muted); }
+    .main-stage { flex: 1; display: flex; flex-direction: column; min-width: 0; background-color: var(--bg-canvas); position: relative; }
+    .disconnect-banner {
+      display: none; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 20px; background-color: var(--status-fail-bg);
+      border-bottom: 1px solid var(--status-fail-border); font-size: var(--text-sm); color: var(--text-primary);
+    }
+    .disconnect-banner.visible { display: flex; }
+    .timeline-scroll { flex: 1; overflow-y: auto; padding: 28px 24px 36px; }
+    .timeline-inner { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; }
+    .ledger-entry { padding: 18px 0; border-bottom: 1px solid var(--border-hairline); }
+    .ledger-entry:first-child { padding-top: 0; }
+    .ledger-entry:last-child { border-bottom: none; }
+    .entry-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+    .entry-actor { font-size: var(--text-sm); font-weight: 600; color: var(--text-primary); }
+    .entry-actor.muted { color: var(--text-muted); }
+    .entry-time { font-size: var(--text-sm); color: var(--text-muted); }
+    .prose { max-width: 65ch; font-size: var(--text-body); color: var(--text-primary); }
+    .prose p + p { margin-top: 10px; }
+    .prose code {
+      font-size: var(--text-sm); padding: 1px 5px; border-radius: 3px;
+      background-color: var(--bg-surface); border: 1px solid var(--border-hairline);
+    }
+    .proof-block {
+      margin-top: 12px; background-color: var(--bg-surface);
+      border: 1px solid var(--border-hairline); border-left: 3px solid var(--border-strong);
+      border-radius: var(--radius-md); overflow: hidden;
+      transition: border-color var(--dur-base) var(--ease-out);
+    }
+    .proof-block.state-pending { border-left-color: var(--status-pending); }
+    .proof-block.state-running { border-left-color: var(--accent-vermilion); }
+    .proof-block.state-pass { border-left-color: var(--status-pass); }
+    .proof-block.state-fail { border-left-color: var(--status-fail); }
+    .proof-block.state-rejected { border-left-color: var(--text-muted); opacity: 0.72; }
+    .proof-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-hairline);
+    }
+    .proof-title-wrap { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
+    .proof-title { font-size: var(--text-body); font-weight: 600; color: var(--text-primary); }
+    .proof-meta { font-size: var(--text-sm); color: var(--text-muted); font-family: var(--font-mono); }
+    .exit-stamp {
+      display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px;
+      border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: var(--text-sm);
+      font-weight: 600; white-space: nowrap;
+    }
+    .exit-stamp.pass { color: var(--status-pass); background-color: var(--status-pass-bg); border: 1px solid var(--status-pass-border); }
+    .exit-stamp.fail { color: var(--status-fail); background-color: var(--status-fail-bg); border: 1px solid var(--status-fail-border); }
+    .exit-stamp.pending { color: var(--status-pending); background-color: var(--status-pending-bg); border: 1px solid transparent; }
+    .exit-stamp.stamp-animate { animation: stampDrop 180ms var(--ease-out) both; }
+    @keyframes stampDrop { 0% { opacity: 0; transform: scale(1.08); } 100% { opacity: 1; transform: scale(1); } }
+    .command-verbatim {
+      padding: 12px 16px; font-family: var(--font-mono); font-size: var(--text-body); line-height: 1.5;
+      color: var(--text-primary); background-color: var(--bg-canvas);
+      overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .command-prompt-char { color: var(--accent-vermilion); user-select: none; margin-right: 8px; }
+    .terminal-output {
+      margin: 0; padding: 12px 16px; max-height: 240px; overflow: auto;
+      font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55;
+      color: var(--text-primary); background-color: var(--bg-canvas);
+      border-top: 1px solid var(--border-hairline); white-space: pre;
+    }
+    .terminal-output .err-line { color: var(--status-fail); }
+    .diff-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5; background-color: var(--bg-canvas); }
+    .diff-table td { padding: 1px 10px; vertical-align: top; white-space: pre-wrap; word-break: break-word; }
+    .diff-ln { width: 44px; text-align: right; color: var(--text-muted); user-select: none; border-right: 1px solid var(--border-hairline); }
+    .diff-row-add { background-color: var(--diff-add-bg); color: var(--diff-add-text); }
+    .diff-row-del { background-color: var(--diff-del-bg); color: var(--diff-del-text); }
+    .batch-list { list-style: none; padding: 0; margin: 0; }
+    .batch-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border-hairline); font-size: var(--text-body); }
+    .batch-row:last-child { border-bottom: none; }
+    .batch-row input[type="checkbox"] { margin-top: 3px; accent-color: var(--accent-vermilion); width: 15px; height: 15px; flex-shrink: 0; }
+    .batch-tool { font-family: var(--font-mono); font-size: var(--text-sm); font-weight: 600; color: var(--text-primary); min-width: 68px; }
+    .batch-detail { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-muted); word-break: break-all; }
+    .proof-footer {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      padding: 10px 16px; background-color: var(--bg-surface); border-top: 1px solid var(--border-hairline);
+    }
+    .proof-actions { display: flex; align-items: center; gap: 12px; }
+    .btn-primary {
+      height: 34px; padding: 0 14px; border-radius: var(--radius-sm);
+      background-color: var(--accent-vermilion); color: var(--accent-on-vermilion);
+      font-size: var(--text-body); font-weight: 600; display: inline-flex; align-items: center; gap: 8px;
+      transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+    }
+    .btn-primary:hover { background-color: var(--accent-vermilion-hover); }
+    .btn-primary:active { transform: translateY(1px); }
+    .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary .kbd-hint { font-family: var(--font-mono); font-size: var(--text-sm); opacity: 0.85; font-weight: 400; }
+    .btn-text {
+      height: 32px; padding: 0 6px; font-size: var(--text-body); font-weight: 500; color: var(--text-muted);
+      transition: color var(--dur-fast) var(--ease-out);
+    }
+    .btn-text:hover { color: var(--text-primary); }
+    .btn-text.accent { color: var(--accent-vermilion); }
+    .btn-text.accent:hover { color: var(--accent-vermilion-hover); }
+    .trust-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-sm); color: var(--text-muted); cursor: pointer; user-select: none; }
+    .trust-toggle input { accent-color: var(--accent-vermilion); width: 14px; height: 14px; }
+    .receipt-foot-note { font-size: var(--text-sm); color: var(--text-muted); }
+    .ask-options { display: flex; flex-direction: column; padding: 8px 16px 14px; gap: 6px; }
+    .ask-option {
+      display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+      border-radius: var(--radius-sm); border: 1px solid var(--border-hairline);
+      background-color: var(--bg-canvas); cursor: pointer;
+      transition: border-color var(--dur-fast) var(--ease-out);
+    }
+    .ask-option:hover { border-color: var(--border-strong); }
+    .ask-option input { margin-top: 3px; accent-color: var(--accent-vermilion); }
+    .protocol-notice {
+      margin-top: 10px; padding: 8px 12px; border-left: 2px solid var(--border-strong);
+      background-color: var(--bg-surface); font-size: var(--text-sm); color: var(--text-muted);
+    }
+    .protocol-notice summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+    .protocol-notice pre { margin-top: 8px; padding: 8px; background-color: var(--bg-canvas); overflow-x: auto; color: var(--text-primary); }
+    .composer-wrap { flex-shrink: 0; padding: 12px 24px 18px; border-top: 1px solid var(--border-hairline); background-color: var(--bg-canvas); }
+    .composer-inner { max-width: 820px; margin: 0 auto; position: relative; }
+    .undo-sync-bar {
+      display: flex; align-items: center; justify-content: space-between; padding: 6px 12px;
+      margin-bottom: 8px; border-radius: var(--radius-sm); background-color: var(--bg-surface);
+      border: 1px solid var(--border-hairline); font-size: var(--text-sm); color: var(--text-muted);
+    }
+    .undo-sync-bar[hidden] { display: none; }
+    .composer-box {
+      display: flex; flex-direction: column; background-color: var(--bg-surface);
+      border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+      transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+    }
+    .composer-box:focus-within { border-color: var(--accent-vermilion); background-color: var(--bg-elevated); }
+    .composer-box.perm-auto { border-top: 2px solid var(--accent-vermilion); }
+    .composer-box.perm-readonly { border-top: 2px solid var(--border-strong); }
+    .composer-input {
+      width: 100%; min-height: 52px; max-height: 160px; padding: 12px 14px 6px;
+      background: transparent; border: none; resize: none; outline: none;
+      font-size: var(--text-body); line-height: 1.5;
+    }
+    .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px 8px 14px; flex-wrap: wrap; }
+    .composer-tools { display: flex; align-items: center; gap: 10px; font-size: var(--text-sm); color: var(--text-muted); flex-wrap: wrap; }
+    .perm-segmented { display: inline-flex; align-items: center; padding: 2px; background-color: var(--bg-canvas); border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); }
+    .perm-btn { height: 24px; padding: 0 9px; border-radius: 3px; font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); white-space: nowrap; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+    .perm-btn:hover { color: var(--text-primary); }
+    .perm-btn[aria-pressed="true"] { background-color: var(--bg-elevated); color: var(--text-primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14); }
+    .perm-btn[data-perm="auto"][aria-pressed="true"] { background-color: var(--accent-vermilion); color: var(--accent-on-vermilion); }
+    .perm-mobile-select { display: none; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background-color: var(--bg-canvas); font-size: var(--text-sm); color: var(--text-primary); }
+    .perm-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; margin-bottom: 8px; border-radius: var(--radius-sm); font-size: var(--text-sm); border: 1px solid var(--border-hairline); background-color: var(--bg-surface); color: var(--text-muted); }
+    .perm-bar[hidden] { display: none; }
+    .perm-bar.warn { background-color: var(--status-fail-bg); border-color: var(--status-fail-border); color: var(--text-primary); }
+    .file-ref-popover {
+      display: none; position: absolute; bottom: calc(100% + 6px); left: 0; width: 320px;
+      background-color: var(--bg-elevated); border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35); overflow: hidden; z-index: 30;
+    }
+    .file-ref-popover.open { display: block; }
+    .file-ref-item {
+      width: 100%; text-align: left; padding: 8px 12px; font-family: var(--font-mono); font-size: var(--text-sm);
+      display: flex; justify-content: space-between;
+      transition: background-color var(--dur-fast) var(--ease-out);
+    }
+    .file-ref-item:hover { background-color: var(--bg-hover); }
+    .drawer {
+      position: absolute; top: 0; right: 0; bottom: 0; width: var(--drawer-w); max-width: 100%;
+      background-color: var(--bg-elevated); border-left: 1px solid var(--border-hairline);
+      box-shadow: var(--shadow-drawer); display: flex; flex-direction: column;
+      transform: translateX(100%); transition: transform var(--dur-base) var(--ease-out); z-index: 25;
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--border-hairline); }
+    .drawer-title { font-size: var(--text-heading); font-weight: 600; letter-spacing: -0.02em; }
+    .drawer-tabs { padding: 10px 16px; border-bottom: 1px solid var(--border-hairline); }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+    .kv-row { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--border-hairline); gap: 12px; }
+    .rule-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
+      background-color: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-sm);
+      font-family: var(--font-mono); font-size: var(--text-sm);
+    }
+    .view-panel { display: none; flex: 1; min-height: 0; }
+    .view-panel.active { display: flex; }
+    .onboarding-wrap { flex: 1; overflow-y: auto; padding: 48px 24px; display: flex; align-items: flex-start; justify-content: center; position: relative; }
+    .watermark-bg { position: absolute; right: 40px; bottom: 32px; width: 240px; opacity: var(--watermark-opacity); pointer-events: none; user-select: none; }
+    .onboarding-sheet { width: 100%; max-width: 600px; display: flex; flex-direction: column; gap: 24px; }
+    .sheet-heading { font-size: var(--text-heading); font-weight: 600; letter-spacing: -0.02em; }
+    .step-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--border-hairline); }
+    .step-row { display: grid; grid-template-columns: 28px 1fr; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--border-hairline); }
+    .step-num { font-family: var(--font-mono); font-size: var(--text-sm); font-weight: 600; color: var(--accent-vermilion); }
+    .pair-row { display: flex; gap: 10px; align-items: center; }
+    .text-input {
+      flex: 1; height: 36px; padding: 0 12px; background-color: var(--bg-surface);
+      border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+      font-family: var(--font-mono); font-size: var(--text-body);
+    }
+    .text-input:focus { outline: none; border-color: var(--accent-vermilion); }
+    .spec-scroll { flex: 1; overflow-y: auto; padding: 32px 24px 64px; }
+    .spec-inner { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 36px; }
+    .spec-section { display: flex; flex-direction: column; gap: 16px; padding-top: 24px; border-top: 1px solid var(--border-hairline); }
+    .spec-section:first-child { padding-top: 0; border-top: none; }
+    .swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 12px; }
+    .swatch { border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); overflow: hidden; background-color: var(--bg-surface); }
+    .swatch-color { height: 44px; border-bottom: 1px solid var(--border-hairline); }
+    .swatch-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+    .swatch-name { font-size: var(--text-sm); font-weight: 600; }
+    .swatch-token { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-muted); }
+    .spec-table { width: 100%; border-collapse: collapse; font-size: var(--text-body); }
+    .spec-table th, .spec-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border-hairline); }
+    .spec-table th { font-size: var(--text-sm); font-weight: 600; color: var(--text-muted); }
+    @media (max-width: 820px) {
+      .sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 26; box-shadow: 12px 0 32px rgba(0, 0, 0, 0.45); }
+      .brand-wordmark { display: none; }
+      .timeline-scroll { padding: 18px 14px 28px; }
+      .composer-wrap { padding: 10px 14px 14px; }
+      .proof-footer { flex-direction: column; align-items: stretch; }
+      .proof-actions { justify-content: space-between; }
+      .perm-segmented { display: none; }
+      .perm-mobile-select { display: inline-block; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" id="toggleSidebarBtn" title="折叠或展开侧栏 (⌘\)" aria-label="切换侧栏">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+            <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+          </svg>
+        </button>
+        <div class="brand-link">
+          <svg width="24" height="20" viewBox="0 0 32 24" fill="none" aria-hidden="true">
+            <path d="M1 4H17L12.5 12L17 20H1V4Z" fill="var(--accent-vermilion)"/>
+            <path d="M19 6L30 11.5L19 18L22.5 11.8L19 6Z" fill="var(--accent-vermilion)"/>
+          </svg>
+          <span class="brand-wordmark">Gemini Local Desk</span>
+        </div>
+        <span class="v-divider"></span>
+        <button class="project-picker" title="/Users/dev/workspace/gemini-local-desk">
+          <span class="project-name">gemini-local-desk</span>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M4.5 6.5L8 10L11.5 6.5"/>
+          </svg>
+        </button>
+      </div>
+      <div class="segmented" role="group" aria-label="原型视角切换">
+        <button class="segmented-btn" data-view="workbench" aria-pressed="true">工作台首屏</button>
+        <button class="segmented-btn" data-view="onboarding" aria-pressed="false">首次连接</button>
+        <button class="segmented-btn" data-view="spec" aria-pressed="false">组件与规范图鉴</button>
+      </div>
+      <div class="topbar-right">
+        <button class="channel-trigger" id="openBridgeBtn" title="查看连接与诊断">
+          <span class="status-dot" id="channelDot"></span>
+          <span id="channelLabel">Mac App · 已连接</span>
+        </button>
+        <button class="icon-btn" id="simulateDisconnectBtn" title="模拟通道断联状态">模拟断联</button>
+        <button class="icon-btn" id="themeToggleBtn" title="切换墨黑留白 / 校样宣白">校样宣白</button>
+      </div>
+    </header>
+
+    <div class="view-panel active" id="view-workbench">
+      <div class="workspace-body">
+        <aside class="sidebar" id="sidebar">
+          <div class="sidebar-header">
+            <button class="btn-subtle-full" id="newSessionBtn">+ 新建会话</button>
+          </div>
+          <div class="sidebar-section">
+            <div class="sidebar-group-title">当前项目会话</div>
+            <button class="session-item active">
+              <span class="session-title">修复批量工具审批解析边界</span>
+              <span class="session-meta"><span>Mac App</span><span>2 待审批</span></span>
+            </button>
+            <button class="session-item">
+              <span class="session-title">排查 Mac 辅助功能权限提示</span>
+              <span class="session-meta"><span>Mac App</span><span>昨天</span></span>
+            </button>
+            <button class="session-item">
+              <span class="session-title">整理 Git 自动白名单单测</span>
+              <span class="session-meta"><span>网页扩展</span><span>3 天前</span></span>
+            </button>
+          </div>
+          <div class="sidebar-footer">
+            <button class="rail-action" data-drawer="diff"><span>文件快照与回退</span><span class="rail-count">3 处</span></button>
+            <button class="rail-action" data-drawer="allowlist"><span>命令白名单</span><span class="rail-count">4 条</span></button>
+            <button class="rail-action" data-drawer="diagnostics"><span>桥接与权限诊断</span><span class="rail-count">正常</span></button>
+          </div>
+        </aside>
+
+        <main class="main-stage">
+          <div class="disconnect-banner" id="disconnectBanner" role="status">
+            <span>与 Mac App 的桥接已中断（未检测到绑定的 Gemini 窗口）。本机历史与文件快照仍可正常查看和回退。</span>
+            <div style="display:flex;gap:10px;">
+              <button class="btn-text accent" data-drawer="diagnostics">打开诊断</button>
+              <button class="btn-text" id="reconnectBtn">恢复连接</button>
+            </div>
+          </div>
+
+          <div class="timeline-scroll" id="timelineScroll">
+            <div class="timeline-inner">
+              <article class="ledger-entry">
+                <div class="entry-header"><span class="entry-actor">你</span><span class="entry-time">14:18</span></div>
+                <div class="prose"><p><code>localdesk/protocol.py</code> 里批量数组上限校验好像漏了 1 项的情况，帮我改一下并跑一遍相关单测。</p></div>
+              </article>
+
+              <article class="ledger-entry">
+                <div class="entry-header"><span class="entry-actor muted">Gemini · 已完成本机验证</span><span class="entry-time">14:19</span></div>
+                <div class="prose"><p>已定位到 <code>parse_batch_requests</code> 的长度判断，将下界从 1 收紧到 2，并同步更新了错误提示。</p></div>
+                <div class="proof-block state-pass">
+                  <div class="proof-head">
+                    <div class="proof-title-wrap"><span class="proof-title">编辑文件</span><span class="proof-meta">localdesk/protocol.py · +2 -2</span></div>
+                    <span class="exit-stamp pass">已写入 · 快照 #3</span>
+                  </div>
+                  <table class="diff-table" aria-label="文件变更差异">
+                    <tbody>
+                      <tr><td class="diff-ln">142</td><td>def parse_batch_requests(payload: list) -&gt; list:</td></tr>
+                      <tr class="diff-row-del"><td class="diff-ln">143</td><td>-    if not (1 &lt;= len(payload) &lt;= 8):</td></tr>
+                      <tr class="diff-row-del"><td class="diff-ln">144</td><td>-        raise ProtocolError("batch size out of range")</td></tr>
+                      <tr class="diff-row-add"><td class="diff-ln">143</td><td>+    if not (2 &lt;= len(payload) &lt;= 8):</td></tr>
+                      <tr class="diff-row-add"><td class="diff-ln">144</td><td>+        raise ProtocolError("batch requires 2 to 8 requests")</td></tr>
+                    </tbody>
+                  </table>
+                  <div class="proof-footer">
+                    <span class="receipt-foot-note">已自动回传至 Gemini 聊天</span>
+                    <div class="proof-actions">
+                      <button class="btn-text" data-drawer="diff">在右侧查看完整 Diff</button>
+                      <button class="btn-text" id="rollbackDemoBtn">回退此步</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ledger-entry">
+                <div class="entry-header"><span class="entry-actor muted">Gemini · 等待你确认执行</span><span class="entry-time">14:20</span></div>
+                <div class="prose"><p>接下来运行协议层单元测试，验证批量下界边界与错误消息。</p></div>
+                <div class="proof-block state-pending" id="liveCommandBlock" aria-live="polite">
+                  <div class="proof-head">
+                    <div class="proof-title-wrap"><span class="proof-title">运行本机命令</span><span class="proof-meta">cwd=. · timeout=30s</span></div>
+                    <span class="exit-stamp pending" id="liveCommandStamp">待审批</span>
+                  </div>
+                  <div class="command-verbatim"><span class="command-prompt-char">$</span>python3 -m unittest tests/test_protocol.py -v</div>
+                  <pre class="terminal-output" id="liveCommandOutput" hidden></pre>
+                  <div class="proof-footer" id="liveCommandFooter">
+                    <label class="trust-toggle"><input type="checkbox" id="rememberCmdCheck" /><span>记住此精确命令（加入项目白名单）</span></label>
+                    <div class="proof-actions">
+                      <button class="btn-text" id="rejectCmdBtn">拒绝</button>
+                      <button class="btn-primary" id="approveCmdBtn"><span>确认执行</span><span class="kbd-hint">⌘↵</span></button>
+                    </div>
+                  </div>
+                </div>
+                <details class="protocol-notice">
+                  <summary><span>上一轮工具请求格式有误，已自动退回并完成重新生成（1/2）</span><span>展开原始回执</span></summary>
+                  <pre>{"error": "missing required field: args.command", "attempt": 1}</pre>
+                </details>
+              </article>
+
+              <article class="ledger-entry">
+                <div class="entry-header"><span class="entry-actor muted">Gemini · 批量请求（3 项）</span><span class="entry-time">14:21</span></div>
+                <div class="proof-block state-pending" id="batchBlock">
+                  <div class="proof-head">
+                    <div class="proof-title-wrap"><span class="proof-title">按序执行批量请求</span><span class="proof-meta">互不依赖 · 逐项回传</span></div>
+                    <span class="exit-stamp pending" id="batchStamp">3 项待确认</span>
+                  </div>
+                  <ul class="batch-list">
+                    <li class="batch-row"><input type="checkbox" checked data-batch-item /><span class="batch-tool">search</span><span class="batch-detail">mode=content query="parse_batch_requests" path="tests"</span></li>
+                    <li class="batch-row"><input type="checkbox" checked data-batch-item /><span class="batch-tool">read</span><span class="batch-detail">path="localdesk/tool_contract.py" start=1 limit=80</span></li>
+                    <li class="batch-row"><input type="checkbox" checked data-batch-item /><span class="batch-tool">command</span><span class="batch-detail">git diff --stat localdesk/protocol.py</span></li>
+                  </ul>
+                  <div class="proof-footer" id="batchFooter">
+                    <span class="receipt-foot-note">可取消勾选以跳过单项</span>
+                    <div class="proof-actions">
+                      <button class="btn-text" id="rejectBatchBtn">全部拒绝</button>
+                      <button class="btn-primary" id="approveBatchBtn">按序执行（3 项）</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="ledger-entry">
+                <div class="entry-header"><span class="entry-actor muted">Gemini · 需要你拍板</span><span class="entry-time">14:22</span></div>
+                <div class="proof-block state-pending" id="askUserBlock">
+                  <div class="proof-head"><span class="proof-title">批量数组只有 1 项时，希望如何兼容旧版提示？</span></div>
+                  <div class="ask-options">
+                    <label class="ask-option"><input type="radio" name="compat" value="strict" checked /><div><div style="font-weight:500;">严格报错并退回重试（推荐）</div><div style="font-size:var(--text-sm);color:var(--text-muted);">保持协议约束清晰，促使模型使用单对象格式。</div></div></label>
+                    <label class="ask-option"><input type="radio" name="compat" value="unwrap" /><div><div style="font-weight:500;">静默解包为单条请求执行</div><div style="font-size:var(--text-sm);color:var(--text-muted);">减少一次来回，但可能掩盖提示词漂移。</div></div></label>
+                  </div>
+                  <div class="proof-footer" id="askUserFooter">
+                    <span class="receipt-foot-note">提交后直接回传至 Gemini</span>
+                    <button class="btn-primary" id="submitAskBtn">提交选择</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="composer-inner">
+              <div class="undo-sync-bar" id="undoSyncBar" hidden>
+                <span>已回退 <code>localdesk/protocol.py</code>（快照 #3）。下一条消息将自动附带本次回退记录。</span>
+                <button class="btn-text" id="dismissUndoBar">知道了</button>
+              </div>
+              <div class="perm-bar warn" id="permConfirmBar" hidden>
+                <span>切换至「全自动」后，工具写入与本机命令将免审批直接执行（仍保留时间线记账与快照）。确认开启？</span>
+                <div style="display:flex;gap:10px;flex-shrink:0;">
+                  <button class="btn-text" id="cancelAutoBtn">取消</button>
+                  <button class="btn-text accent" id="confirmAutoBtn">确认开启全自动</button>
+                </div>
+              </div>
+              <div class="perm-bar" id="permStatusBar" hidden>
+                <span id="permStatusText"></span>
+                <div style="display:flex;gap:10px;flex-shrink:0;">
+                  <button class="btn-text" data-drawer="allowlist" style="height:24px;">白名单规则</button>
+                  <button class="btn-text accent" id="revertAskBtn" style="height:24px;">切回询问</button>
+                </div>
+              </div>
+              <div class="file-ref-popover" id="fileRefPopover" role="listbox">
+                <button class="file-ref-item" data-file="localdesk/protocol.py"><span>localdesk/protocol.py</span><span style="color:var(--text-muted);">4.2 KB</span></button>
+                <button class="file-ref-item" data-file="localdesk/server.py"><span>localdesk/server.py</span><span style="color:var(--text-muted);">18.6 KB</span></button>
+                <button class="file-ref-item" data-file="tests/test_protocol.py"><span>tests/test_protocol.py</span><span style="color:var(--text-muted);">6.1 KB</span></button>
+              </div>
+              <div class="composer-box" id="composerBox">
+                <textarea class="composer-input" id="composerInput" placeholder="输入追问或指令，键入 @ 引用项目文件..."></textarea>
+                <div class="composer-bar">
+                  <div class="composer-tools">
+                    <button class="btn-text" id="atTriggerBtn" style="height:26px;">@ 引用文件</button>
+                    <div class="perm-segmented" role="group" aria-label="执行权限挡位">
+                      <button class="perm-btn" data-perm="ask" aria-pressed="true" title="默认：写入与命令逐条弹审批卡">询问</button>
+                      <button class="perm-btn" data-perm="readonly" aria-pressed="false" title="仅允许读取与搜索，拦截一切写入与命令">只读</button>
+                      <button class="perm-btn" data-perm="readwrite" aria-pressed="false" title="自动放行文件读写，命令与删除仍需审批">读写</button>
+                      <button class="perm-btn" data-perm="auto" aria-pressed="false" title="免审批自动执行写入与本机命令，完整记账">全自动</button>
+                    </div>
+                    <select class="perm-mobile-select" id="permMobileSelect" aria-label="执行权限挡位">
+                      <option value="ask" selected>挡位：询问</option>
+                      <option value="readonly">挡位：只读</option>
+                      <option value="readwrite">挡位：读写</option>
+                      <option value="auto">挡位：全自动</option>
+                    </select>
+                  </div>
+                  <button class="btn-primary" id="sendPromptBtn" style="height:30px;padding:0 12px;"><span>发送</span><span class="kbd-hint">⌘↵</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <aside class="drawer" id="inspectorDrawer" aria-label="检查抽屉">
+          <div class="drawer-head">
+            <h2 class="drawer-title" id="drawerTitle">文件快照与冲突</h2>
+            <button class="icon-btn" id="closeDrawerBtn" aria-label="关闭抽屉">关闭 ✕</button>
+          </div>
+          <div class="drawer-tabs">
+            <div class="segmented" role="group">
+              <button class="segmented-btn" data-drawer-tab="diff" aria-pressed="true">快照与 Diff</button>
+              <button class="segmented-btn" data-drawer-tab="allowlist" aria-pressed="false">命令白名单</button>
+              <button class="segmented-btn" data-drawer-tab="diagnostics" aria-pressed="false">桥接诊断</button>
+            </div>
+          </div>
+          <div class="drawer-body" id="drawerBody"></div>
+        </aside>
+      </div>
+    </div>
+
+    <div class="view-panel" id="view-onboarding">
+      <div class="onboarding-wrap">
+        <div class="onboarding-sheet">
+          <div>
+            <h1 class="sheet-heading">将当前项目接入 Gemini 聊天</h1>
+            <p style="margin-top:6px;color:var(--text-muted);max-width:60ch;">当前项目为 <code>gemini-local-desk</code>。选择你要桥接的客户端，完成后本机工作台即可接收工具请求并逐条审批。</p>
+          </div>
+          <div>
+            <div class="segmented" role="group" aria-label="选择连接方式">
+              <button class="segmented-btn" data-onboard-mode="mac" aria-pressed="true">Mac App</button>
+              <button class="segmented-btn" data-onboard-mode="ext" aria-pressed="false">Chrome / Edge 扩展</button>
+            </div>
+          </div>
+          <ol class="step-list" id="onboardSteps">
+            <li class="step-row">
+              <span class="step-num">01</span>
+              <div><div style="font-weight:600;">在 Gemini Mac App 新建空白聊天</div><div style="color:var(--text-muted);font-size:var(--text-sm);">保持 Gemini 主窗口处于开启状态，工作台将自动识别当前聚焦会话。</div></div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">02</span>
+              <div><div style="font-weight:600;">确认 macOS 辅助功能权限</div><div style="color:var(--text-muted);font-size:var(--text-sm);">当前检测：<span style="color:var(--status-pass);font-weight:600;">已授权</span>（Terminal.app）。若失败请到「系统设置 → 隐私与安全性 → 辅助功能」勾选并重试。</div></div>
+            </li>
+            <li class="step-row">
+              <span class="step-num">03</span>
+              <div>
+                <div style="font-weight:600;">发送第一条指令，或输入已有聊天的配对码</div>
+                <div class="pair-row" style="margin-top:10px;">
+                  <input class="text-input" placeholder="可选：输入配对码，例如 366d1614..." />
+                  <button class="btn-primary" data-view-jump="workbench">连接并进入工作台</button>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+        <svg class="watermark-bg" viewBox="0 0 160 120" fill="none" aria-hidden="true">
+          <path d="M4 20H84L62 60L84 100H4V20Z" fill="var(--accent-vermilion)"/>
+          <path d="M94 30L154 58L94 92L112 60L94 30Z" fill="var(--accent-vermilion)"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="view-panel" id="view-spec">
+      <div class="spec-scroll">
+        <div class="spec-inner">
+          <section class="spec-section">
+            <h1 class="sheet-heading">色彩 Token（实时响应顶栏明暗切换）</h1>
+            <div class="swatch-grid">
+              <div class="swatch"><div class="swatch-color" style="background:var(--bg-canvas)"></div><div class="swatch-meta"><span class="swatch-name">主画布背景</span><span class="swatch-token">--bg-canvas</span></div></div>
+              <div class="swatch"><div class="swatch-color" style="background:var(--bg-surface)"></div><div class="swatch-meta"><span class="swatch-name">次级工作面</span><span class="swatch-token">--bg-surface</span></div></div>
+              <div class="swatch"><div class="swatch-color" style="background:var(--bg-elevated)"></div><div class="swatch-meta"><span class="swatch-name">悬浮交互面</span><span class="swatch-token">--bg-elevated</span></div></div>
+              <div class="swatch"><div class="swatch-color" style="background:var(--accent-vermilion)"></div><div class="swatch-meta"><span class="swatch-name">朱红主色（唯一强调）</span><span class="swatch-token">--accent-vermilion</span></div></div>
+              <div class="swatch"><div class="swatch-color" style="background:var(--status-pass)"></div><div class="swatch-meta"><span class="swatch-name">通过 / Exit 0</span><span class="swatch-token">--status-pass</span></div></div>
+              <div class="swatch"><div class="swatch-color" style="background:var(--status-fail)"></div><div class="swatch-meta"><span class="swatch-name">失败 / Exit 非 0</span><span class="swatch-token">--status-fail</span></div></div>
+              <div class="swatch"><div class="swatch-color" style="background:var(--status-pending)"></div><div class="swatch-meta"><span class="swatch-name">待审批 / 阻塞</span><span class="swatch-token">--status-pending</span></div></div>
+            </div>
+          </section>
+          <section class="spec-section">
+            <h2 class="sheet-heading">严格 3 级正文尺度（全站无 &lt; 13px）</h2>
+            <table class="spec-table">
+              <thead><tr><th>层级</th><th>规格</th><th>样本</th></tr></thead>
+              <tbody>
+                <tr><td><code>--text-brand</code>（豁免）</td><td>16px / 700</td><td><span style="font-size:16px;font-weight:700;letter-spacing:-0.02em;">Gemini Local Desk</span></td></tr>
+                <tr><td><code>--text-heading</code></td><td>18px / 600</td><td><span style="font-size:18px;font-weight:600;letter-spacing:-0.02em;">文件快照与冲突对比</span></td></tr>
+                <tr><td><code>--text-body</code>（正文与列表统一）</td><td>14px / 400-500</td><td><span>审批卡逐字展示解码后的命令原文，不自动补全或隐藏参数。</span></td></tr>
+                <tr><td><code>--text-sm</code>（辅助信息与等宽数字）</td><td>13px / 400-600</td><td><span style="font-size:13px;color:var(--text-muted);font-family:var(--font-mono);">localdesk/protocol.py · exit 0 · 0.42s</span></td></tr>
+              </tbody>
+            </table>
+          </section>
+          <section class="spec-section">
+            <h2 class="sheet-heading">退出码印章与审批状态矩阵</h2>
+            <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+              <span class="exit-stamp pending">待审批</span>
+              <span class="exit-stamp pass">exit 0 · 0.42s</span>
+              <span class="exit-stamp fail">exit 1 · 1.18s</span>
+              <span class="exit-stamp" style="color:var(--text-muted);border:1px solid var(--border-hairline);">已拒绝</span>
+            </div>
+          </section>
+          <section class="spec-section">
+            <h2 class="sheet-heading">执行权限四挡矩阵（落位于底部输入槽）</h2>
+            <table class="spec-table">
+              <thead><tr><th>挡位</th><th>允许策略</th><th>界面反馈与防呆</th></tr></thead>
+              <tbody>
+                <tr><td><strong>询问（默认）</strong></td><td>写入文件与 <code>command</code> 均逐条审批</td><td>中性默认态，不抢主轴焦点</td></tr>
+                <tr><td><strong>只读</strong></td><td>仅允许 <code>context</code> / <code>list</code> / <code>search</code> / <code>read</code></td><td>输入槽顶边冷灰提示，拦截写入时一键切回询问</td></tr>
+                <tr><td><strong>读写</strong></td><td>自动放行文件读写；<code>command</code> 与删除仍需审批</td><td>输入槽上方单行提示，所有写入仍生成可回退快照</td></tr>
+                <tr><td><strong>全自动</strong></td><td>免审批执行写入与本机命令（受工作区边界约束）</td><td>首次切入确认；挡位朱红高亮 + 输入槽 2px 朱红顶线 + 一键切回询问</td></tr>
+              </tbody>
+            </table>
+          </section>
+          <section class="spec-section">
+            <h2 class="sheet-heading">键盘快捷键矩阵</h2>
+            <table class="spec-table">
+              <thead><tr><th>快捷键</th><th>作用域</th><th>行为</th></tr></thead>
+              <tbody>
+                <tr><td><code>⌘↵</code> / <code>Ctrl+↵</code></td><td>存在待审批卡且输入框未聚焦</td><td>确认执行当前审批卡</td></tr>
+                <tr><td><code>⌘↵</code> / <code>Ctrl+↵</code></td><td>底部输入框聚焦</td><td>发送消息给 Gemini</td></tr>
+                <tr><td><code>Esc</code></td><td>全局</td><td>优先关闭右侧抽屉或文件引用下拉</td></tr>
+                <tr><td><code>⌘\</code> / <code>Ctrl+\</code></td><td>全局</td><td>折叠或展开左侧会话边栏</td></tr>
+                <tr><td><code>@</code></td><td>输入框内</td><td>打开项目文件引用选择器</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var html = document.documentElement;
+      var themeBtn = document.getElementById('themeToggleBtn');
+      var sidebar = document.getElementById('sidebar');
+      var drawer = document.getElementById('inspectorDrawer');
+      var drawerTitle = document.getElementById('drawerTitle');
+      var drawerBody = document.getElementById('drawerBody');
+
+      themeBtn.addEventListener('click', function () {
+        var next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        html.setAttribute('data-theme', next);
+        themeBtn.textContent = next === 'dark' ? '校样宣白' : '墨黑留白';
+      });
+
+      document.getElementById('toggleSidebarBtn').addEventListener('click', function () {
+        sidebar.classList.toggle('collapsed');
+      });
+
+      function switchView(viewName) {
+        document.querySelectorAll('.view-panel').forEach(function (p) {
+          p.classList.toggle('active', p.id === 'view-' + viewName);
+        });
+        document.querySelectorAll('[data-view]').forEach(function (b) {
+          b.setAttribute('aria-pressed', String(b.dataset.view === viewName));
+        });
+      }
+      document.querySelectorAll('[data-view]').forEach(function (btn) {
+        btn.addEventListener('click', function () { switchView(btn.dataset.view); });
+      });
+      document.querySelectorAll('[data-view-jump]').forEach(function (btn) {
+        btn.addEventListener('click', function () { switchView(btn.dataset.viewJump); });
+      });
+
+      var drawerContents = {
+        diff: {
+          title: '文件快照与冲突对比',
+          html: '<div style="font-size:var(--text-sm);color:var(--text-muted);">检测到磁盘上的 <code>localdesk/protocol.py</code> 在快照 #3 之后有外部修改。可核对差异后决定是否回退。</div>' +
+            '<div class="proof-block state-fail" style="margin-top:0;">' +
+            '<div class="proof-head"><span class="proof-title">快照 #3 对比磁盘当前版本</span><span class="exit-stamp fail">存在冲突</span></div>' +
+            '<table class="diff-table"><tbody>' +
+            '<tr><td class="diff-ln">143</td><td>    if not (2 &lt;= len(payload) &lt;= 8):</td></tr>' +
+            '<tr class="diff-row-del"><td class="diff-ln">144</td><td>-        raise ProtocolError("batch requires 2 to 8 requests")</td></tr>' +
+            '<tr class="diff-row-add"><td class="diff-ln">144</td><td>+        raise ProtocolError("invalid batch length")</td></tr>' +
+            '</tbody></table>' +
+            '<div class="proof-footer"><button class="btn-text">保留磁盘版本</button><button class="btn-primary">强制覆盖回退</button></div>' +
+            '</div>'
+        },
+        allowlist: {
+          title: '命令白名单与 Git 自动规则',
+          html: '<div style="font-size:var(--text-sm);color:var(--text-muted);">命中精确规则的命令将跳过人工审批直接执行，仍完整保留在时间线账本中。</div>' +
+            '<div class="rule-item"><span>git status --short</span><button class="btn-text" style="height:24px;">移除</button></div>' +
+            '<div class="rule-item"><span>git diff --stat</span><button class="btn-text" style="height:24px;">移除</button></div>' +
+            '<div class="rule-item"><span>python3 -m unittest tests/test_protocol.py</span><button class="btn-text" style="height:24px;">移除</button></div>' +
+            '<div class="kv-row"><span>只读 Git 子命令自动放行</span><input type="checkbox" checked style="accent-color:var(--accent-vermilion);width:16px;height:16px;" /></div>'
+        },
+        diagnostics: {
+          title: '桥接与权限诊断',
+          html: '<div class="kv-row"><span>当前桥接通道</span><strong style="font-family:var(--font-mono);font-size:var(--text-sm);">Mac App (AXUIElement)</strong></div>' +
+            '<div class="kv-row"><span>辅助功能权限</span><span style="color:var(--status-pass);font-weight:600;">已授予</span></div>' +
+            '<div class="kv-row"><span>绑定聊天 ID</span><code style="font-size:var(--text-sm);">366d1614840106cf0e86</code></div>' +
+            '<div class="kv-row"><span>Python 运行时</span><code style="font-size:var(--text-sm);">3.12.4 (stdlib only)</code></div>' +
+            '<div class="kv-row"><span>静态资源离线模式</span><span style="color:var(--status-pass);font-weight:600;">就绪</span></div>' +
+            '<div style="margin-top:8px;"><button class="btn-subtle-full" id="recheckDiagBtn">重新运行全部检测</button></div>'
+        }
+      };
+
+      function openDrawer(tab) {
+        var cfg = drawerContents[tab] || drawerContents.diff;
+        drawerTitle.textContent = cfg.title;
+        drawerBody.innerHTML = cfg.html;
+        document.querySelectorAll('[data-drawer-tab]').forEach(function (b) {
+          b.setAttribute('aria-pressed', String(b.dataset.drawerTab === tab));
+        });
+        drawer.classList.add('open');
+        var recheck = document.getElementById('recheckDiagBtn');
+        if (recheck) {
+          recheck.addEventListener('click', function () { alert('诊断检测完成：所有本地桥接与权限状态正常。'); });
+        }
+      }
+
+      document.querySelectorAll('[data-drawer]').forEach(function (el) {
+        el.addEventListener('click', function () { openDrawer(el.dataset.drawer); });
+      });
+      document.querySelectorAll('[data-drawer-tab]').forEach(function (el) {
+        el.addEventListener('click', function () { openDrawer(el.dataset.drawerTab); });
+      });
+      document.getElementById('openBridgeBtn').addEventListener('click', function () { openDrawer('diagnostics'); });
+      document.getElementById('closeDrawerBtn').addEventListener('click', function () { drawer.classList.remove('open'); });
+
+      var liveBlock = document.getElementById('liveCommandBlock');
+      var liveStamp = document.getElementById('liveCommandStamp');
+      var liveOut = document.getElementById('liveCommandOutput');
+      var liveFooter = document.getElementById('liveCommandFooter');
+      var commandExecuted = false;
+
+      function runLiveCommand() {
+        if (commandExecuted) return;
+        commandExecuted = true;
+        liveBlock.className = 'proof-block state-running';
+        liveStamp.className = 'exit-stamp pending';
+        liveStamp.textContent = '执行中...';
+        liveOut.hidden = false;
+        liveOut.innerHTML = 'test_batch_upper_bound (tests.test_protocol.BatchTests) ... ok\n';
+        liveFooter.innerHTML = '<span class="receipt-foot-note">正在流式读取 stdout / stderr...</span><button class="btn-text">终止进程</button>';
+
+        setTimeout(function () {
+          liveOut.innerHTML += 'test_batch_lower_bound (tests.test_protocol.BatchTests) ... FAIL\n\n<span class="err-line">AssertionError: "batch requires 2 to 8 requests" != "batch size out of range"</span>\nRan 2 tests in 0.14s · FAILED (failures=1)';
+          liveBlock.className = 'proof-block state-fail';
+          liveStamp.className = 'exit-stamp fail stamp-animate';
+          liveStamp.textContent = 'exit 1 · 0.14s';
+          liveFooter.innerHTML = '<span class="receipt-foot-note">已自动回传至 Gemini 聊天</span><div class="proof-actions"><button class="btn-text accent" id="sendErrorBackBtn">把报错发给 Gemini 追查源码</button></div>';
+          document.getElementById('sendErrorBackBtn').addEventListener('click', function () {
+            var input = document.getElementById('composerInput');
+            input.value = 'tests/test_protocol.py 里旧断言还在检查 "batch size out of range"，帮我顺着这个报错更新单测。';
+            input.focus();
+          });
+        }, 650);
+      }
+
+      document.getElementById('approveCmdBtn').addEventListener('click', runLiveCommand);
+      document.getElementById('rejectCmdBtn').addEventListener('click', function () {
+        commandExecuted = true;
+        liveBlock.className = 'proof-block state-rejected';
+        liveStamp.className = 'exit-stamp';
+        liveStamp.textContent = '已拒绝';
+        liveFooter.innerHTML = '<span class="receipt-foot-note">已将拒绝状态回传至 Gemini</span>';
+      });
+
+      var batchCheckboxes = document.querySelectorAll('[data-batch-item]');
+      var approveBatchBtn = document.getElementById('approveBatchBtn');
+      var batchStamp = document.getElementById('batchStamp');
+      function updateBatchCount() {
+        var count = Array.from(batchCheckboxes).filter(function (c) { return c.checked; }).length;
+        approveBatchBtn.textContent = '按序执行（' + count + ' 项）';
+        approveBatchBtn.disabled = count === 0;
+        batchStamp.textContent = count + ' 项待确认';
+      }
+      batchCheckboxes.forEach(function (c) { c.addEventListener('change', updateBatchCount); });
+      approveBatchBtn.addEventListener('click', function () {
+        document.getElementById('batchBlock').className = 'proof-block state-pass';
+        batchStamp.className = 'exit-stamp pass stamp-animate';
+        batchStamp.textContent = '3/3 完成 · 0.31s';
+        document.getElementById('batchFooter').innerHTML = '<span class="receipt-foot-note">已按序回传顶层 results 数组至 Gemini</span>';
+      });
+      document.getElementById('rejectBatchBtn').addEventListener('click', function () {
+        document.getElementById('batchBlock').className = 'proof-block state-rejected';
+        batchStamp.className = 'exit-stamp';
+        batchStamp.textContent = '已全部拒绝';
+        document.getElementById('batchFooter').innerHTML = '<span class="receipt-foot-note">未执行任何操作</span>';
+      });
+
+      document.getElementById('submitAskBtn').addEventListener('click', function () {
+        var selected = document.querySelector('input[name="compat"]:checked').value;
+        var label = selected === 'strict' ? '严格报错并退回重试（推荐）' : '静默解包为单条请求执行';
+        var block = document.getElementById('askUserBlock');
+        block.className = 'proof-block state-pass';
+        block.innerHTML = '<div class="proof-head"><span class="proof-title">已回复选择：' + label + '</span><span class="exit-stamp pass stamp-animate">已回传</span></div>';
+      });
+
+      var undoBar = document.getElementById('undoSyncBar');
+      document.getElementById('rollbackDemoBtn').addEventListener('click', function () { undoBar.hidden = false; });
+      document.getElementById('dismissUndoBar').addEventListener('click', function () { undoBar.hidden = true; });
+
+      var currentPerm = 'ask';
+      var composerBox = document.getElementById('composerBox');
+      var permStatusBar = document.getElementById('permStatusBar');
+      var permStatusText = document.getElementById('permStatusText');
+      var permConfirmBar = document.getElementById('permConfirmBar');
+      var permMobileSelect = document.getElementById('permMobileSelect');
+      var permButtons = document.querySelectorAll('[data-perm]');
+      var permMeta = {
+        ask: { boxClass: '', barText: '', warn: false },
+        readonly: { boxClass: 'perm-readonly', barText: '只读模式：仅允许查看与搜索，将自动拦截所有写入与本机命令。', warn: false },
+        readwrite: { boxClass: '', barText: '读写模式：文件编辑将自动执行并保留快照；本机命令仍需人工审批。', warn: false },
+        auto: { boxClass: 'perm-auto', barText: '全自动模式：文件写入与本机命令将免审批执行，所有结果继续写入时间线账本。', warn: true }
+      };
+      function applyPerm(mode) {
+        currentPerm = mode;
+        permConfirmBar.hidden = true;
+        permButtons.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.perm === mode)); });
+        permMobileSelect.value = mode;
+        composerBox.className = 'composer-box' + (permMeta[mode].boxClass ? ' ' + permMeta[mode].boxClass : '');
+        if (permMeta[mode].barText) {
+          permStatusText.textContent = permMeta[mode].barText;
+          permStatusBar.className = 'perm-bar' + (permMeta[mode].warn ? ' warn' : '');
+          permStatusBar.hidden = false;
+        } else {
+          permStatusBar.hidden = true;
+        }
+      }
+      function requestPerm(mode) {
+        if (mode === 'auto' && currentPerm !== 'auto') {
+          permConfirmBar.hidden = false;
+          permMobileSelect.value = currentPerm;
+          return;
+        }
+        applyPerm(mode);
+      }
+      permButtons.forEach(function (b) {
+        b.addEventListener('click', function () { requestPerm(b.dataset.perm); });
+      });
+      permMobileSelect.addEventListener('change', function () { requestPerm(permMobileSelect.value); });
+      document.getElementById('confirmAutoBtn').addEventListener('click', function () { applyPerm('auto'); });
+      document.getElementById('cancelAutoBtn').addEventListener('click', function () { permConfirmBar.hidden = true; });
+      document.getElementById('revertAskBtn').addEventListener('click', function () { applyPerm('ask'); });
+
+      var composerInput = document.getElementById('composerInput');
+      var fileRefPopover = document.getElementById('fileRefPopover');
+      document.getElementById('atTriggerBtn').addEventListener('click', function () { fileRefPopover.classList.toggle('open'); });
+      composerInput.addEventListener('input', function () {
+        if (composerInput.value.slice(-1) === '@') { fileRefPopover.classList.add('open'); }
+      });
+      document.querySelectorAll('.file-ref-item').forEach(function (item) {
+        item.addEventListener('click', function () {
+          var val = composerInput.value.replace(/@$/, '');
+          composerInput.value = val + '@' + item.dataset.file + ' ';
+          fileRefPopover.classList.remove('open');
+          composerInput.focus();
+        });
+      });
+
+      var disconnectBanner = document.getElementById('disconnectBanner');
+      var channelDot = document.getElementById('channelDot');
+      var channelLabel = document.getElementById('channelLabel');
+      document.getElementById('simulateDisconnectBtn').addEventListener('click', function () {
+        var offline = disconnectBanner.classList.toggle('visible');
+        channelDot.classList.toggle('offline', offline);
+        channelLabel.textContent = offline ? 'Mac App · 已断联' : 'Mac App · 已连接';
+      });
+      document.getElementById('reconnectBtn').addEventListener('click', function () {
+        disconnectBanner.classList.remove('visible');
+        channelDot.classList.remove('offline');
+        channelLabel.textContent = 'Mac App · 已连接';
+      });
+
+      var onboardSteps = document.getElementById('onboardSteps');
+      document.querySelectorAll('[data-onboard-mode]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var mode = btn.dataset.onboardMode;
+          document.querySelectorAll('[data-onboard-mode]').forEach(function (b) {
+            b.setAttribute('aria-pressed', String(b === btn));
+          });
+          if (mode === 'mac') {
+            onboardSteps.children[0].querySelector('div > div').textContent = '在 Gemini Mac App 新建空白聊天';
+            onboardSteps.children[1].querySelector('div > div').textContent = '确认 macOS 辅助功能权限';
+          } else {
+            onboardSteps.children[0].querySelector('div > div').textContent = '在 Chrome / Edge 打开 Gemini 官方网页并启用扩展';
+            onboardSteps.children[1].querySelector('div > div').textContent = '确认扩展已连接到本机工作台端口';
+          }
+        });
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+          e.preventDefault();
+          sidebar.classList.toggle('collapsed');
+        } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && document.activeElement !== composerInput) {
+          if (!commandExecuted) {
+            e.preventDefault();
+            runLiveCommand();
+          }
+        } else if (e.key === 'Escape') {
+          drawer.classList.remove('open');
+          fileRefPopover.classList.remove('open');
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

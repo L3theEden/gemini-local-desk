@@ -184,6 +184,49 @@ const ChatView = (() => {
   const toolIcons = {context:"book",list:"folder",search:"search",read:"book",mkdir:"folder",edit:"edit",write:"edit",run:"terminal",command:"terminal",ask_user:"chat"};
   const states = {queued:"待执行",pending:"待批准",running:"执行中",executed:"已完成",cancelled:"已拒绝",
     interrupted:"运行已中止",error:"未成功",failed:"未成功",expired:"已过期",stopped:"已停止"};
+  const toolNames = {context:"查看项目概览",list:"列出目录",search:"搜索项目",read:"读取文件",edit:"编辑文件",
+    write:"写入文件",move:"移动文件",remove:"移除文件",mkdir:"创建目录",command:"运行本机命令",run:"运行项目任务",
+    ask_user:"请你选择",tool_help:"查看工具说明"};
+  function inspectButton(title, text, tool="", hunks=null, label="在右侧查看全部") {
+    const button = node("button","quiet",label); button.type = "button";
+    button.addEventListener("click",() => document.dispatchEvent(new CustomEvent("desk:inspect",{detail:{title,text,tool,hunks}})));
+    return button;
+  }
+  function copyButton(text, label="复制输出") {
+    const button = node("button","quiet",label); button.type = "button";
+    button.addEventListener("click",async () => {
+      try {await navigator.clipboard.writeText(text); button.textContent = "已复制";}
+      catch {button.textContent = "复制失败，请手动选择原文";}
+    });
+    return button;
+  }
+  function receiptPreview(text, limit, cls="output") {
+    const output = node("pre",cls), lines = text.split("\n");
+    if (lines.length <= limit) output.textContent = reviewText(text) || "（无输出）";
+    else {
+      const half = Math.floor(limit / 2);
+      output.classList.add("output-preview");
+      output.append(node("span","",reviewText(lines.slice(0,half).join("\n"))),
+        node("span","output-gap",`\n… 中间 ${lines.length - half * 2} 行，请在右侧查看 …\n`),
+        node("span","",reviewText(lines.slice(-half).join("\n"))));
+    }
+    return output;
+  }
+  function receiptDetail(body, row) {
+    const lines = row.detail.split("\n").length;
+    const changed = ["edit","write","move","remove"].includes(row.tool);
+    const output = node("pre","output" + (row.tool === "command" ? " command-source" : ""));
+    body.append(node("h3","",row.tool === "command" ? "执行的命令" : "操作预览"));
+    if (changed && lines > 300) body.append(receiptPreview(row.detail,300,"output detail-preview"));
+    else {detail(output,row.tool,row.detail,row.hunks); body.append(output);}
+    if (changed) {
+      const actions = node("div","detail-actions");
+      actions.append(inspectButton("文件变更" + (row.detail_truncated ? " · 已保留预览" : ""),row.detail,row.tool,row.hunks,
+        row.detail_truncated ? "查看已保留 Diff" : "查看完整 Diff"),copyButton(row.detail,"复制变更预览"));
+      body.append(actions);
+    }
+    if (row.detail_truncated) body.append(node("p","history-note","历史预览仅显示部分内容。"));
+  }
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
     const exit = Number.isInteger(result?.exit_code) ? "退出码 " + result.exit_code : "";
@@ -193,16 +236,39 @@ const ChatView = (() => {
       : result?.authorization === "allowlist" ? "白名单自动执行" : "";
     return [reason,exit,authorization].filter(Boolean).join(" · ") || states[state] || state;
   }
-  function commandView(result, historyClipped=false) {
+  function commandView(result, historyClipped=false, requestDetail="") {
     const view = node("div","command-result");
     if (typeof result.output === "string") {
-      view.append(node("h3","","命令输出"),node("pre","output",reviewText(result.output) || "（无输出）"));
+      const output = receiptPreview(result.output,500), actions = node("div","output-actions");
+      const long = result.output.split("\n").length > 500;
+      view.append(node("h3","","命令输出"),output);
+      if (!long) {
+        const expand = node("button","quiet","展开全部"); expand.type = "button";
+        expand.setAttribute("aria-expanded","false");
+        expand.addEventListener("click",() => {
+          const expanded = output.classList.toggle("output-expanded");
+          expand.setAttribute("aria-expanded",String(expanded)); expand.textContent = expanded ? "收起输出" : "展开全部";
+        });
+        actions.append(expand);
+      }
+      actions.append(inspectButton(historyClipped || result.output_truncated ? "命令输出 · 已保留部分" : "命令输出",result.output),copyButton(result.output));
+      view.append(actions);
     } else if (result.error || result.message) {
       view.append(node("p","command-message",reviewText(result.error || result.message)));
     }
     if (historyClipped) view.append(node("p","","聊天记录仅显示部分输出。"));
     if (result.output_truncated) view.append(node("p","","工具采集的输出已截断。"));
     if (result.cleanup_warning) view.append(node("p","command-message",reviewText(result.cleanup_warning)));
+    if (Number.isInteger(result.exit_code) && result.exit_code !== 0 && !result.cancelled) {
+      const investigate = node("button","quiet investigate-command","把报错发给 Gemini 追查源码"); investigate.type = "button";
+      investigate.addEventListener("click",() => {
+        const flags = [historyClipped ? "聊天记录仅保留部分输出。" : "", result.output_truncated ? "工具采集的输出已截断。" : "",
+          result.timed_out ? "命令执行超时。" : ""].filter(Boolean).join("\n");
+        const text = `请根据这次本机命令的真实结果追查相关源码并提出修复方案。\n\n${requestDetail ? "执行记录：\n" + requestDetail + "\n\n" : ""}退出码 ${result.exit_code}\n${flags ? flags + "\n" : ""}命令输出：\n${result.output || result.error || result.message || "（无输出）"}`;
+        document.dispatchEvent(new CustomEvent("desk:investigate",{detail:{text}}));
+      });
+      view.append(investigate);
+    }
     return view;
   }
   function directoryRows(entries) {
@@ -367,8 +433,8 @@ const ChatView = (() => {
     badge.dataset.state = row.state;
     let result;
     try { result = JSON.parse(row.result).result; } catch { /* A shortened result remains available as plain text. */ }
-    let title = row.title || row.tool;
-    if (row.tool === "read" && title === "read") {
+    let title = row.title && row.title !== row.tool ? row.title : toolNames[row.tool] || row.tool;
+    if (row.tool === "read" && (!row.title || row.title === "read")) {
       title = typeof result?.path === "string" ? "读取文件 · " + result.path
         : Array.isArray(result?.files) ? "批量读取文件" : "读取文件";
     }
@@ -385,15 +451,21 @@ const ChatView = (() => {
       : row.tool === "ask_user" && row.state === "executed" ? "已回答"
       : row.tool === "ask_user" && row.state === "cancelled" ? "已取消"
       : processTool ? commandStatus(result,row.state) : states[row.state] || row.state;
-    badge.append(icon(row.state === "executed" ? "check" : error || ["error","failed"].includes(row.state) ? "warning" : "clock"), status);
+    if (processTool && Number.isInteger(result?.exit_code)) {
+      const stamp = node("span","exit-stamp","exit " + result.exit_code);
+      stamp.setAttribute("role","status"); stamp.setAttribute("aria-label",status);
+      stamp.dataset.outcome = result.cancelled ? "stopped" : result.exit_code === 0 && !result.timed_out ? "pass" : "fail";
+      badge.append(node("span","sr-only",status),stamp);
+      if (result.timed_out) badge.append(node("span","command-outcome","已超时"));
+      else if (result.cancelled) badge.append(node("span","command-outcome","已中止"));
+      if (["git","allowlist"].includes(result.authorization)) badge.append(node("span","command-authorization",result.authorization === "git" ? "Git 自动执行" : "白名单自动执行"));
+      card.dataset.outcome = stamp.dataset.outcome;
+    } else badge.append(icon(row.state === "executed" ? "check" : error || ["error","failed"].includes(row.state) ? "warning" : "clock"),status);
     arrow.append(icon("chevron"));
     summary.append(glyph,node("span","tool-name",reviewText(title)),badge,arrow);
     card.append(summary,body);
     if (row.detail && !listed && !error && row.tool !== "ask_user") {
-      const output = node("pre","output");
-      detail(output,row.tool,row.detail,row.hunks);
-      body.append(node("h3","","操作预览"),output);
-      if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
+      receiptDetail(body,row);
     }
     if (error) {
       card.dataset.requestError = "true";
@@ -407,7 +479,7 @@ const ChatView = (() => {
         body.append(data);
       }
     }
-    else if (processTool && result) body.append(commandView(result,row.result_truncated));
+    else if (processTool && result) body.append(commandView(result,row.result_truncated,row.detail));
     else if (Array.isArray(result?.matches) || Array.isArray(result?.files)) body.append(discoveryView(result,row.result_truncated));
     else if (row.tool === "ask_user" && result?.answers) body.append(QuestionForm.resultView(result));
     else if (row.tool === "ask_user" && result?.cancelled) body.append(node("p","",result.message || "已取消这份问卷。"));
@@ -425,10 +497,10 @@ const ChatView = (() => {
       if (result?.output_truncated || result?.truncated) body.append(node("p","","工具采集的输出已截断。"));
     }
     const delivery = error ? {delivered:"错误说明已发回原聊天，可供 Gemini 修正请求。",pending:"正在将错误说明发回原聊天。",undelivered:"错误说明未能发回原聊天。",unconfirmed:"错误说明是否送达尚未确认，请核对原聊天。"}
-      : {delivered:"结果已发回原聊天",pending:"正在回传结果",undelivered:"结果未回传",unconfirmed:"结果是否送达尚未确认，请核对原聊天。"};
+      : {delivered:"已自动回传至 Gemini 聊天",pending:"正在回传结果",undelivered:"结果未回传",unconfirmed:"结果是否送达尚未确认，请核对原聊天。"};
     if (row.delivery) body.append(node("p","delivery-note",delivery[row.delivery]));
     if (bridge && result?.checkpoint_id && row.state === "executed") {
-      const undo = node("button","quiet checkpoint-action","↶ 撤销修改"); undo.type = "button"; undo.dataset.undoCheckpoint = result.checkpoint_id; body.append(undo);
+      const undo = node("button","quiet checkpoint-action","回退此步"); undo.type = "button"; undo.dataset.undoCheckpoint = result.checkpoint_id; body.append(undo);
     }
     if (!body.childNodes.length) body.append(node("p","","正在等待操作详情。"));
     return card;

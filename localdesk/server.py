@@ -124,6 +124,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                                   ("/chat.js", "chat.js", "text/javascript"),
                                   ("/pairing.js", "pairing.js", "text/javascript"),
                                   ("/questions.js", "questions.js", "text/javascript"),
+                                  ("/swallow.svg", "swallow.svg", "image/svg+xml"),
                                   ("/style.css", "style.css", "text/css")):
             self.assets[route] = (static.joinpath(name).read_bytes(), mime + "; charset=utf-8")
         super().__init__(("127.0.0.1", port), DeskHandler)
@@ -202,6 +203,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                         command["authorization"] = op.authorization
                 git_policy = self.git_grant.level if self.git_grant else "off"
                 overview = {"mode": self.mode, "git_auto": self.git_grant is not None, "git_policy": git_policy,
+                            "pending_reverts": len(self.reverted_files),
                             **self._allowlist_overview(self.allowlist.entries()), "bridge": meta,
                             "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,

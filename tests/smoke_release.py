@@ -15,6 +15,8 @@ def main():
     with ZipFile(archive) as app:
         for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics", "allowlist"):
             assert f"localdesk/{module}.py" in app.namelist(), module
+        mark = app.read("localdesk/static/swallow.svg")
+        assert b"<svg" in mark and b"viewBox=" in mark
     with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
         manifest = json.loads(ext.read("manifest.json"))
         for asset in (manifest["background"]["service_worker"], "watcher.js", "pages.js"):
@@ -48,9 +50,13 @@ def main():
                 with urlopen(req, timeout=5) as response:
                     return json.load(response)
 
-            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js"):
+            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/swallow.svg"):
                 with urlopen(origin + resource, timeout=5) as response:
-                    assert response.read(), resource
+                    body = response.read()
+                    assert body, resource
+                    if resource == "/swallow.svg":
+                        assert response.headers.get_content_type() == "image/svg+xml"
+                        assert body == mark
             legacy, = api("session", {})["allowlist"]
             assert legacy["source"] == "legacy_task"
             api("policy", {"mode": "ask"})

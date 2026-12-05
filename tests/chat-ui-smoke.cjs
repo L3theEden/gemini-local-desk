@@ -478,7 +478,7 @@ async function run() {
       const question = await ask("验证临时命令 " + name);
       const ticket = await peer("request",{id:name,text:commandRequest(name)});
       assert.equal(ticket.state,"pending","every temporary command must get individual approval");
-      await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor();
+      await page.getByText("运行本机命令",{exact:true}).waitFor();
       const detail = await page.locator("#review-detail").innerText();
       assert(detail.includes(shellLine(name)) && detail.includes("资料") && /cmd\.exe|\/bin\/sh/i.test(detail));
       assert(!started(name));
@@ -1045,11 +1045,11 @@ async function run() {
     await openManual(page);
     async function manualPreview(name) {
       await manualDraft(page,commandRequest(name)); await page.locator("#desk-preview").click();
-      await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor(); assert(!started(name));
+      await page.getByText("运行本机命令",{exact:true}).waitFor(); assert(!started(name));
     }
     await api("allowlist/add", {entry:allowlistCommand,cwd:"资料"});
     await manualDraft(page,literalRequest("资料")); await page.locator("#desk-preview").click();
-    await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor();
+    await page.getByText("运行本机命令",{exact:true}).waitFor();
     await page.locator("#review-detail").filter({hasText:allowlistCommand}).waitFor();
     assert(!await page.locator("#allow-on-execute").isChecked(),"An exact allowlist rule never auto-executes a manual preview");
     await page.locator("#cancel").click();

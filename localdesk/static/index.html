@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <title>Gemini Local Desk · 项目对话</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="./swallow.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
   <script src="./chat.js" defer></script>
   <script src="./questions.js" defer></script>
@@ -16,35 +16,40 @@
 <body>
   <a href="#opening-question" class="skip-link">跳到消息输入框</a>
   <div id="drawer-backdrop" hidden></div>
+  <header class="conversation-bar">
+    <div class="bar-left">
+      <button id="toggle-menu" class="icon-button" data-icon="panel" aria-label="展开或收起侧栏" aria-controls="sidebar" aria-expanded="true" title="切换侧栏 · ⌘\\ / Ctrl+\\"></button>
+      <div class="brand"><img class="brand-mark" src="./swallow.svg" width="29" height="28" alt=""><span>Gemini Local Desk</span></div>
+      <span class="bar-divider" aria-hidden="true"></span>
+      <button type="button" id="project-picker" class="project-picker" aria-label="切换项目"><span data-icon="folder"></span><strong id="project-picker-label" dir="auto">正在读取…</strong><span data-icon="chevron"></span></button>
+    </div>
+    <div class="bar-actions">
+      <button id="model-chip" class="model-chip" aria-label="查看聊天连接设置"><i class="mini-spark"></i><span id="model-label">尚未连接</span><span data-icon="chevron"></span></button>
+      <button type="button" class="quiet" id="open-diagnostics" title="桥接与权限诊断">诊断</button>
+      <button class="quiet" id="theme-toggle" type="button" aria-label="切换主题">校样宣白</button>
+    </div>
+  </header>
   <aside id="sidebar" aria-label="项目与连接">
     <header class="brand-row">
-      <div class="brand"><span class="app-mark" aria-hidden="true"><i></i></span>Local Desk</div>
+      <button id="new-session" class="new-session" type="button"><span aria-hidden="true">＋</span> 新建会话</button>
       <button class="icon-button drawer-close" data-icon="close" id="close-menu" aria-label="关闭侧栏"></button>
     </header>
     <div class="side-scroll">
-      <h2 class="side-label">工作区</h2>
-      <details class="project-card" id="path-details">
-        <summary><span class="folder-tile" data-icon="folder"></span><span><small>当前项目</small><strong id="workspace" dir="auto">正在读取…</strong></span><span class="disclose" data-icon="chevron"></span></summary>
-        <pre id="workspace-path" dir="auto"></pre><div id="recent-workspaces" class="rail-list"></div>
-      </details>
       <button id="chat-nav" class="nav-row selected" data-icon="chat" aria-current="page">项目对话</button>
-      <a class="nav-row" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" data-icon="external">打开 Gemini 网页</a>
       <div class="side-rule"></div>
       <section class="side-section" aria-labelledby="sessions-label"><h2 class="side-label" id="sessions-label">本项目会话</h2><div id="session-list" class="rail-list"><p class="side-hint">暂无历史会话</p></div><button id="return-live" class="quiet" hidden>返回当前对话</button></section>
-      <section class="side-section" aria-labelledby="changes-label"><h2 class="side-label" id="changes-label">本轮变更 <button id="undo-all" class="quiet" hidden>逆序撤销</button></h2><div id="changed-files" class="rail-list"><p class="side-hint">文件修改会显示在这里</p></div></section>
       <label class="notify" id="notify-option" hidden><input type="checkbox" id="notify-pending"> 桌面审批提醒</label>
     </div>
     <footer class="side-footer">
-      <button type="button" class="nav-row" id="open-trusted" data-icon="terminal">受信任命令</button>
+      <button type="button" class="nav-row" id="open-checkpoints" data-icon="file">文件快照与回退</button>
+      <button type="button" class="nav-row" id="open-trusted" data-icon="terminal">命令白名单</button>
+      <button type="button" class="nav-row" id="open-handoff" data-icon="chat">压缩续接</button>
       <button type="button" class="nav-row" id="open-recovery" data-icon="clipboard">故障恢复与诊断</button>
-      <div class="side-footer-status"><button class="quiet" id="theme-toggle" type="button" aria-label="切换主题">跟随系统</button><span class="local-status sr-only" id="connection" data-state="waiting"><i></i><span id="connection-label">连接本机中</span></span><span id="version"></span></div>
+      <a class="nav-row" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" data-icon="external">打开 Gemini 网页</a>
+      <div class="side-footer-status"><span class="local-status" id="connection" data-state="waiting"><i></i><span id="connection-label">连接本机中</span></span><span id="version"></span></div>
     </footer>
   </aside>
   <main id="main">
-    <header class="conversation-bar">
-      <div class="bar-left"><button id="toggle-menu" class="icon-button" data-icon="panel" aria-label="展开或收起侧栏" aria-controls="sidebar" aria-expanded="true"></button><span class="bar-title">项目对话</span></div>
-      <div class="bar-actions"><button id="open-handoff" class="quiet" type="button">压缩续接</button><button id="model-chip" class="model-chip" aria-label="查看聊天连接设置"><i class="mini-spark"></i><span id="model-label">尚未连接</span><span data-icon="chevron"></span></button></div>
-    </header>
     <div id="scroller" tabindex="-1">
       <div class="page-width notice-wrap"><div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="retry" class="quiet" hidden>重新连接本机</button><button id="fix-connection" class="quiet" hidden>查看连接</button><button type="button" class="quiet" id="notice-diagnostics" data-export-diagnostics hidden>导出诊断信息</button></div></div>
         <div id="bridge-error" class="notice" role="alert" hidden>
@@ -58,13 +63,13 @@
           <button type="button" class="quiet" data-export-diagnostics>导出诊断信息</button>
         </div>
       <section id="welcome" class="page-width">
-        <div class="welcome-symbol" aria-hidden="true"><span class="large-spark"></span><span class="small-spark"></span></div>
-        <h1>让对话，落在项目里。</h1><div id="connect-guide" class="connect-guide"><div><b>1</b><span>打开 Gemini 空白普通聊天</span></div><div><b>2</b><button type="button" class="secondary" id="guide-connect">选择连接方式</button><span>或在 Gemini 网页点扩展绑定</span></div></div>
-        <p>与 Gemini 一起阅读文件、修改代码、运行项目任务。</p>
+        <div class="welcome-heading"><img src="./swallow.svg" width="40" height="38" alt=""><h1>将当前项目接入 Gemini 聊天</h1></div>
+        <p>从普通聊天开始。在这里核对工具请求，查看本机结果。</p>
+        <div id="connect-guide" class="connect-guide"><div><b>01</b><span>打开 Gemini 空白普通聊天</span></div><div><b>02</b><button type="button" class="secondary" id="guide-connect">选择连接方式</button><span>Mac App，或 Gemini 网页扩展</span></div></div>
         <div class="suggestions" aria-label="试试这些问题">
-          <button id="question-example" data-prompt="介绍下这个项目是做什么的？" aria-label="介绍下这个项目是做什么的？"><span class="suggest-icon violet" data-icon="book"></span>介绍这个项目</button>
-          <button data-prompt="帮我找到这个项目的入口文件，并解释它的启动流程。"><span class="suggest-icon blue" data-icon="search"></span>查找入口文件</button>
-          <button data-prompt="看看这个项目有哪些待办事项，注明文件和行号。"><span class="suggest-icon green" data-icon="list"></span>梳理待办事项</button>
+          <button id="question-example" data-prompt="介绍下这个项目是做什么的？" aria-label="介绍下这个项目是做什么的？"><span data-icon="book"></span>介绍这个项目</button>
+          <button data-prompt="帮我找到这个项目的入口文件，并解释它的启动流程。"><span data-icon="search"></span>查找入口文件</button>
+          <button data-prompt="看看这个项目有哪些待办事项，注明文件和行号。"><span data-icon="list"></span>梳理待办事项</button>
         </div>
       </section>
       <section class="page-width conversation" aria-label="本次聊天">
@@ -106,6 +111,9 @@
     </div>
     <div class="composer-dock">
       <div class="page-width">
+        <div id="undo-sync-banner" class="undo-sync-banner" role="status" hidden>下一条消息将附带本次文件回退记录。</div>
+        <div id="policy-confirm" class="policy-banner policy-confirm" role="status" hidden><span id="policy-confirm-text">全自动将自动执行文件工具。命令仍须匹配已授权规则，否则逐条审批。</span><div><button type="button" class="quiet" id="policy-confirm-cancel">取消</button><button type="button" class="secondary" id="policy-confirm-accept">确认开启</button></div></div>
+        <div id="policy-banner" class="policy-banner" role="status" hidden><span id="policy-banner-text"></span><button type="button" class="quiet" id="policy-reset">切回询问</button></div>
         <section id="command-active" aria-label="临时命令进度" hidden><span data-icon="terminal"></span><span id="command-progress" role="status"></span><button type="button" id="command-stop" class="secondary">中止本次命令</button></section>
         <form id="composer" autocomplete="off"><div id="reference-chips" aria-label="本次引用文件"></div><div id="reference-suggestions" role="listbox" aria-label="文件与目录候选" hidden></div>
           <label class="sr-only" for="opening-question">发送给 Gemini 的消息</label>
@@ -126,13 +134,17 @@
             <button type="submit" id="send-message" class="send-button" aria-label="发送消息" title="发送消息" disabled data-icon="arrow-up"></button>
           </div>
         </form>
-        <div class="composer-foot"><span id="composer-source">Gemini 普通聊天</span><span>Enter 发送<span class="shortcut"> · Shift + Enter 换行</span></span></div>
+        <div class="composer-foot"><span id="composer-source">Gemini 普通聊天</span><span>⌘↵ / Ctrl+↵ 发送<span class="shortcut"> · Shift+↵ 换行</span></span></div>
       </div>
     </div>
   </main>
   <span id="bridge-last" class="sr-only"></span>
   <div id="feedback" role="status" class="toast" hidden></div>
-  <dialog id="connection-dialog" aria-labelledby="connection-title"><div class="dialog-heading"><h2 id="connection-title">连接 Gemini 聊天</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+  <dialog id="workspace-dialog" class="inspector-drawer" aria-labelledby="workspace-title"><div class="dialog-heading"><h2 id="workspace-title">选择项目</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><details class="project-card" id="path-details" open><summary><span data-icon="folder"></span><strong id="workspace" dir="auto">正在读取…</strong><span class="disclose" data-icon="chevron"></span></summary><pre id="workspace-path" dir="auto"></pre></details><label for="workspace-entry">本机项目目录</label><input id="workspace-entry" type="text" autocomplete="off" spellcheck="false" placeholder="输入已有目录的绝对路径"><button type="button" id="workspace-switch" class="secondary">切换到此目录</button><p id="workspace-switch-status" role="status"></p><h3>最近的项目</h3><div id="recent-workspaces" class="rail-list"></div></dialog>
+  <dialog id="checkpoints-dialog" class="inspector-drawer" aria-labelledby="changes-label"><div class="dialog-heading"><h2 id="changes-label">文件快照与回退</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><p class="side-hint">文件写入前自动保存快照。回退前会核对磁盘当前内容。</p><button id="undo-all" class="secondary" hidden>逆序撤销</button><div id="changed-files" class="rail-list"><p class="side-hint">文件修改会显示在这里</p></div></dialog>
+  <dialog id="inspector-dialog" class="inspector-drawer" aria-labelledby="inspector-title"><div class="dialog-heading"><h2 id="inspector-title">完整内容</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><button type="button" id="inspector-copy" class="secondary">复制原文</button><pre id="inspector-content" class="output" dir="auto"></pre></dialog>
+  <dialog id="quick-dialog" aria-labelledby="quick-title"><div class="dialog-heading"><h2 id="quick-title">快速操作</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><div class="quick-actions"><button type="button" data-quick-action="workspace" data-icon="folder">切换项目</button><button type="button" data-quick-action="session" data-icon="chat">新建会话</button><button type="button" data-quick-action="theme">切换明暗主题</button><button type="button" data-quick-action="connection" data-icon="monitor">连接 Gemini 聊天</button></div></dialog>
+  <dialog id="connection-dialog" class="inspector-drawer" aria-labelledby="connection-title"><div class="dialog-heading"><h2 id="connection-title">连接 Gemini 聊天</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
       <section class="side-section" aria-labelledby="source-label">
         <h2 class="side-label" id="source-label">模型连接 <span id="bridge-state">尚未连接</span></h2>
         <div id="source-options" class="source-tabs" role="group" aria-label="聊天来源">
@@ -157,10 +169,9 @@
         </div>
       </section>
   </dialog>
-  <dialog id="trusted-dialog" aria-labelledby="trusted-title"><div class="dialog-heading"><span class="eyebrow">当前项目的执行权限</span><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+  <dialog id="trusted-dialog" class="inspector-drawer" aria-labelledby="trusted-title"><div class="dialog-heading"><h2 id="trusted-title">命令白名单</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
       <section id="allowlist-settings">
-        <h2 id="trusted-title">受信任命令</h2>
-        <p id="allowlist-help" class="side-hint">当前项目的完整命令和工作目录都匹配时，已连接的聊天可在「全部允许」模式下自动执行。本机直接运行登记的程序，自动执行最长 30 秒。</p>
+        <p id="allowlist-help" class="side-hint">完整命令和工作目录匹配时，已连接的聊天可在「全自动」模式下自动执行。本机直接运行登记的程序，自动执行最长 30 秒。</p>
         <p id="allowlist-warning" class="side-hint" role="status" hidden></p>
         <div id="allowlist-presets" class="allowlist-presets" hidden>
           <h3>项目推荐命令</h3>
@@ -181,7 +192,7 @@
         </div>
       </section>
   </dialog>
-  <dialog id="recovery-dialog" aria-labelledby="recovery-title"><div class="dialog-heading"><h2 id="recovery-title">故障恢复与诊断</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><div class="recovery-tabs" role="tablist"><button id="recovery-manual-tab" role="tab" aria-selected="true" aria-controls="manual-panel">手动传递兜底</button><button id="recovery-diagnostics-tab" role="tab" aria-selected="false" aria-controls="diagnostics-panel">连接诊断与日志导出</button></div>
+  <dialog id="recovery-dialog" class="inspector-drawer" aria-labelledby="recovery-title"><div class="dialog-heading"><h2 id="recovery-title">故障恢复与诊断</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><div class="recovery-tabs" role="tablist"><button id="recovery-manual-tab" role="tab" aria-selected="true" aria-controls="manual-panel">手动传递兜底</button><button id="recovery-diagnostics-tab" role="tab" aria-selected="false" aria-controls="diagnostics-panel">连接诊断与日志导出</button></div>
       <section id="manual-panel" role="tabpanel" aria-labelledby="recovery-manual-tab">
 
         <div class="manual-area">
@@ -204,7 +215,7 @@
       </section>
 <section id="diagnostics-panel" role="tabpanel" aria-labelledby="recovery-diagnostics-tab" hidden><p class="side-hint">诊断包含连接状态与固定事件，不包含聊天、文件或命令正文。本机服务离线时仍可导出浏览器记录。</p><button type="button" class="secondary" id="export-diagnostics" data-export-diagnostics>导出诊断信息</button></section></dialog>
   <dialog id="handoff-dialog" aria-labelledby="handoff-title"><div class="dialog-heading"><h2 id="handoff-title">压缩并续接新聊天</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><p class="side-hint">核对下方本机事实，再打开新的空白 Gemini 聊天并连接。原会话会保留。</p><label for="handoff-goal">下一步目标（可选）</label><textarea id="handoff-goal" rows="2" maxlength="2000"></textarea><pre id="handoff-preview" class="output"></pre><p id="handoff-status" role="status"></p><div class="dialog-buttons"><button type="button" class="secondary" id="handoff-refresh">更新预览</button><button type="button" class="primary" id="handoff-confirm">准备续接</button></div></dialog>
-  <dialog id="undo-dialog" aria-labelledby="undo-title"><h2 id="undo-title">文件已有新改动</h2><p id="undo-hint">请核对当前文件与回退目标，再确认覆盖。</p><pre id="undo-preview" class="output"></pre><p id="undo-status" role="status"></p><div class="dialog-buttons"><button type="button" id="undo-cancel" class="secondary">取消</button><button type="button" id="undo-confirm" class="primary">确认回退</button></div></dialog>
+  <dialog id="undo-dialog" class="inspector-drawer" aria-labelledby="undo-title"><h2 id="undo-title">文件已有新改动</h2><p id="undo-hint">请核对当前文件与回退目标，再确认覆盖。</p><pre id="undo-preview" class="output"></pre><p id="undo-status" role="status"></p><div class="dialog-buttons"><button type="button" id="undo-cancel" class="secondary">保留磁盘版本</button><button type="button" id="undo-confirm" class="primary">确认覆盖回退</button></div></dialog>
   <dialog id="mac-pair-dialog" aria-labelledby="mac-pair-title">
     <h2 id="mac-pair-title">用配对码连接当前聊天</h2>
     <p>在 Gemini Mac App 中打开想接入的聊天，将下方整段消息手动发送一次。如果已经发送，请等 Gemini 回显配对码、生成结束后点“完成配对”。</p>

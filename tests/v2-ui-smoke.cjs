@@ -33,6 +33,7 @@ async function main() {
       const result = await response.json(); assert(response.ok(),action+': '+JSON.stringify(result)); return result;
     };
     await page.goto(address); await page.locator('#opening-question:enabled').waitFor();
+    await page.locator('.brand img').evaluate(async img=>{await img.decode();if(!img.complete||img.naturalWidth<1)throw new Error('Brand SVG must render in Chrome');});
     assert.equal(await page.locator('#sidebar textarea').count(),0);
     assert.deepEqual(await page.evaluate(()=>{const pre=document.createElement('pre'); ChatView.detail(pre,'edit','',[{old_start:1,new_start:1,lines:[{kind:'remove',old_lineno:1,text:'icon=😀'},{kind:'add',new_lineno:1,text:'icon=😁'}]}]); return [...pre.querySelectorAll('mark')].map(el=>el.textContent);}),['😀','😁']);
     assert.equal(await page.locator('#task-settings').count(),0);
@@ -80,6 +81,9 @@ async function main() {
     await page.locator('input[name=policy][value=ask]').focus(); await page.keyboard.press('Space'); await policyResponse;
     await peer('request',{id:'keyboard-command',text:JSON.stringify({tool:'command',args:{command:'echo KEYBOARD_APPROVED'}})});
     await page.locator('#review-detail').filter({hasText:'KEYBOARD_APPROVED'}).waitFor();
+    await page.locator('#execute').focus();
+    await page.evaluate(()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,repeat:true,bubbles:true})));
+    assert.equal((await peer('status')).state,'pending','Holding the approval shortcut must not approve another request');
     const keyboardExecution = page.waitForResponse(response=>response.url().endsWith('/api/execute'));
     await page.locator('#execute').focus(); await page.keyboard.press('ControlOrMeta+Enter');
     const keyboardResult = await (await keyboardExecution).json(); assert.equal(keyboardResult.result.output.trim(),'KEYBOARD_APPROVED');
@@ -103,6 +107,9 @@ async function main() {
     const edited = await peer('request',{id:'edit-undo',text:JSON.stringify({tool:'edit',args:{path:'a.py',edits:[{old_text:'value = 2',new_text:'value = 3'}]}})});
     const checkpoint = JSON.parse(edited.reply).result.checkpoint_id; assert(checkpoint);
     await peer('ack',{id:'edit-undo'}); await peer('answer',{id:'undo-answer',text:'变量已更新。'});
+    await page.locator('#open-checkpoints').click();
+    await page.locator('#changed-files button').filter({hasText:'a.py'}).click();
+    await page.locator('#checkpoints-dialog').waitFor({state:'hidden'});
     const undoButton = page.locator(`[data-undo-checkpoint="${checkpoint}"]`);
     await undoButton.waitFor({state:'attached'}); await undoButton.locator('xpath=ancestor::details').evaluate(el=>el.open=true);
     fs.writeFileSync(path.join(project,'a.py'),'first = 1\nvalue = 99\n');
@@ -133,9 +140,10 @@ async function main() {
     await page.locator('#review:not([hidden])').waitFor();
     // Layout, theme and keyboard checks run against a live pending diff card.
     await page.locator('#feedback').waitFor({state:'hidden'}); await page.waitForTimeout(250);
+    assert(await page.locator('.brand img').evaluate(img=>img.complete&&img.naturalWidth>0),'Brand remains decoded after reconnect and handoff');
     await page.screenshot({path:path.join(temporary,'desk-desktop.png'),fullPage:true});
     await page.setViewportSize({width:900,height:860});
-    await page.locator('#toggle-menu').click(); await page.locator('#theme-toggle').focus(); await page.keyboard.press('Tab');
+    await page.locator('#toggle-menu').click(); await page.locator('#close-menu').focus(); await page.keyboard.press('Tab');
     assert(await page.locator('#sidebar').evaluate(el=>el.contains(document.activeElement))); await page.keyboard.press('Escape');
     await page.setViewportSize({width:640,height:860});
     await page.waitForFunction(()=>document.querySelector('#toggle-menu').getAttribute('aria-expanded')==='false');
@@ -146,14 +154,14 @@ async function main() {
     await page.setViewportSize({width:390,height:844}); await page.emulateMedia({colorScheme:'dark'}); await page.waitForTimeout(250);
     await page.screenshot({path:path.join(temporary,'desk-mobile-dark.png'),fullPage:true});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    assert.equal(await page.locator('html').evaluate(el=>getComputedStyle(el).getPropertyValue('--bg-canvas').trim()),'#0F131A');
-    await page.locator('#toggle-menu').click(); await page.locator('#theme-toggle').focus(); await page.keyboard.press('Tab');
+    assert.equal(await page.locator('html').evaluate(el=>getComputedStyle(el).getPropertyValue('--bg-canvas').trim()),'#0D0E10');
+    await page.locator('#toggle-menu').click(); await page.locator('#close-menu').focus(); await page.keyboard.press('Tab');
     assert(await page.locator('#sidebar').evaluate(el=>el.contains(document.activeElement)),JSON.stringify(await page.evaluate(()=>({active:document.activeElement.id||document.activeElement.tagName,body:document.body.className,sidebarInert:document.querySelector('#sidebar').inert,css:{visibility:getComputedStyle(document.querySelector('#sidebar')).visibility,display:getComputedStyle(document.querySelector('#sidebar')).display,transform:getComputedStyle(document.querySelector('#sidebar')).transform},targets:[...document.querySelector('#sidebar').querySelectorAll('button,summary,a[href],input,textarea')].map(el=>({id:el.id,tab:el.tabIndex,visible:el.checkVisibility({visibilityProperty:true}),disabled:el.disabled}))}))));
     await page.keyboard.press('Escape'); assert.equal(await page.locator('#toggle-menu').getAttribute('aria-expanded'),'false');
     await peer('stop');
     const other = path.join(temporary,'other-project'); fs.mkdirSync(other);
     await api('workspace/switch',{path:other}); await page.reload(); await page.waitForFunction(()=>document.querySelector('#workspace').textContent==='other-project');
-    await page.locator('#toggle-menu').click(); await page.locator('#path-details > summary').click();
+    await page.locator('#project-picker').click();
     await page.locator('#recent-workspaces button').filter({hasText:project}).click();
     await page.waitForFunction(()=>document.querySelector('#workspace').textContent==='project');
     assert.deepEqual(pageErrors,[]);

@@ -21,6 +21,8 @@ let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, agai
 let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
 let submittedManualDraft = null, noticeCommandId = null;
 let manualBatchSnapshot = "", manualBatchActive = false;
+let newSessionRequested = false, pendingReverts = 0;
+let policyConfirmation = false, confirmedAuto = false;
 
 const browserEventLimit = 48;
 const browserEvents = [];
@@ -218,22 +220,38 @@ function updateDrawer(open, focus) {
   document.body.classList.toggle("sidebar-collapsed",!mobile && !open);
   $("drawer-backdrop").hidden = !mobile || !open;
   $("main").inert = mobile && open;
+  document.querySelector(".conversation-bar").inert = mobile && open;
   $("sidebar").inert = !open;
   $("toggle-menu").setAttribute("aria-expanded",String(open));
   if (focus) focus.focus();
 }
-function openConnection() { closeDrawer(); if (!$("connection-dialog").open) $("connection-dialog").showModal(); (bridge ? $("bridge-stop") : $("source-"+(source || "web"))).focus(); }
+function openPanel(id) {
+  // A conflict ticket must be explicitly accepted or cancelled first.
+  if ($("undo-dialog").open && undoPreview && id !== "undo-dialog") return;
+  closeDrawer();
+  // Inspector panels share one place; never stack modal drawers.
+  for (const dialog of document.querySelectorAll("dialog.inspector-drawer[open]")) {
+    if (dialog.id !== id) dialog.close();
+  }
+  if (!$(id).open) $(id).showModal();
+}
+function openConnection() {
+  openPanel("connection-dialog");
+  $("connection-title").textContent = newSessionRequested ? "连接新的空白聊天" : "连接 Gemini 聊天";
+  (bridge ? $("bridge-stop") : $("source-"+(source || "web"))).focus();
+}
 function closeDrawer() { if (media.matches) updateDrawer(false,$("toggle-menu")); }
 $("toggle-menu").onclick = () => updateDrawer($("toggle-menu").getAttribute("aria-expanded") !== "true",media.matches ? $("close-menu") : null);
 $("close-menu").onclick = closeDrawer; $("drawer-backdrop").onclick = closeDrawer;
 $("model-chip").onclick = openConnection; $("fix-connection").onclick = openConnection;
 $("view-connection").onclick = openConnection;
+$("connection-dialog").addEventListener("close",() => {newSessionRequested = false; controls();});
 $("workspace-chip").onclick = () => { field.focus(); const at = field.selectionStart; field.setRangeText((at && !/\s/.test(field.value[at-1]) ? " " : "") + "@",at,field.selectionEnd,"end"); field.dispatchEvent(new Event("input")); };
 $("chat-nav").onclick = () => { closeDrawer(); field.focus(); };
 media.addEventListener("change",() => updateDrawer(!media.matches));
 document.addEventListener("keydown", e => {
   if (!document.body.classList.contains("drawer-open") || document.querySelector("dialog[open]")) return;
-  if (e.key === "Escape") closeDrawer();
+  if (e.key === "Escape") {e.preventDefault(); closeDrawer(); return;}
   if (e.key !== "Tab") return;
   const targets = [...$("sidebar").querySelectorAll("button,summary,a[href],input,textarea")].filter(el => !el.disabled && el.tabIndex >= 0 && (el.checkVisibility ? el.checkVisibility({visibilityProperty:true}) : el.getClientRects().length && getComputedStyle(el).visibility !== "hidden"));
   if (!targets.length) return;
@@ -256,10 +274,11 @@ function controls() {
   const current = bridge?.kind || source || "web";
   const active = !!bridge, phase = historyData.state;
   const input = field.value, locked = !ready || localOffline;
-  const updating = ["connect","stop","resume"].includes(task), continueMac = !active && resumableMac && current === "mac";
+  const updating = ["connect","stop","resume"].includes(task), continueMac = !active && resumableMac && current === "mac" && !newSessionRequested;
   const busy = !!task || changingPolicy;
   $("undo-all").disabled = !!archivedSession;
   $("open-handoff").disabled = !!archivedSession;
+  $("new-session").disabled = locked || busy || !!ticket || !!activeCommand || manualBatchActive || active && phase !== "ready";
   field.disabled = !ready;
   field.setCustomValidity(!active && [...input].length > 2000 ? "第一个问题最多可写 2,000 个字符。"
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
@@ -301,6 +320,14 @@ function controls() {
   start.textContent = continueMac ? (input ? "在新的空白聊天中发送草稿" : "连接新的空白聊天") : (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
   $("policy-options").disabled = $("policy-mobile").disabled = locked || changingPolicy;
+  $("composer").dataset.policy = mode;
+  $("policy-banner").hidden = mode !== "all";
+  $("policy-banner-text").textContent = "全自动：自动读写文件；已授权命令自动执行，其余命令仍需审批。";
+  $("policy-reset").disabled = locked || changingPolicy;
+  $("policy-confirm").hidden = !policyConfirmation;
+  $("policy-confirm-accept").disabled = $("policy-confirm-cancel").disabled = locked || changingPolicy;
+  $("undo-sync-banner").hidden = !pendingReverts;
+  $("undo-sync-banner").textContent = pendingReverts ? `下一条消息将附带 ${pendingReverts} 个文件的回退记录。` : "";
   if (!changingPolicy) $("policy-mobile").value = mode;
   const gitOption = $("git-policy");
   if (!changingGitAuto) gitOption.value = gitPolicy;
@@ -367,7 +394,7 @@ function setTicket(next,origin) {
   if (next) {
     if (origin === "manual") clearManualResult();
     $("reject-feedback").value = "";
-    $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "允许执行这条临时命令？" :
+    $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "运行本机命令" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
     $("command-allow-row").hidden = !(next.tool === "command" && next.whitelistable);
@@ -396,7 +423,9 @@ function applyOverview(data) {
     clearManualResult();
   }
   activeCommand = data.command || null;
+  pendingReverts = Number.isInteger(data.pending_reverts) ? data.pending_reverts : 0;
   bridge = data.bridge;
+  if (bridge) newSessionRequested = false;
   resumableMac = data.resumable_mac?.id || null;
   // A successful resume rotates the transport ID. The overview is the source
   // of truth when the original HTTP reply was lost.
@@ -560,6 +589,8 @@ async function connect() {
     const name = data.workspace.split(/[\\/]/).filter(Boolean).at(-1) || data.workspace;
     $("workspace").textContent = name;
     $("workspace-path").textContent = data.workspace;
+    $("project-picker-label").textContent = name;
+    $("project-picker").title = data.workspace;
     $("version").textContent = "v" + data.version;
     if (typeof data.version === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(data.version)) workbenchVersion = data.version;
     $("desk-prompt").textContent = data.prompt; $("prompt-details").hidden = false;
@@ -713,7 +744,7 @@ $("messages").addEventListener("click",event => {
   }
 });
 field.addEventListener("keydown",e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {e.preventDefault(); void send();}
+  if (e.key === "Enter" && (!e.shiftKey || e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229) {e.preventDefault(); void send();}
 });
 field.addEventListener("input",() => {resizeField(); controls();});
 $("messages").addEventListener("click",e => {
@@ -727,14 +758,23 @@ for (const suggestion of document.querySelectorAll("[data-prompt]")) suggestion.
   if (field.value.trim()) {field.focus(); feedback("输入框中已有草稿"); return;}
   field.value = suggestion.dataset.prompt; field.dispatchEvent(new Event("input")); field.focus();
 };
-async function changePolicy(e) {
+async function setPolicy(requested) {
   if (!ready || changingPolicy) return;
-  const requested = e.target.value;
+  policyConfirmation = false;
   changingPolicy = true; ++generation; controls();
   try {mode = (await api("policy",{mode:requested})).mode; feedback("工具权限已更新");}
   catch (err) {report(err);}
   finally {changingPolicy = false; ++generation; controls(); await refresh();}
 }
+async function changePolicy(e) {
+  if (e.target.value === "all" && mode !== "all" && !confirmedAuto) {
+    policyConfirmation = true; controls(); $("policy-confirm-accept").focus(); return;
+  }
+  await setPolicy(e.target.value);
+}
+$("policy-confirm-accept").onclick = () => {confirmedAuto = true; void setPolicy("all");};
+$("policy-confirm-cancel").onclick = () => {policyConfirmation = false; controls(); $("policy-mobile").checkVisibility() ? $("policy-mobile").focus() : document.querySelector("input[name=policy]:checked").focus();};
+$("policy-reset").onclick = () => void setPolicy("ask");
 $("policy-options").addEventListener("change",changePolicy); $("policy-mobile").addEventListener("change",changePolicy);
 $("git-policy").addEventListener("change",async e => {
   if (!ready || localOffline || changingGitAuto || changingPolicy) return;
@@ -1122,7 +1162,7 @@ let archivedSession = null, workspaceRefreshAt = 0, workspaceRefreshing = false;
 let selectedReferences = [], referenceTimer, referenceMatches = [], referenceIndex = 0, referenceRange = null, referenceGeneration = 0;
 let undoPreview = null;
 function openRecovery(tab = "manual") {
-  if (!$("recovery-dialog").open) $("recovery-dialog").showModal();
+  openPanel("recovery-dialog");
   const manual = tab === "manual";
   $("manual-panel").hidden = !manual; $("diagnostics-panel").hidden = manual;
   $("recovery-manual-tab").setAttribute("aria-selected",String(manual));
@@ -1131,28 +1171,109 @@ function openRecovery(tab = "manual") {
 $("recovery-manual-tab").onclick = () => openRecovery("manual");
 $("recovery-diagnostics-tab").onclick = () => openRecovery("diagnostics");
 $("open-recovery").onclick = () => openRecovery();
+$("open-diagnostics").onclick = () => openRecovery("diagnostics");
+$("project-picker").onclick = () => {
+  openPanel("workspace-dialog"); $("path-details").open = true;
+  $("workspace-entry").value = $("workspace-path").textContent;
+  $("workspace-switch-status").textContent = "";
+  void refreshWorkspaceViews(true);
+};
+$("workspace-switch").onclick = async () => {
+  const path = $("workspace-entry").value.trim();
+  if (!path || $("workspace-switch").disabled) return;
+  $("workspace-switch").disabled = true; $("workspace-switch-status").textContent = "正在切换项目…";
+  try {
+    await api("workspace/switch",{path});
+    archivedSession = null; newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
+    historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
+    clearReferences(); await connect(); $("workspace-dialog").close();
+  } catch (error) {$("workspace-switch-status").textContent = error.message;}
+  finally {$("workspace-switch").disabled = false;}
+};
+$("workspace-entry").addEventListener("keydown",event => {
+  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); $("workspace-switch").click();}
+});
+$("open-checkpoints").onclick = () => {openPanel("checkpoints-dialog"); void refreshWorkspaceViews(true);};
+$("new-session").onclick = async () => {
+  if ($("new-session").disabled) return;
+  if (bridge) await stop();
+  if (bridge) return;
+  archivedSession = null; $("return-live").hidden = true;
+  newSessionRequested = true; controls(); openConnection();
+};
 $("guide-connect").onclick = openConnection;
 $("open-trusted").onclick = async () => {
-  $("trusted-dialog").showModal();
+  openPanel("trusted-dialog");
   try {const reply = await api("trusted/discover"); renderAllowlistPresets(reply.commands || reply.discovered_commands || []);} catch (error) {$("allowlist-status").textContent = error.message;}
 };
 for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => button.closest("dialog").close();
 $("reject-feedback").addEventListener("input",controls);
 document.addEventListener("keydown",event => {
-  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || !ticket) return;
+  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || event.repeat || !ticket) return;
   if (ticket.tool === "remove" || ticket.destructive) {event.preventDefault(); return;}
   if (ticket.tool === "ask_user" || $("execute").disabled) return;
   const target = event.target;
   if (document.querySelector("dialog[open]") || target.matches("input,textarea,[contenteditable=true]") && !review.contains(target)) return;
   event.preventDefault(); void resolveTicket(true);
 });
-let theme = "system";
+document.addEventListener("keydown",event => {
+  if (event.isComposing || event.defaultPrevented || event.repeat) return;
+  const mod = event.metaKey || event.ctrlKey;
+  if (mod && event.key === "\\") {
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault(); $("toggle-menu").click(); return;
+  }
+  if (mod && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if ($("quick-dialog").open) $("quick-dialog").close();
+    else if (!document.querySelector("dialog[open]")) $("quick-dialog").showModal();
+    return;
+  }
+  if (event.key !== "Escape" || document.querySelector("dialog[open]") || document.body.classList.contains("drawer-open")) return;
+  if (policyConfirmation) {event.preventDefault(); policyConfirmation = false; controls(); field.focus(); return;}
+  if (!ticket || ticket.tool === "ask_user" || $("cancel").disabled) return;
+  const target = event.target;
+  if (target.matches("input,textarea,[contenteditable=true]") && !review.contains(target)) return;
+  event.preventDefault();
+  if (target === $("cancel")) void resolveTicket(false);
+  else {$("cancel").focus(); feedback("再按 Esc 拒绝此次操作");}
+});
+for (const button of document.querySelectorAll("[data-quick-action]")) button.onclick = () => {
+  $("quick-dialog").close();
+  const actions = {workspace:"project-picker",session:"new-session",theme:"theme-toggle",connection:"model-chip"};
+  $(actions[button.dataset.quickAction])?.click();
+};
+let inspectorText = "";
+document.addEventListener("desk:inspect",event => {
+  const data = event.detail;
+  if (!data || typeof data.text !== "string") return;
+  inspectorText = data.text; $("inspector-title").textContent = data.title || "完整内容";
+  // One plain-text node keeps a large diff readable without thousands of DOM rows.
+  $("inspector-content").textContent = ChatView.reviewText(inspectorText);
+  openPanel("inspector-dialog");
+});
+$("inspector-copy").onclick = () => void copyText(inspectorText);
+$("inspector-dialog").addEventListener("close",() => {inspectorText = ""; $("inspector-content").textContent = "";});
+document.addEventListener("desk:investigate",event => {
+  const text = event.detail?.text;
+  if (typeof text !== "string" || !text) return;
+  if (archivedSession) {feedback("请先返回当前对话，再追查报错"); return;}
+  if (field.value.trim()) {feedback("输入框中已有草稿，请先处理后再追查"); field.focus(); return;}
+  field.value = text; field.dispatchEvent(new Event("input")); field.focus();
+  feedback("已填入真实命令和报错，核对后发送给 Gemini");
+});
+let theme = "dark";
 try {const saved = localStorage.getItem("gemini-local-desk.theme"); if (["system","light","dark"].includes(saved)) theme = saved;} catch {}
 function applyTheme() {
   if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = theme;
   $("theme-toggle").textContent = {system:"跟随系统",light:"浅色模式",dark:"深色模式"}[theme];
 }
-$("theme-toggle").onclick = () => {theme = {system:"light",light:"dark",dark:"system"}[theme]; try {localStorage.setItem("gemini-local-desk.theme",theme);} catch {} applyTheme();};
+$("theme-toggle").onclick = () => {
+  const dark = theme === "dark" || theme === "system" && matchMedia("(prefers-color-scheme:dark)").matches;
+  theme = dark ? "light" : "dark";
+  try {localStorage.setItem("gemini-local-desk.theme",theme);} catch {}
+  applyTheme();
+};
 applyTheme();
 function railButton(label, subtitle, action) {
   const button = document.createElement("button"), text = document.createElement("span"); button.type = "button"; text.textContent = label; button.append(text);
@@ -1172,12 +1293,16 @@ async function refreshWorkspaceViews(force = false) {
         for (const item of info.workspaces || []) {
           if (item.current) continue;
           workspaces.append(railButton(item.name,item.path,async () => {
-            try {await api("workspace/switch",{path:item.path}); archivedSession = null; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect();}
+            try {await api("workspace/switch",{path:item.path}); archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); $("workspace-dialog").close();}
             catch (error) {feedback(error.message);}
           }));
         }
         for (const item of info.sessions || []) {
-          const button = railButton(item.title || "项目会话",item.parent_id ? "续接自上一场会话" : "已保存在本机",async () => {
+          const current = item.id === info.current_session;
+          const origin = {mac:"Mac App",web:"网页扩展",manual:"手动传递"}[item.kind] || "本机会话";
+          const subtitle = origin + (current ? " · 当前会话" : " · 已保存在本机") + (item.parent_id ? " · 续接" : "");
+          const button = railButton(item.title || "项目会话",subtitle,async () => {
+            if (current) {await $("return-live").onclick(); closeDrawer(); return;}
             try {const history = await api("sessions/history",{id:item.id}); archivedSession = item.id; historyData = {...history,can_send:false,state:"archived"}; $("return-live").hidden = false; renderChat(); closeDrawer();}
             catch (error) {feedback(error.message);}
           });
@@ -1194,7 +1319,7 @@ async function refreshWorkspaceViews(force = false) {
         for (const change of info.changes || []) {
           const button = railButton(change.path,`+${change.added || 0} −${change.removed || 0}`,() => {
             const row = [...$("messages").querySelectorAll("[data-undo-checkpoint]")].find(button => button.dataset.undoCheckpoint === change.checkpoint_id)?.closest("article");
-            if (row) {const group = row.closest(".readonly-group"); if (group) group.open = true; row.querySelector("details").open = true; row.scrollIntoView({block:"center"}); closeDrawer();} else void undoChange(change.checkpoint_id);
+            if (row) {$("checkpoints-dialog").close(); const group = row.closest(".readonly-group"); if (group) group.open = true; row.querySelector("details").open = true; row.scrollIntoView({block:"center"}); row.querySelector("summary")?.focus({preventScroll:true}); closeDrawer();} else void undoChange(change.checkpoint_id);
           }); box.append(button);
         }
         if (!box.childElementCount) {const hint = document.createElement("p"); hint.className = "side-hint"; hint.textContent = "本轮没有未撤销的文件修改"; box.append(hint);}
@@ -1215,7 +1340,7 @@ async function undoChange(id) {
     const result = await api(id ? "checkpoints/undo" : "checkpoints/undo_all",id ? {id} : {});
     if (result.status === "conflict") {
       undoPreview = result.preview_id; $("undo-title").textContent = result.title || "文件已有新改动";
-      ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = ""; $("undo-dialog").showModal(); return false;
+      ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = ""; openPanel("undo-dialog"); return false;
     }
     feedback("已撤销修改，下次提问会同步本机状态"); void refreshWorkspaceViews(true); return true;
   } catch (error) {feedback(error.message); return false;}

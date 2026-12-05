@@ -149,12 +149,15 @@ class V2ApprovalTests(unittest.TestCase):
         self.api("policy", mode="write")
         changed = self.apply("write", path="new.txt", content="agent")
         self.ready()
+        self.assertEqual(self.api("overview")["pending_reverts"], 0)
         response = self.api("checkpoints/undo", id=changed["checkpoint_id"])
         self.assertIn(response["status"], ("undone", "reverted"))
+        self.assertEqual(self.api("overview")["pending_reverts"], 1)
         self.api("chat/send", bridge=self.bridge, id="followup-one", text="继续")
         first = self.peer("status")["outbound"]["text"]
         self.assertIn("reverted_files", first)
         self.assertIn("new.txt", first)
+        self.assertEqual(self.api("overview")["pending_reverts"], 0)
         self.peer("delivered", id="followup-one")
         self.peer("answer", id="followup-one", text="已核对。")
         raw = "  保留原话\n "
