@@ -92,7 +92,7 @@ The interior of the bird should be fully opaque, one flat vermilion #E84A3A fill
 - XML 解析了两枚候选 SVG 与当前标志副本，并在真实 Chrome 中成功解码。
 - 独立 Chrome 会话检查桌面 1440 × 960 与窄屏 390 × 844，逐项查看深浅主题的 16 / 24 / 32 / 64 / 256px 图形和 48px 顶栏。最终 PNG 在这些尺寸下没有可见散点、底板或底雾。
 - 检查页面无横向溢出，所有图片可解码，不请求外部资源；单选可通过方向键切换，键盘焦点可见，减少动态效果设置生效。
-- 品牌页面检查使用独立 Chrome 环境，不接入真实 Gemini 聊天。工作台已采用与精修 PNG 相同内容的 `brand.png`；尚未推送或发布。
+- 品牌页面检查使用独立 Chrome 环境，不接入真实 Gemini 聊天。工作台已采用与精修 PNG 相同内容的 `brand.png`；随工作台 2.1.0 分发。
 
 页面可双击 `index.html` 离线打开，也可在仓库根目录运行：
 

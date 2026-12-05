@@ -864,7 +864,11 @@ async function changePolicy(e) {
   await setPolicy(e.target.value);
 }
 $("policy-confirm-accept").onclick = () => {confirmedAuto = true; void setPolicy("all");};
-$("policy-confirm-cancel").onclick = () => {policyConfirmation = false; controls(); $("policy-mobile").checkVisibility() ? $("policy-mobile").focus() : document.querySelector("input[name=policy]:checked").focus();};
+$("policy-confirm-cancel").onclick = () => {
+  policyConfirmation = false; controls();
+  const mobile = $("policy-mobile");
+  (mobile.getClientRects().length ? mobile : document.querySelector("input[name=policy]:checked")).focus();
+};
 $("policy-reset").onclick = () => void setPolicy("ask");
 $("policy-options").addEventListener("change",changePolicy); $("policy-mobile").addEventListener("change",changePolicy);
 $("git-policy").addEventListener("change",async e => {

@@ -115,6 +115,11 @@ server.serve_forever()
     await page.locator('input[name="policy"][value="all"]').focus();await page.keyboard.press('Space');
     await page.locator('#policy-confirm').waitFor();
     assert.notEqual((await api('overview')).mode,'all');
+    await page.locator('#policy-confirm-cancel').click();
+    assert.notEqual((await api('overview')).mode,'all');
+    assert(await page.evaluate(()=>document.activeElement.matches('input[name="policy"]:checked')),'Cancelling confirmation returns focus to the active policy');
+    await page.locator('input[name="policy"][value="all"]').focus();await page.keyboard.press('Space');
+    await page.locator('#policy-confirm').waitFor();
     await page.locator('#policy-confirm-accept').click();
     await page.waitForFunction(()=>document.querySelector('input[name="policy"][value="all"]').checked&&document.querySelector('#policy-confirm').hidden);
     await page.locator('#policy-banner').waitFor();assert.match(await page.locator('#policy-banner-text').textContent(),/授权|白名单|受信任/);
