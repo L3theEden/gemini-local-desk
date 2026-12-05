@@ -159,9 +159,11 @@ class WorkspaceTests(unittest.TestCase):
         with journal.path.open("ab") as stream:
             stream.write(("[" * 1500 + "0" + "]" * 1500 + "\n").encode())
             stream.write(b'{"event":"archived","updated_at":1e308}\n')
+            stream.write(b'{"event":"message","row":{"id":"damaged","role":"assistant","text":"\\ud800"}}\n')
         journal.record({"id": "m1", "role": "user", "text": "valid"})
         loaded = self.store.history(journal.id)
-        self.assertEqual(loaded["messages"][0]["text"], "valid")
+        self.assertEqual(loaded["messages"][-1]["text"], "valid")
+        json.dumps(loaded, ensure_ascii=False).encode("utf-8")
         self.assertLess(loaded["session"]["updated_at"], 253402300799)
         self.assertTrue(loaded["warning"])
 

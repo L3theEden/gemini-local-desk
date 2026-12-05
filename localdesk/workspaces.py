@@ -125,6 +125,10 @@ def stored_row(row):
     fields = {"id", "role", "text", "state", "tool", "title", "detail", "result", "delivery",
               "text_truncated", "detail_truncated", "result_truncated", "tool_name", "command_error", "tool_error"}
     clean = {key: value for key, value in row.items() if key in fields and isinstance(value, (str, bool, int, float))}
+    # A hand-edited/damaged local JSONL file can contain lone JSON Unicode
+    # surrogates. Repair display-only strings before they reach HTTP UTF-8.
+    clean = {key: value.encode("utf-8", errors="replace").decode("utf-8") if isinstance(value, str) else value
+             for key, value in clean.items()}
     if clean.get("role") == "tool":
         for field in ("detail", "command_error", "tool_error"):
             if isinstance(clean.get(field), str):
