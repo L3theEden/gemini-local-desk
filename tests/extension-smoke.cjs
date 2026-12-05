@@ -296,7 +296,7 @@ async function smoke() {
   const tasks = path.join(base, "tasks.json");
   fs.writeFileSync(path.join(workspace,"print-example.py"),"print(" + JSON.stringify(exampleData) + ")\n");
   fs.writeFileSync(tasks, JSON.stringify({record:[python,"print-example.py"]}));
-  const child = spawn(python, ["-m", "localdesk", "--no-browser", workspace, "--tasks", tasks], { cwd: repo });
+  const child = spawn(python, ["-m", "localdesk", "--no-browser", workspace, "--tasks", tasks], { cwd: repo, env:{...process.env,HOME:base,USERPROFILE:base} });
   let context;
   try {
     const url = await serverUrl(child);
