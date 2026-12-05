@@ -167,6 +167,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertLess(loaded["session"]["updated_at"], 253402300799)
         self.assertTrue(loaded["warning"])
 
+    def test_session_list_reuses_only_unchanged_private_file_metadata(self):
+        journal = self.store.begin_session("web")
+        journal.record({"id": "m1", "role": "user", "text": "first"})
+        self.store.overview()
+        with patch.object(self.store, "_load", wraps=self.store._load) as read:
+            self.assertEqual(self.store.overview()["sessions"][0]["title"], "first")
+            self.assertEqual(read.call_count, 0)
+            journal.record({"id": "m1", "role": "user", "text": "changed"})
+            self.assertEqual(self.store.overview()["sessions"][0]["title"], "changed")
+            self.assertEqual(read.call_count, 1)
+            if os.name == "posix":
+                journal.path.chmod(0o644)
+                self.assertEqual(self.store.overview()["sessions"], [])
+                self.assertTrue(self.store.warning)
+
     def test_reference_wire_text_does_not_replace_visible_user_message(self):
         from localdesk.relay import Bridge
         bridge = Bridge("web")

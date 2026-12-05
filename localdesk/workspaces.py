@@ -204,6 +204,7 @@ class WorkspaceStore:
         self.data_dir = Path(data_dir) if data_dir is not None else Path.home() / ".gemini-local-desk"
         self.warning = None
         self._active_ids = set()
+        self._meta_cache = {}
         self.open_workspace(root)
 
     def _ensure(self, workspace_dir=None):
@@ -332,7 +333,18 @@ class WorkspaceStore:
             self._ensure()
             for path in self.sessions_dir.glob("*.jsonl"):
                 try:
-                    meta, _ = self._load(path.stem)
+                    info = path.lstat()
+                    if not _trusted(info):
+                        raise ValueError("本机会话文件不安全。")
+                    signature = (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                                 getattr(info, "st_uid", None), info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    cached = self._meta_cache.get(str(path))
+                    if cached and cached[0] == signature:
+                        meta = dict(cached[1])
+                        meta["archived"] = meta["archived"] or path.stem not in self._active_ids
+                    else:
+                        meta, _ = self._load(path.stem)
+                        self._meta_cache[str(path)] = signature, dict(meta)
                     sessions.append(meta)
                 except (ValueError, OSError):
                     self.warning = _WARNING
@@ -352,6 +364,7 @@ class WorkspaceStore:
                 path = self.sessions_dir / (item["id"] + ".jsonl")
                 if _trusted(path.lstat()):
                     path.unlink()
+                    self._meta_cache.pop(str(path), None)
                     excess -= 1
             except OSError:
                 self.warning = _WARNING
