@@ -123,6 +123,10 @@ class Checkpoints:
                  "paths": list(cp.before), "undone": cp.undone}
                 for cp in self.records.values()]
 
+    def usage(self):
+        return {"used_bytes": self.used, "budget_bytes": self.budget,
+                "count": len(self.records), "max_count": MAX_CHECKPOINTS}
+
     def changed_files(self):
         result = []
         for path, first in self.baseline.items():

@@ -81,7 +81,8 @@ class WorkbenchFeatures:
             if route == "/api/workspace/suggest":
                 return attachments.suggest(self.engine, body["query"])
             if route == "/api/checkpoints":
-                return {"changes": self.engine.changed_files(), "checkpoints": self.engine.checkpoint_overview()}
+                return {"changes": self.engine.changed_files(), "checkpoints": self.engine.checkpoint_overview(),
+                        "usage": self.engine.checkpoint_usage()}
             if route == "/api/handoff/preview":
                 return self._handoff_summary(body.get("next_goal", ""))
         raise RequestError(404, "未知接口。")

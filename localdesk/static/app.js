@@ -1433,6 +1433,13 @@ async function refreshWorkspaceViews(force = false) {
     }
     if (results[1].status === "fulfilled") {
       const info = results[1].value, box = $("changed-files"), signature = JSON.stringify(info);
+      if (info.usage) {
+        const mib = value => (value / (1024 * 1024)).toFixed(1);
+        const meter = $("checkpoint-usage");
+        meter.hidden = !(info.usage.count || info.usage.used_bytes);
+        meter.textContent = "快照用量 " + mib(info.usage.used_bytes) + " / " + mib(info.usage.budget_bytes)
+          + " MiB · " + info.usage.count + " / " + info.usage.max_count + " 项，用完后本会话不能再修改文件。";
+      }
       if (box.dataset.signature !== signature) {
         box.dataset.signature = signature; box.replaceChildren();
         for (const change of info.changes || []) {
