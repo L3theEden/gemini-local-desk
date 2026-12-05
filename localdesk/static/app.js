@@ -1139,7 +1139,9 @@ $("open-trusted").onclick = async () => {
 for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => button.closest("dialog").close();
 $("reject-feedback").addEventListener("input",controls);
 document.addEventListener("keydown",event => {
-  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || !ticket || ticket.tool === "remove" || ticket.destructive || ticket.tool === "ask_user" || $("execute").disabled) return;
+  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || !ticket) return;
+  if (ticket.tool === "remove" || ticket.destructive) {event.preventDefault(); return;}
+  if (ticket.tool === "ask_user" || $("execute").disabled) return;
   const target = event.target;
   if (document.querySelector("dialog[open]") || target.matches("input,textarea,[contenteditable=true]") && !review.contains(target)) return;
   event.preventDefault(); void resolveTicket(true);

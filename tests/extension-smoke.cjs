@@ -266,6 +266,15 @@ async function openAction(cdp, id, page, context) {
       await delay(50);
     }
     assert(complete,"One-button popup action failed: "+action+" "+(expectedFeedback || ""));
+    if (action === 'start' && !expectFailure) {
+      const worker = context.serviceWorkers().find(worker=>worker.url().endsWith('/worker.js'));
+      let returned = false;
+      for (let attempt=0; attempt<100 && !returned; attempt++) {
+        returned = await worker.evaluate(async()=>{const {desk}=await chrome.storage.session.get('desk'); const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true}); return tab?.id===desk?.tabId;});
+        if (!returned) await delay(30);
+      }
+      assert(returned,'Successful binding must focus the Desk tab');
+    }
     return () => cdp.send("Target.closeTarget",{targetId:target.targetId}).catch(()=>{});
   };
 }
