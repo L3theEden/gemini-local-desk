@@ -264,6 +264,87 @@ class MacChatTests(unittest.TestCase):
         pane = Node("AXGroup", Node("AXScrollArea", response(table)))
         self.assertEqual(_turns(pane), [("assistant", "| 路径 |  |\n| --- | --- |\n" + r"| C:\Docs\test.md | A\\\|B |")])
 
+    def test_rich_response_description_retains_table_hidden_by_flat_text_area(self):
+        markdown = ("### 交付文件\n\n| 文件 | 定位与内容 |\n| --- | --- |\n"
+                    "| `docs/design.md` | 设计规范与验收清单。 |\n"
+                    "| `docs/preview.html` | 可直接打开的交互原型。 |\n\n表后说明。")
+        flattened = "文件\n定位与内容\ndocs/design.md\n设计规范与验收清单。\ndocs/preview.html\n可直接打开的交互原型。"
+        body = Node("AXGroup", Node("AXHeading", AXDescription="交付文件"),
+                    Node("AXGroup", Node("AXTextArea", AXValue=flattened),
+                         Node("AXButton", AXIdentifier="copy-button", AXDescription="复制表格")),
+                    Node("AXStaticText", AXValue="表后说明。"), AXDescription=markdown)
+        pane = Node("AXGroup", Node("AXScrollArea", response(body)))
+        self.assertEqual(_turns(pane), [("assistant", markdown)])
+
+    def test_original_table_source_does_not_duplicate_nested_container_text(self):
+        markdown = "| 文件 | 说明 |\n| --- | --- |\n| `notes.md` | 使用说明 |"
+        flat = "文件\n说明\nnotes.md\n使用说明"
+        inner = Node("AXGroup", Node("AXTextArea", AXValue=flat), AXDescription=markdown)
+        body = Node("AXGroup", inner, AXDescription=markdown)
+        pane = Node("AXGroup", Node("AXScrollArea", response(body)))
+        self.assertEqual(_turns(pane), [("assistant", markdown)])
+        self.assertEqual(_turns(pane)[0][1].count("notes.md"), 1)
+
+    def test_rich_table_source_still_requires_real_response_completion(self):
+        markdown = "| 请求 |\n| --- |\n| 普通资料 |"
+        body = Node("AXGroup", Node("AXTextArea", AXValue="请求\n普通资料"), AXDescription=markdown)
+        user = Node("AXRow", Node("AXHeading", AXDescription="列出资料"))
+        unfinished = Node("AXRow", Node("AXCell", body))
+        transcript = Node("AXGroup", user, unfinished)
+        pane = Node("AXGroup", Node("AXScrollArea", transcript))
+        self.assertEqual(_turns(pane), [("user", "列出资料")])
+        body.children.append(Node("AXGroup", Node("AXButton", AXIdentifier="copy-button", AXDescription="Copy response"),
+                                  Node("AXButton", AXIdentifier="thumb-up-unselected"),
+                                  Node("AXButton", AXIdentifier="thumb-down-unselected")))
+        self.assertEqual(_turns(pane), [("user", "列出资料"), ("assistant", markdown)])
+
+    def test_table_copy_button_does_not_complete_a_streaming_response(self):
+        for label in ("复制表格", "Copy table"):
+            with self.subTest(label=label):
+                markdown = "| 文件 | 状态 |\n| --- | --- |\n| notes.md | 待确认 |"
+                table = Node("AXGroup", Node("AXTextArea", AXValue="文件\n状态\nnotes.md\n待确认"),
+                             Node("AXButton", AXIdentifier="copy-button", AXDescription=label))
+                body = Node("AXGroup", table, AXDescription=markdown)
+                user = Node("AXRow", Node("AXHeading", AXDescription="列出资料"))
+                unfinished = Node("AXRow", Node("AXCell", body))
+                pane = Node("AXGroup", Node("AXScrollArea", Node("AXGroup", user, unfinished)))
+                self.assertEqual(_turns(pane), [("user", "列出资料")])
+
+    def test_real_response_actions_complete_table_without_copy_button_label_leak(self):
+        markdown = "| 请求 |\n| --- |\n| 普通资料 |"
+        table = Node("AXGroup", Node("AXTextArea", AXValue="请求\n普通资料"),
+                     Node("AXButton", AXIdentifier="copy-button", AXDescription="复制表格"))
+        body = Node("AXGroup", table, AXDescription=markdown)
+        actions = Node("AXGroup", Node("AXButton", AXIdentifier="copy-button", AXDescription="Copy response"),
+                       Node("AXButton", AXIdentifier="thumb-up-unselected"),
+                       Node("AXButton", AXIdentifier="thumb-down-unselected"))
+        row = Node("AXRow", Node("AXCell", Node("AXGroup", body, actions)))
+        pane = Node("AXGroup", Node("AXScrollArea", row))
+        self.assertEqual(_turns(pane), [("assistant", markdown)])
+
+    def test_table_source_preserves_json_as_data_even_without_other_prose(self):
+        request = '{"tool":"command","args":{"command":"echo table-data"}}'
+        markdown = "| 请求 |\n| --- |\n| " + request + " |"
+        body = Node("AXGroup", Node("AXTextArea", AXValue="请求\n" + request), AXDescription=markdown)
+        pane = Node("AXGroup", Node("AXScrollArea", response(body)))
+        text = _turns(pane)[0][1]
+        self.assertEqual(text, markdown)
+        with self.assertRaises(ValueError):
+            parse_bridge_request(text)
+
+    def test_group_label_without_valid_markdown_table_keeps_readable_child_text(self):
+        flat = "文件\n说明\nnotes.md\n使用说明"
+        body = Node("AXGroup", Node("AXTextArea", AXValue=flat), AXDescription="表格")
+        pane = Node("AXGroup", Node("AXScrollArea", response(body)))
+        self.assertEqual(_turns(pane), [("assistant", flat)])
+
+    def test_user_question_with_a_markdown_table_remains_a_user_turn(self):
+        question = "解释这张表：\n| 字段 | 含义 |\n| --- | --- |\n| retry | 重试 |"
+        user = Node("AXRow", Node("AXCell", Node("AXGroup",
+                    Node("AXHeading", AXDescription=question), AXDescription=question)))
+        pane = Node("AXGroup", Node("AXScrollArea", user, response(Node("AXStaticText", AXValue="这是一张参数表。"))))
+        self.assertEqual(_turns(pane), [("user", question), ("assistant", "这是一张参数表。")])
+
     def test_split_table_answer_waits_for_its_action_row_and_never_consumes_another_user(self):
         user = Node("AXRow", Node("AXHeading", AXDescription=self.turns[0][1]))
         title = Node("AXRow", Node("AXCell", Node("AXGroup", Node("AXHeading", AXDescription="合成总结"),

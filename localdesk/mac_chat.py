@@ -113,6 +113,40 @@ def _table_text(table):
     return "\n".join("| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in values)
 
 
+def _table_source(node):
+    """Newer Gemini views keep Markdown on a group and flatten its child table."""
+    if node.text("AXRole") != "AXGroup":
+        return ""
+    source = node.text("AXDescription")
+    lines = source.splitlines()
+    for index, line in enumerate(lines):
+        if not index or "|" not in line or "|" not in lines[index - 1]:
+            continue
+        cells = line.strip().strip("|").split("|")
+        if cells and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in cells):
+            # A user bubble can expose the same Markdown on its heading and
+            # enclosing group. It must still be classified as a user turn.
+            if any(child.text("AXRole") == "AXHeading" and
+                   (child.text("AXDescription") or child.text("AXValue")) == source
+                   for child in _descendants(node, {"AXGroup", "AXCell", "AXScrollArea"})):
+                return ""
+            return source
+    return ""
+
+
+def _response_actions(children):
+    """Table-copy and response-copy share an identifier in the native app."""
+    buttons = [child for child in children if child.text("AXRole") == "AXButton"]
+    has_feedback = any(child.text("AXIdentifier") in {"thumb-up-unselected", "thumb-down-unselected"}
+                       for child in buttons)
+    for child in buttons:
+        if child.text("AXIdentifier") == "copy-button":
+            label = (child.text("AXDescription") or child.text("AXTitle") or child.text("AXHelp")).casefold()
+            if has_feedback or not label or label in {"copy response", "复制回答", "複製回答", "复制回复", "複製回覆"}:
+                return True
+    return False
+
+
 def _passive_tail(row, footer_labels):
     """Only the native blank cell and known disclaimer are idle after a completed reply."""
     def texts(node):
@@ -149,9 +183,24 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
         parts, headings = [], []
         complete = model_content = False
 
-        def visit(node):
+        def visit(node, *, source_only=False):
             nonlocal complete, model_content
             role = node.text("AXRole")
+            source = "" if source_only else _table_source(node)
+            if source:
+                model_content = True
+                parts.append(source)
+                # Only inspect controls below the authoritative source. Reading
+                # child text as well duplicates prose and loses table columns.
+                source_only = True
+            if source_only:
+                if role in {"AXRow", "AXCell", "AXGroup", "AXScrollArea", "AXTable"}:
+                    children = node.children
+                    if role == "AXGroup" and _response_actions(children):
+                        complete = True
+                    for child in children:
+                        visit(child, source_only=True)
+                return
             if role == "AXTable":
                 model_content = True
                 parts.append(_table_text(node))
@@ -168,8 +217,7 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
                 return
             if role in {"AXRow", "AXCell", "AXGroup", "AXScrollArea"}:
                 children = node.children
-                if role == "AXGroup" and any(c.text("AXIdentifier") == "copy-button" and c.text("AXRole") == "AXButton"
-                                             for c in children):
+                if role == "AXGroup" and _response_actions(children):
                     complete = True
                     # The real action bar contains buttons only. If Gemini places
                     # it beside the answer in the same group, keep the answer.
