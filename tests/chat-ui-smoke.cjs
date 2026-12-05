@@ -9,13 +9,40 @@ const {createInterface} = require("node:readline");
 const {setTimeout: delay} = require("node:timers/promises");
 const {chromium} = require("playwright");
 
+async function revealTool(locator) {
+  await locator.waitFor({state:"attached"});
+  const group = locator.locator("xpath=ancestor::details[contains(@class,'readonly-group')]");
+  if (await group.count() && await group.getAttribute("open") === null) await group.locator(":scope > summary").click();
+}
+async function closePanel(page, id) {
+  const dialog = page.locator("#" + id);
+  if (await dialog.isVisible()) await dialog.locator("[data-close-dialog]").first().click();
+}
+async function openPanel(page, kind) {
+  const id = kind + "-dialog";
+  for (const other of ["connection-dialog","trusted-dialog","recovery-dialog"]) if (other !== id) await closePanel(page,other);
+  if (await page.locator("#" + id).isVisible()) return;
+  const trigger = page.locator(kind === "connection" ? "#model-chip" : "#open-" + kind);
+  if (!await trigger.isVisible()) await page.locator("#toggle-menu").click();
+  await trigger.click();
+}
+async function openManual(page) {
+  await openPanel(page,"recovery");
+  await page.locator("#recovery-manual-tab").click();
+}
+async function manualDraft(page, text) {
+  await openManual(page); await page.locator("#desk-request").fill(text);
+}
 async function downloadDiagnostics(page, button) {
+  const opened = !await button.isVisible();
+  if (opened) {await openPanel(page,"recovery"); await page.locator("#recovery-diagnostics-tab").click();}
   const pending = page.waitForEvent("download");
   await button.click();
   const download = await pending;
   assert.match(download.suggestedFilename(),/^gemini-local-desk-diagnostics-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.json$/);
   const text = fs.readFileSync(await download.path(),"utf8");
   await download.delete();
+  if (opened) await closePanel(page,"recovery-dialog");
   return {text, report:JSON.parse(text)};
 }
 
@@ -105,11 +132,11 @@ server.serve_forever()
     const fromBanner = banner.getByRole("button",{name:"接回原聊天"}), fromPanel = panel.getByRole("button",{name:"接回原聊天"});
     await page.locator("#messages").getByText(original,{exact:true}).waitFor();
     const legacy = page.locator('[data-message-id="legacy-list"]');
-    await legacy.getByText("工具回执 · 查看原文",{exact:true}).click();
+    await revealTool(legacy); await legacy.getByText("工具回执 · 查看原文",{exact:true}).click();
     assert.equal(await legacy.locator("pre").textContent(),legacyResult);
     assert.equal(await page.locator("#connection").getAttribute("data-state"),"ok");
     await page.getByText(/这条回复含有只能在 Gemini Mac App 中查看的内容/).waitFor();
-    await fromPanel.waitFor(); await fromBanner.waitFor();
+    await openPanel(page,"connection"); await fromPanel.waitFor(); await closePanel(page,"connection-dialog"); await fromBanner.waitFor();
     const afterFailure = await downloadDiagnostics(page,banner.getByRole("button",{name:"导出诊断信息"}));
     assert.equal(afterFailure.report.scope,"session");
     for (const secret of [original,"测试会话已离开原窗口。",new URL(address).hash.slice(1)]) {
@@ -120,7 +147,8 @@ server.serve_forever()
     assert.deepEqual(resumes,[]); assert.deepEqual(sends,[]);
     await fromBanner.click(); await banner.getByRole("status").filter({hasText:"请先回到原聊天并等候生成结束。"}).waitFor();
     assert.deepEqual(resumes,[{bridge:initialId}]); assert.equal(await input.inputValue(),"保留我的追问");
-    await fromPanel.click(); await panel.getByRole("status").filter({hasText:"找不到首条消息时，可用配对码连接"}).waitFor();
+    await openPanel(page,"connection"); await fromPanel.click(); await panel.getByRole("status").filter({hasText:"找不到首条消息时，可用配对码连接"}).waitFor();
+    await closePanel(page,"connection-dialog");
     await page.setViewportSize({width:390,height:760});
     await banner.getByRole("button",{name:"用配对码连接当前聊天"}).click();
     const mobileDialog = page.getByRole("dialog",{name:"用配对码连接当前聊天"});
@@ -138,34 +166,36 @@ server.serve_forever()
     assert(await page.locator('[data-tool="list"] .tool-card[open]').last().isVisible());
     assert(!await page.locator("#main").evaluate(el=>el.inert));
     await page.setViewportSize({width:1280,height:800});
-    await page.locator("#setup-manual").click();
-    await page.locator("#desk-request").fill('{"tool":"write","args":{"path":"unapproved.md","content":"保留草稿"}}');
+    await openPanel(page,"connection"); await page.locator("#setup-manual").click();
+    await manualDraft(page,'{"tool":"write","args":{"path":"unapproved.md","content":"保留草稿"}}');
     await page.locator("#desk-preview").click(); await page.getByText("确认手动请求",{exact:true}).waitFor();
     assert(!fs.existsSync(path.join(project,"unapproved.md")));
+    await openPanel(page,"connection");
     const submitted = page.waitForRequest("**/api/bridge/resume"); await fromPanel.click(); await submitted;
     assert(await fromPanel.isDisabled()); assert(await fromBanner.isDisabled());
     await panel.getByRole("status").filter({hasText:"正在核对原聊天窗口"}).waitFor();
     await page.evaluate(()=>{document.getElementById("mac-resume").click();document.getElementById("error-resume").click();});
     assert.equal(resumes.length,3); release();
     await page.locator("#bridge-stop").waitFor(); await banner.waitFor({state:"hidden"}); assert.deepEqual(sends,[]);
+    await closePanel(page,"connection-dialog");
     await page.getByText("确认手动请求",{exact:true}).waitFor(); await page.locator("#cancel").click();
     assert(!fs.existsSync(path.join(project,"unapproved.md")));
     assert.equal(await input.inputValue(),"保留我的追问");
     await page.locator("#send-message").click();
     await page.locator("#messages").getByText("保留我的追问",{exact:true}).waitFor();
     assert.notEqual(resumedId,initialId); assert.equal(sends.length,1); assert.equal(sends[0].bridge,resumedId);
-    await page.locator("#bridge-stop").click(); await fromPanel.waitFor(); assert(!await banner.isVisible());
-    await page.reload(); await fromPanel.waitFor(); assert.equal(resumes.length,3);
+    await openPanel(page,"connection"); await page.locator("#bridge-stop").click(); await fromPanel.waitFor(); assert(!await banner.isVisible());
+    await page.reload(); await openPanel(page,"connection"); await fromPanel.waitFor(); assert.equal(resumes.length,3);
     await fromPanel.click(); await page.locator("#bridge-stop").waitFor();
     await page.locator("#notice").waitFor({state:"hidden"});
     await page.locator("#messages").getByText(original,{exact:true}).waitFor();
     assert.deepEqual(resumes,[{bridge:initialId},{bridge:initialId},{bridge:initialId},{bridge:resumedId}]); assert.equal(sends.length,1);
-    await page.locator("#bridge-stop").click(); await page.reload(); await page.locator("#mac-pair").waitFor();
+    await page.locator("#bridge-stop").click(); await page.reload(); await openPanel(page,"connection"); await page.locator("#mac-pair").waitFor();
     assert(!await fromPanel.isVisible(),"A fresh page offers code pairing even without a resumable Mac bookmark");
     await page.locator("#source-help").getByText(/已有 Mac App 聊天可用配对码接入/).waitFor();
     // No code is generated during polling and no text is sent by the Desk.
     assert.equal(pairBegins.length,1);
-    await input.fill("配对时也保留的草稿"); await page.locator("#mac-pair").click();
+    await closePanel(page,"connection-dialog"); await input.fill("配对时也保留的草稿"); await openPanel(page,"connection"); await page.locator("#mac-pair").click();
     const dialog = page.getByRole("dialog",{name:"用配对码连接当前聊天"});
     const finish = dialog.getByRole("button",{name:"完成配对"});
     await dialog.getByRole("button",{name:"复制配对消息"}).click();
@@ -182,7 +212,7 @@ server.serve_forever()
     assert.notEqual(await dialog.getByLabel("配对消息",{exact:true}).inputValue(),oldPrompt);
     await finish.click(); await dialog.getByRole("status").filter({hasText:"核对同一次连接"}).waitFor();
     assert.equal(pairFinishes.length,4); await finish.click(); await dialog.waitFor({state:"hidden"});
-    await page.locator("#bridge-stop").waitFor(); assert.equal(await input.inputValue(),"配对时也保留的草稿");
+    await openPanel(page,"connection"); await page.locator("#bridge-stop").waitFor(); assert.equal(await input.inputValue(),"配对时也保留的草稿");
     assert.deepEqual(pairBegins,[{},{},{},{replace:pairFinishes[2].id}]); assert.deepEqual(pairFinishes[1],pairFinishes[2]);
     assert.notEqual(pairFinishes[2].id,pairFinishes[3].id); assert.deepEqual(pairFinishes[3],pairFinishes[4]);
     assert.equal(sends.length,1);
@@ -228,6 +258,7 @@ async function run() {
     };
     browser = await chromium.launch({channel:"chrome"});
     const page = await browser.newPage({viewport:{width:1280, height:800}});
+    await page.addLocatorHandler(page.locator('.readonly-group:not([open])').first(),async group => {await group.locator(':scope > summary').click();},{noWaitAfter:true});
     const errors = [];
     const localPreviews = [];
     const questionSubmits = [];
@@ -294,10 +325,13 @@ async function run() {
       assert.fail("The tool did not finish after the approval decision: " + id);
     }
     await peer("answer", {id:(await peer("status")).question_id, text:"协议已就绪"});
+    await api("policy",{mode:"ask"});
     const input = page.locator("#opening-question");
     const feed = page.locator("#messages");
     await page.waitForFunction(() => !document.getElementById("bridge-live").hidden);
-    assert.deepEqual((await api("overview",{})).allowlist,[], "A new workspace starts with no automatically approved commands");
+    const legacyRule = (await api("overview",{})).allowlist.find(rule=>rule.source === "legacy_task");
+    assert(legacyRule && legacyRule.alias === "check", "Legacy --tasks maps to a visible session-scoped trusted command");
+    assert.deepEqual((await api("overview",{})).allowlist.filter(rule=>rule.source !== "legacy_task"),[]);
     async function ask(text) {
       await input.fill(text);
       await page.waitForFunction(() => !document.getElementById("send-message").disabled);
@@ -369,7 +403,7 @@ async function run() {
     assert.equal(batch.tool,"read");
     assert.deepEqual(batch.files.map(file=>file.path),["notes.md","absent.md"]);
     const batchCard = feed.locator('[data-tool="read"] .tool-card').filter({hasText:"批量读取"});
-    await batchCard.locator(":scope > summary").click();
+    await revealTool(batchCard); await batchCard.locator(":scope > summary").click();
     await batchCard.getByText("notes.md · 第 1 行起",{exact:true}).click();
     await batchCard.locator("pre").filter({hasText:"待校准"}).waitFor();
     await batchCard.getByText("absent.md · 未读取",{exact:true}).waitFor();
@@ -399,7 +433,7 @@ async function run() {
     assert.equal(await feed.locator("pre code").filter({hasText:"已校准"}).count(), 1);
 
     const second = await ask("运行 check");
-    await peer("request", {id:"run-1", text:JSON.stringify({tool:"run",args:{task:"check"}})});
+    await peer("request", {id:"run-1", text:JSON.stringify({tool:"command",args:{command:legacyRule.command}})});
     await page.locator("#execute").click();
     const done = await completedTool("run-1");
     const result = JSON.parse(done.reply).result;
@@ -408,11 +442,12 @@ async function run() {
     await peer("ack", {id:"run-1"});
     await peer("answer", {id:second, text:"检查退出码为 3。请查看输出。"});
     await feed.getByText("检查退出码为 3。请查看输出。", {exact:true}).waitFor();
-    const failed = (await api("chat/history", {})).messages.find(m => m.tool === "run");
+    const failed = (await api("chat/history", {})).messages.find(m => m.tool === "command");
     assert.equal(failed.state, "error");
     const commandCard = feed.locator("details.tool-card").filter({hasText:"退出码 3"});
     await commandCard.locator("summary").click();
     await commandCard.getByText("calibration missing", {exact:true}).waitFor();
+    await api("allowlist/remove",{entry:legacyRule.command,cwd:"."});
 
     // Run a project-owned fixture with all four command outcomes. The subprocess
     // writes markers only under the temporary project.
@@ -450,12 +485,13 @@ async function run() {
       return question;
     }
     await api("policy",{mode:"all"});
-    const gitAuto = page.getByRole("checkbox",{name:"自动执行 Git 命令",exact:true});
-    await gitAuto.waitFor();
-    assert.equal(await gitAuto.isChecked(),false);
-    await gitAuto.check();
-    await page.getByText("已开启 Git 自动执行",{exact:true}).waitFor();
-    assert.equal((await api("session",{})).git_auto,true);
+    await openPanel(page,"trusted");
+    const gitAuto = page.locator("#git-policy");
+    assert.equal(await gitAuto.inputValue(),"off");
+    await gitAuto.selectOption("read");
+    await page.waitForFunction(()=>document.getElementById("git-policy").value === "read");
+    assert.equal((await api("session",{})).git_policy,"read");
+    await closePanel(page,"trusted-dialog");
     const gitQuestion = await ask("在一个批次中查看 Git 版本和项目目录");
     const gitBatch = JSON.stringify([
       {tool:"command",args:{command:"git --version && git --version"}},
@@ -471,52 +507,38 @@ async function run() {
     await feed.locator('[data-tool="command"] .tool-status').filter({hasText:"Git 自动执行"}).waitFor();
     await peer("ack",{id:"git-auto-batch"});
     await peer("answer",{id:gitQuestion,text:"已查看 Git 版本和项目目录。"});
-    await gitAuto.uncheck();
-    await page.getByText("已关闭 Git 自动执行",{exact:true}).waitFor();
+    await openPanel(page,"trusted"); await gitAuto.selectOption("off");
+    await page.waitForFunction(()=>document.getElementById("git-policy").value === "off");
+    await closePanel(page,"trusted-dialog");
     assert.equal((await api("session",{})).git_auto,false);
 
     const allowlistPanel = page.locator("#allowlist-settings");
     const allowlistRows = page.locator("#allowlist-list");
     const allowlistCommand = "git --version";
     const literalRequest = cwd => JSON.stringify({tool:"command",args:{command:allowlistCommand,cwd}});
-    await allowlistPanel.locator("summary").click();
-    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
-
-    const gitPreset = (await api("session",{})).allowlist_presets.find(preset=>preset.id === "git-inspect");
-    assert(gitPreset.commands.includes(allowlistCommand));
-    const presetToggle = allowlistPanel.getByRole("button",{name:gitPreset.label,exact:true});
-    const presetAdd = allowlistPanel.getByRole("button",{name:`添加「${gitPreset.label}」到当前项目`,exact:true});
-    assert.equal(await presetAdd.isHidden(),true);
-    await presetToggle.click();
-    const presetPreview = allowlistPanel.locator("#allowlist-preset-git-inspect");
-    assert.deepEqual(await presetPreview.locator("li code").allTextContents(),gitPreset.commands);
-    assert.deepEqual(await presetPreview.locator(".allowlist-preset-programs code").allTextContents(),
-      [...new Set(gitPreset.commands.map(command=>gitPreset.programs[command]))]);
-    assert.deepEqual((await api("overview",{})).allowlist,[],"Opening a preset preview does not authorize anything");
-    await presetAdd.click();
+    fs.writeFileSync(path.join(project,"AGENTS.md"),"## 验证\n\n| 检查 | 命令 |\n| --- | --- |\n| Git 版本 | `git --version` |\n");
+    await openPanel(page,"trusted");
+    await allowlistRows.getByText("尚未添加受信任命令").waitFor();
+    const suggestion = page.locator(".allowlist-preset").filter({hasText:allowlistCommand});
+    await suggestion.getByRole("button",{name:"信任",exact:true}).waitFor();
+    assert.deepEqual((await api("overview",{})).allowlist,[],"Project discovery does not grant authority");
+    await suggestion.getByRole("button",{name:"信任",exact:true}).click();
     await allowlistRows.getByText(allowlistCommand,{exact:true}).waitFor();
-    const presetRules = gitPreset.commands.map(command=>({command,cwd:".",program:gitPreset.programs[command]}));
-    assert.deepEqual((await api("overview",{})).allowlist,presetRules);
-    await presetAdd.click();
-    await page.getByText(`已添加 0 条命令，跳过 ${presetRules.length} 条`,{exact:true}).waitFor();
-    assert.deepEqual((await api("overview",{})).allowlist,presetRules);
+    const discovered = (await api("overview",{})).allowlist;
+    assert.equal(discovered.length,1); assert.equal(discovered[0].source,"discovered");
+    assert.equal(discovered[0].command,allowlistCommand);
     await allowlistRows.getByRole("button",{name:`移除白名单命令 ${allowlistCommand}，工作目录 .`,exact:true}).click();
-    await allowlistRows.getByText(allowlistCommand,{exact:true}).waitFor({state:"detached"});
-    assert.deepEqual((await api("overview",{})).allowlist,presetRules.filter(rule=>rule.command !== allowlistCommand));
-    for (const {command,cwd} of presetRules.filter(rule=>rule.command !== allowlistCommand)) {
-      await api("allowlist/remove",{entry:command,cwd});
-    }
-    await presetToggle.click();
-    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+    await allowlistRows.getByText("尚未添加受信任命令").waitFor();
 
     await allowlistPanel.getByLabel("完整命令").fill(allowlistCommand);
     await allowlistPanel.getByLabel("工作目录（项目相对路径）").fill("资料");
-    await allowlistPanel.getByRole("button",{name:"添加到白名单",exact:true}).click();
+    await allowlistPanel.getByRole("button",{name:"信任这条命令",exact:true}).click();
     await allowlistRows.getByText("git --version",{exact:true}).waitFor();
     await allowlistRows.getByText(/工作目录 资料 · 程序.*git/i).waitFor();
     assert.deepEqual((await api("overview",{})).allowlist.map(({command,cwd})=>({command,cwd})),
       [{command:allowlistCommand,cwd:"资料"}]);
 
+    await closePanel(page,"trusted-dialog");
     async function cancelLiteralCommand(id,cwd) {
       const question = await ask("核对临时命令 " + id);
       const pending = await peer("request",{id,text:literalRequest(cwd)});
@@ -542,8 +564,10 @@ async function run() {
     await cancelLiteralCommand("literal-read-mode","资料");
     await api("policy",{mode:"all"});
 
+    await openPanel(page,"trusted");
     await allowlistPanel.getByRole("button",{name:/移除白名单命令 git --version/}).click();
-    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+    await allowlistRows.getByText("尚未添加受信任命令").waitFor();
+    await closePanel(page,"trusted-dialog");
     const rememberQuestion = await ask("核对后记住这条命令");
     const pendingLiteral = await peer("request",{id:"literal-remember",text:literalRequest("资料")});
     assert.equal(pendingLiteral.state,"pending");
@@ -556,12 +580,13 @@ async function run() {
     await page.locator("#execute").click();
     assert.deepEqual((await rememberRequest).postDataJSON(),{id:pendingLiteral.preview.id,remember:true});
     assert.equal(JSON.parse((await completedTool("literal-remember")).reply).result.exit_code,0);
-    await allowlistRows.getByText("git --version",{exact:true}).waitFor();
     await peer("ack",{id:"literal-remember"});
     await peer("answer",{id:rememberQuestion,text:"已完成命令。"});
+    await openPanel(page,"trusted");
     await allowlistPanel.getByRole("button",{name:/移除白名单命令 git --version/}).click();
-    await allowlistRows.getByText("尚未添加白名单命令").waitFor();
+    await allowlistRows.getByText("尚未添加受信任命令").waitFor();
 
+    await closePanel(page,"trusted-dialog");
     const deniedQuestion = await requestCommand("denied");
     await page.locator("#cancel").click();
     assert(JSON.parse((await completedTool("denied")).reply).result.cancelled);
@@ -805,9 +830,8 @@ async function run() {
     await incomplete.getByRole("button",{name:"在本机查看目录"}).click();
     await incomplete.locator(".directory-entry").getByText("notes.md",{exact:true}).waitFor();
     assert.equal(await incomplete.getByRole("button",{name:"确认读取"}).count(),0);
-    const macGuide = historyPage.locator(".docs-guide").first(); await macGuide.locator("summary").click();
-    await macGuide.getByText(/Mac 临时聊天不会出现在网页版历史中/).waitFor();
-    await macGuide.getByRole("button",{name:"复制回答（含表格）"}).waitFor();
+    assert.equal(await historyPage.locator(".docs-guide").count(),0);
+    await historyPage.locator("[data-copy-answer]").first().waitFor({state:"attached"});
     await historyPage.close();
 
     // Render only actual Markdown tables. Save the server's original answer,
@@ -847,14 +871,12 @@ async function run() {
     await report.locator("pre code").filter({hasText:"| 代码 | 样例 |"}).waitFor();
     assert(await report.locator(".table-scroll").evaluate(el=>el.scrollWidth > el.clientWidth));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
-    const docs = report.locator(".docs-guide"); await docs.locator("summary").click();
-    await docs.getByText(/在 Gemini 网页的这条回复下方/).waitFor();
-    assert.match(await docs.getByRole("link",{name:"Google 官方导出说明"}).getAttribute("href"),/^https:\/\/support\.google\.com\/gemini\//);
-    assert.equal(await docs.getByRole("link",{name:"新建 Google 文档"}).getAttribute("href"),"https://docs.google.com/document/create");
-    const copyAnswer = docs.getByRole("button",{name:"复制回答（含表格）"});
+    assert.equal(await report.locator(".docs-guide").count(),0);
+    const docs = report.locator(".answer-actions");
+    const copyAnswer = docs.locator("[data-copy-answer]");
     const deskContext = page.context(), tabsBeforeCopy = deskContext.pages().length;
     await deskContext.grantPermissions(["clipboard-read","clipboard-write"],{origin:url.origin});
-    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"已复制回答。"}).waitFor();
+    await copyAnswer.click(); await copyAnswer.filter({hasText:"已复制"}).waitFor();
     const copied = await page.evaluate(async () => {
       const [item] = await navigator.clipboard.read();
       const html = new DOMParser().parseFromString(await (await item.getType("text/html")).text(),"text/html");
@@ -877,16 +899,14 @@ async function run() {
     await page.locator("#paste-fixture table tbody td").getByText("北|南",{exact:true}).waitFor();
     assert.equal(await page.locator("#paste-fixture table").count(),1);
     await page.locator("#paste-fixture").evaluate(el=>el.remove());
-    // A browser with text-only clipboard support copies raw Markdown and shows
-    // Docs' explicit paste option. A lost source must never claim a successful copy.
+    // Text-only clipboard support retains raw Markdown. A lost source must
+    // show an error instead of reporting a successful copy.
     await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"write",{value:undefined,configurable:true}));
-    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"已复制 Markdown。"}).waitFor();
-    await docs.getByText(/从 Markdown 粘贴/).waitFor();
+    await copyAnswer.click(); await copyAnswer.filter({hasText:"已复制"}).waitFor();
     assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).replaceAll("\r\n","\n"),markdown.replaceAll("\r\n","\n"));
     await page.evaluate(()=>{delete navigator.clipboard.write;});
     await page.route("**/api/exports/source",route=>route.fulfill({status:409,json:{error:"全文已移出历史。"}}),{times:1});
-    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"未能复制回答。全文已移出历史。"}).waitFor();
-    await docs.locator("summary").click();
+    await copyAnswer.click(); await docs.getByRole("status").filter({hasText:"全文已移出历史。"}).waitFor();
 
     const target = path.join(project,"资料","读数.md"), dialog = page.getByRole("dialog",{name:"保存 Markdown 回复"});
     const saveButton = report.getByRole("button",{name:"保存为 .md",exact:true});
@@ -923,16 +943,15 @@ async function run() {
     await longRow.locator(".answer-raw").filter({hasText:"完整答复结尾"}).waitFor();
     assert.equal(await longRow.locator(".answer-raw").textContent(),longReply);
     await longRow.getByRole("button",{name:"显示排版"}).click();
-    const longDocs = longRow.locator(".docs-guide"); await longDocs.locator("summary").click();
-    await longDocs.getByRole("button",{name:"复制回答（含表格）"}).click();
-    await longDocs.getByRole("status").filter({hasText:"已复制回答。"}).waitFor();
+    const longDocs = longRow.locator(".answer-actions");
+    await longDocs.locator("[data-copy-answer]").click();
+    await longDocs.locator("[data-copy-answer]").filter({hasText:"已复制"}).waitFor();
     assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),longReply);
     assert(await page.evaluate(async ()=>{
       const [item] = await navigator.clipboard.read();
       const html = new DOMParser().parseFromString(await (await item.getType("text/html")).text(),"text/html");
       return html.querySelector("tbody td")?.textContent === "尾部";
     }),"A table beyond the history preview is included in rich clipboard output");
-    await longDocs.locator("summary").click();
     await api("policy",{mode:"ask"});
     const separateRound = await ask("保留审批状态");
     const separate = await peer("request",{id:"still-awaiting",text:listRequest}); assert.equal(separate.state,"pending");
@@ -1012,8 +1031,8 @@ async function run() {
     assert((await api("chat/history",{})).messages.some(m=>m.role === "system" && m.text === "绑定的测试标签页已关闭。"));
     await page.setViewportSize({width:1280,height:800});
     await api("policy",{mode:"all"});
-    await page.locator("#manual-panel>summary").click();
-    await page.locator("#desk-request").fill(questionRequest); await page.locator("#desk-preview").click();
+    await openManual(page);
+    await manualDraft(page,questionRequest); await page.locator("#desk-preview").click();
     await custom.fill("我自己说明"); await advance.click(); await custom.fill("只需要一段文字"); await advance.click();
     await page.reload(); await questionForm.getByRole("heading",{name:"复核全部回答"}).waitFor();
     assert.equal(questionSubmits.length,1,"Restoring a manual ticket never submits it");
@@ -1023,24 +1042,24 @@ async function run() {
     assert.deepEqual(await page.locator("#manual-answers .answer-heading strong").allTextContents(),questions.map(q=>q.question));
     await page.reload(); await page.locator("#manual-answers").getByText("我自己说明",{exact:true}).waitFor();
     assert.equal(questionSubmits.length,2,"A completed manual result can be recovered without replay");
-    await page.locator("#manual-panel>summary").click();
+    await openManual(page);
     async function manualPreview(name) {
-      await page.locator("#desk-request").fill(commandRequest(name)); await page.locator("#desk-preview").click();
+      await manualDraft(page,commandRequest(name)); await page.locator("#desk-preview").click();
       await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor(); assert(!started(name));
     }
     await api("allowlist/add", {entry:allowlistCommand,cwd:"资料"});
-    await page.locator("#desk-request").fill(literalRequest("资料")); await page.locator("#desk-preview").click();
+    await manualDraft(page,literalRequest("资料")); await page.locator("#desk-preview").click();
     await page.getByText("允许执行这条临时命令？",{exact:true}).waitFor();
     await page.locator("#review-detail").filter({hasText:allowlistCommand}).waitFor();
     assert(!await page.locator("#allow-on-execute").isChecked(),"An exact allowlist rule never auto-executes a manual preview");
     await page.locator("#cancel").click();
     await api("allowlist/remove", {entry:allowlistCommand,cwd:"资料"});
-    await page.locator("#desk-request").fill(badEscape);
+    await manualDraft(page,badEscape);
     await page.locator("#desk-preview").click();
     await page.locator("#notice-text").filter({hasText:String.raw`无效的 JSON 转义 \.`}).waitFor();
     assert.equal(await page.locator("#desk-request").inputValue(),badEscape);
     assert.equal(await page.locator("#execute").isVisible(),false);
-    await page.locator("#desk-request").fill(correctedWire);
+    await manualDraft(page,correctedWire);
     const manualPost = page.waitForRequest("**/api/preview");
     await page.locator("#desk-preview").click();
     assert.equal((await manualPost).postDataJSON().text,correctedWire);
@@ -1060,7 +1079,7 @@ async function run() {
     await page.locator("#copy-result").click(); assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),manualResult);
     await page.reload(); await terminal.locator("strong").filter({hasText:"运行已中止"}).waitFor();
     assert.equal(await page.locator("#desk-result").textContent(),manualResult);
-    await page.locator("#manual-panel>summary").click();
+    await openManual(page);
     const draft = page.locator("#desk-request");
     for (const name of ["recover-original","recover-edited"]) {
       await manualPreview(name);
@@ -1079,7 +1098,7 @@ async function run() {
       await page.locator("#notice-text").filter({hasText:"执行状态尚未确认"}).waitFor();
       await requested;
       const edited = name === "recover-edited" ? listRequest : "";
-      try {if (edited) await draft.fill(edited);}
+      try {if (edited) await manualDraft(page,edited);}
       finally {release();}
       await terminal.getByText(name,{exact:true}).waitFor();
       assert.equal(await draft.inputValue(),edited);

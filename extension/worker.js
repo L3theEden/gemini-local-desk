@@ -85,6 +85,15 @@ async function start(tabId, expectedPath, question, expectedDesk) {
 async function handle(message, sender) {
   if (sender.id !== chrome.runtime.id) throw Error("未知消息来源。");
   const {active, desk, pairedChat} = await store.get(["active", "desk", "pairedChat"]);
+  if (message.command === "register-desk") {
+    const url = new URL(sender.url || "about:blank");
+    if (!sender.tab || sender.frameId !== 0 || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/" || url.search) throw Error("未知工作台来源。");
+    if (active && active.desk.tabId !== sender.tab.id) return {ok:false};
+    const [frame] = await chrome.scripting.executeScript({target:{tabId:sender.tab.id},func:deskPage,args:[url.origin,"pair"]});
+    if (!frame?.result?.ok) throw Error("工作台尚未就绪。");
+    await store.set({desk:{tabId:sender.tab.id,origin:url.origin}});
+    return {ok:true};
+  }
   if (message.command === "desk-control") {
     if (sender.tab?.id !== desk?.tabId || sender.frameId !== 0 || new URL(sender.url).origin !== desk.origin ||
         new URL(sender.url).pathname !== "/" || new URL(sender.url).search) throw Error("工作台配对已失效。");

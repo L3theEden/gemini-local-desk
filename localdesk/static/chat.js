@@ -37,7 +37,30 @@ const ChatView = (() => {
     return String(value ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
       char => "⟨U+" + char.codePointAt(0).toString(16).padStart(4,"0").toUpperCase() + "⟩");
   }
-  function detail(output, tool, value) {
+  function detail(output, tool, value, hunks) {
+    if (Array.isArray(hunks) && hunks.length) {
+      output.replaceChildren(); output.hidden = false;
+      for (const hunk of hunks) {
+        output.append(node("span","diff-hunk",`@@ -${hunk.old_start} +${hunk.new_start} @@`));
+        const grid = node("span","diff-grid");
+        const lines = hunk.lines || [];
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i], row = node("span","diff-row " + (line.kind === "add" ? "addition" : line.kind === "remove" ? "deletion" : ""));
+          row.append(node("span","diff-num",line.old_lineno ?? ""),node("span","diff-num",line.new_lineno ?? ""));
+          const code = node("span","diff-code"), text = reviewText(line.text);
+          const other = line.kind === "remove" && lines[i+1]?.kind === "add" ? lines[i+1] : line.kind === "add" && lines[i-1]?.kind === "remove" ? lines[i-1] : null;
+          if (other) {
+            const chars = [...text], sibling = [...reviewText(other.text)]; let left = 0, right = 0;
+            while (left < chars.length && left < sibling.length && chars[left] === sibling[left]) left++;
+            while (right < chars.length-left && right < sibling.length-left && chars[chars.length-1-right] === sibling[sibling.length-1-right]) right++;
+            code.append(chars.slice(0,left).join(""),node("mark","diff-char",chars.slice(left,chars.length-right).join("")),chars.slice(chars.length-right).join(""));
+          } else code.textContent = text;
+          row.append(code); grid.append(row);
+        }
+        output.append(grid);
+      }
+      return;
+    }
     const text = reviewText(value);
     output.hidden = !text;
     if (!(["edit","write"].includes(tool)) || text.length > 80000 || text.split("\n",1201).length > 1200) {
@@ -284,24 +307,6 @@ const ChatView = (() => {
     }
   }
 
-  function googleDocsGuide(kind) {
-    const guide = node("details","docs-guide"), summary = node("summary","quiet","导出到 Google 文档");
-    summary.prepend(icon("chevron"));
-    const help = node("div","docs-instructions");
-    const copy = node("button","secondary","复制回答（含表格）"), create = node("a","","新建 Google 文档");
-    copy.type = "button"; copy.dataset.copyAnswer = "";
-    create.href = "https://docs.google.com/document/create"; create.target = "_blank"; create.rel = "noopener noreferrer";
-    const steps = node("div","docs-actions"), status = node("p","docs-copy-status");
-    steps.append(copy,create); status.setAttribute("role","status");
-    help.append(steps,node("p","","复制后，在新建或已有的 Google 文档中粘贴，等待显示“已保存到云端硬盘”。"),status);
-    if (kind === "mac") help.append(node("p","","Mac 临时聊天不会出现在网页版历史中，可直接用上方的复制按钮。如果 App 的回复菜单提供“导出到 Google 文档”，也可以使用该选项。"));
-    else help.append(node("p","","在 Gemini 网页的这条回复下方，也可以打开“分享和导出”，选择“导出到 Google 文档”。"));
-    const link = node("a","","Google 官方导出说明");
-    link.href = "https://support.google.com/gemini/answer/14184041?hl=zh-Hans";
-    link.target = "_blank"; link.rel = "noopener noreferrer";
-    help.append(node("p","","可用选项取决于账号和 Workspace 设置。"),link); guide.append(summary,help);
-    return guide;
-  }
   // Serialize only nodes built by our Markdown renderer. The source never
   // enters an HTML parser. Omit Desk controls and keep table styling portable.
   function clipboardContent(text) {
@@ -386,7 +391,7 @@ const ChatView = (() => {
     card.append(summary,body);
     if (row.detail && !listed && !error && row.tool !== "ask_user") {
       const output = node("pre","output");
-      detail(output,row.tool,row.detail);
+      detail(output,row.tool,row.detail,row.hunks);
       body.append(node("h3","","操作预览"),output);
       if (row.detail_truncated) body.append(node("p","","历史预览仅显示部分内容。"));
     }
@@ -422,6 +427,9 @@ const ChatView = (() => {
     const delivery = error ? {delivered:"错误说明已发回原聊天，可供 Gemini 修正请求。",pending:"正在将错误说明发回原聊天。",undelivered:"错误说明未能发回原聊天。",unconfirmed:"错误说明是否送达尚未确认，请核对原聊天。"}
       : {delivered:"结果已发回原聊天",pending:"正在回传结果",undelivered:"结果未回传",unconfirmed:"结果是否送达尚未确认，请核对原聊天。"};
     if (row.delivery) body.append(node("p","delivery-note",delivery[row.delivery]));
+    if (bridge && result?.checkpoint_id && row.state === "executed") {
+      const undo = node("button","quiet checkpoint-action","↶ 撤销修改"); undo.type = "button"; undo.dataset.undoCheckpoint = result.checkpoint_id; body.append(undo);
+    }
     if (!body.childNodes.length) body.append(node("p","","正在等待操作详情。"));
     return card;
   }
@@ -439,9 +447,9 @@ const ChatView = (() => {
   }
   document.getElementById("messages").addEventListener("click", event => {
     const details = event.target.closest("summary")?.parentElement;
-    if (!details?.matches(".tool-card,.directory-more") || !scope) return;
-    const id = details.closest("[data-message-id]").dataset.messageId;
-    const key = details.matches(".tool-card") ? "card" : "more";
+    if (!details?.matches(".tool-card,.directory-more,.readonly-group") || !scope) return;
+    const id = details.dataset.groupKey || details.closest("[data-message-id]").dataset.messageId;
+    const key = details.matches(".readonly-group") ? "group" : details.matches(".tool-card") ? "card" : "more";
     (choices[id] ??= {})[key] = !details.open;
     try { sessionStorage.setItem(preferenceKey,JSON.stringify({bridge:scope,choices})); } catch { /* Memory still works. */ }
   });
@@ -505,14 +513,19 @@ const ChatView = (() => {
     if (bridge?.kind === "mac" && /^\s*\[(?:非文本内容|表格)\]\s*$/m.test(text)) {
       el.append(node("p","history-note","这条回复含有只能在 Gemini Mac App 中查看的内容。回到原聊天查看后，可在工作台继续提问。"));
     }
-    actions.append(toggle);
+    if (message.text_truncated || error || /[|`]|^#{1,6}\s/m.test(text) || raw) actions.append(toggle);
     if (copyRaw) actions.append(copyRaw);
-    actions.append(save,googleDocsGuide(bridge?.kind)); el.append(note,actions);
+    const copy = node("button","quiet","复制"), status = node("span","copy-answer-status");
+    copy.type = "button"; copy.dataset.copyAnswer = ""; status.setAttribute("role","status");
+    actions.prepend(copy); if (bridge) actions.append(save); else copy.disabled = true; actions.append(status); el.append(note,actions);
   }
   function render(messages, bridge, loadSource) {
     const container = document.getElementById("messages");
     if (scope !== bridge?.id) { cache.clear(); container.replaceChildren(); scope = bridge?.id; choices = loadChoices(scope); }
     const currentIds = new Set();
+    const groups = [...container.querySelectorAll(":scope > .readonly-group")];
+    const openGroups = new Set(groups.filter(group => group.open).map(group => group.dataset.groupKey));
+    for (const group of groups) {for (const row of [...group.querySelector(".readonly-items").children]) container.insertBefore(row,group); group.remove();}
     for (const m of messages) {
       currentIds.add(m.id);
       const signature = JSON.stringify(m);
@@ -561,6 +574,20 @@ const ChatView = (() => {
       cache.set(m.id,{signature,el});
     }
     for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
+    let run = [];
+    function groupRows() {
+      if (run.length >= 2) {
+        const group = node("details","readonly-group"), summary = node("summary"), items = node("div","readonly-items");
+        group.dataset.groupKey = run[0].dataset.messageId; group.open = choices[group.dataset.groupKey]?.group ?? openGroups.has(group.dataset.groupKey);
+        summary.append(icon("check"),`已探索 ${run.length} 项项目资料`); group.append(summary,items); container.insertBefore(group,run[0]); items.append(...run);
+      }
+      run = [];
+    }
+    for (const row of [...container.children]) {
+      if (row.dataset.role === "tool" && row.dataset.state === "executed" && ["context","list","read","search","tool_help"].includes(row.dataset.tool) && !row.querySelector("[data-request-error=true]")) run.push(row);
+      else groupRows();
+    }
+    groupRows();
   }
   document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
   return {render, detail, reviewText, directoryView, discoveryView, commandStatus, commandView, clipboardContent};

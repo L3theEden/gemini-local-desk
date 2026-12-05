@@ -1,29 +1,5 @@
-:root {
-  font: 14px/1.5 "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #1e3330;
-  background: #f6f8f5;
-}
-body { width: 296px; margin: 0; padding: 16px; }
-header { font-size: 17px; letter-spacing: -.025em; }
-p { margin: 8px 0 0; color: #4c605c; overflow-wrap: anywhere; }
-p:empty { display: none; }
-button {
-  display: block; width: 100%; padding: 8px 12px; margin: 8px 0 0; color: inherit;
-  font: inherit; font-weight: 600; background: white; border: 1px solid #c9d7cf;
-  border-radius: 7px; text-align: left; cursor: pointer;
-}
-button:hover { background: #e7f2eb; }
-button:focus-visible { outline: 2px solid #23765f; outline-offset: 1px; }
-button:disabled { opacity: .5; cursor: progress; }
-#feedback[data-error] { color: #963313; }
-[hidden] { display: none !important; }
-#start { background: #175a42; color: #fff; text-align: center; }
-#stop { border-color: #b98879; color: #823e29; text-align: center; }
-details { margin-top: 14px; }
-summary { cursor: pointer; }
-
-#chat label { display: block; margin: 14px 0 5px; font-weight: 600; }
-#chat label small { font-weight: normal; color: #4c605c; }
-#question { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #b2c7bc; border-radius: 6px; font: inherit; resize: vertical; }
-#example { width: fit-content; padding: 3px 8px; margin-top: 4px; color: #175a42; font-size: 12px; background: #e7f2eb; }
-#project-info { font-size: 12px; }
+:root {color-scheme:light dark;font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#0f172a;background:#f8fafc}
+body {width:300px;margin:0;padding:20px}header {font-size:18px;font-weight:650}p {margin:10px 0;color:#475569;overflow-wrap:anywhere}p:empty {display:none}
+button {display:block;width:100%;padding:11px 12px;margin-top:16px;border:1px solid #cbd5e1;border-radius:9px;font:inherit;font-weight:600;background:#2b4acb;color:white;cursor:pointer}
+button:disabled {opacity:.5;cursor:default}button:focus-visible {outline:2px solid #2b4acb;outline-offset:3px}#feedback[data-error] {color:#be123c}
+@media(prefers-color-scheme:dark) {:root {background:#151a24;color:#f1f5f9}p {color:#cbd5e1}button {background:#7c9bff;color:#0f131a;border-color:#36435c}#feedback[data-error] {color:#fb7185}}

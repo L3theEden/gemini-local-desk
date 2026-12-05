@@ -21,7 +21,7 @@ def main():
                           filter=include_app, compressed=True)
     extension = DIST / "gemini-local-desk-extension.zip"
     with zipfile.ZipFile(extension, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in ("manifest.json", "pages.js", "popup.html", "popup.css", "popup.js",
+        for name in ("manifest.json", "pages.js", "register.js", "popup.html", "popup.css", "popup.js",
                      "watcher.js", "worker.js", "README.md"):
             archive.write(ROOT / "extension" / name, name)
     mac_bundle = DIST / "gemini-local-desk-mac.zip"

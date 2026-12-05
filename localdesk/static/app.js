@@ -9,17 +9,18 @@ const scroller = $("scroller");
 const stateNames = {connecting:"正在连接",sending:"正在发送",generating:"正在生成",waiting_user:"等待处理原聊天",
   approval:"待批准",running:"正在执行",returning:"正在回传",ready:"已连接",stopped:"已断开",error:"连接中断"};
 const sourceNames = {mac:"Gemini Mac App",web:"Gemini 网页"};
-const media = matchMedia("(max-width:760px)");
+const media = matchMedia("(max-width:1023px)");
 let ready = false, task = "", changingPolicy = false, localOffline = false;
 let mode = "ask", source = null, macAvailable = false, paired = false, bridge = null;
 let allowlist = [], allowlistBusy = false;
-let gitAuto = false, changingGitAuto = false;
+let gitAuto = false, gitPolicy = "off", changingGitAuto = false;
 let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
 let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, again = false, generation = 0;
 let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
 let submittedManualDraft = null, noticeCommandId = null;
+let manualBatchSnapshot = "", manualBatchActive = false;
 
 const browserEventLimit = 48;
 const browserEvents = [];
@@ -29,7 +30,9 @@ const apiOperations = new Set([
   "bridge/start","bridge/stop","bridge/resume","bridge/pair/begin","bridge/pair/finish",
   "bridge/classify","bridge/request","bridge/status","bridge/ack","bridge/delivered",
   "bridge/answer","bridge/activity","command/result","command/stop","questions/pending",
-  "questions/submit","exports/source","exports/markdown","diagnostics/export","diagnostics/event"
+  "questions/submit","exports/source","exports/markdown","diagnostics/export","diagnostics/event",
+  "workspaces","workspace/switch","sessions/history","workspace/suggest","handoff/preview","handoff/prepare",
+  "checkpoints","checkpoints/undo","checkpoints/undo_all"
 ]);
 const workbenchScripts = new Set(["/app.js","/chat.js","/pairing.js","/questions.js"]);
 let workbenchVersion = null, extensionReady = null;
@@ -186,6 +189,7 @@ function notice(text="", action="", commandId=null) {
   $("fix-connection").hidden = action !== "connection";
   $("notice-diagnostics").hidden = action !== "retry";
   $("notice").hidden = !text;
+  $("bridge-error").hidden = !!text || !(lastError || historyData.error);
   if (text) $("notice").scrollIntoView({block:"nearest"});
 }
 function feedback(text) {
@@ -218,20 +222,20 @@ function updateDrawer(open, focus) {
   $("toggle-menu").setAttribute("aria-expanded",String(open));
   if (focus) focus.focus();
 }
-function openConnection() { updateDrawer(true, bridge ? $("bridge-stop") : $("source-"+(source || "web"))); }
+function openConnection() { closeDrawer(); if (!$("connection-dialog").open) $("connection-dialog").showModal(); (bridge ? $("bridge-stop") : $("source-"+(source || "web"))).focus(); }
 function closeDrawer() { if (media.matches) updateDrawer(false,$("toggle-menu")); }
 $("toggle-menu").onclick = () => updateDrawer($("toggle-menu").getAttribute("aria-expanded") !== "true",media.matches ? $("close-menu") : null);
 $("close-menu").onclick = closeDrawer; $("drawer-backdrop").onclick = closeDrawer;
 $("model-chip").onclick = openConnection; $("fix-connection").onclick = openConnection;
 $("view-connection").onclick = openConnection;
-$("workspace-chip").onclick = () => { updateDrawer(true); $("path-details").open = true; $("path-details").querySelector("summary").focus(); };
+$("workspace-chip").onclick = () => { field.focus(); const at = field.selectionStart; field.setRangeText((at && !/\s/.test(field.value[at-1]) ? " " : "") + "@",at,field.selectionEnd,"end"); field.dispatchEvent(new Event("input")); };
 $("chat-nav").onclick = () => { closeDrawer(); field.focus(); };
 media.addEventListener("change",() => updateDrawer(!media.matches));
 document.addEventListener("keydown", e => {
   if (!document.body.classList.contains("drawer-open") || document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") closeDrawer();
   if (e.key !== "Tab") return;
-  const targets = [...$("sidebar").querySelectorAll("button,summary,a[href],input,textarea")].filter(el => !el.disabled && el.checkVisibility());
+  const targets = [...$("sidebar").querySelectorAll("button,summary,a[href],input,textarea")].filter(el => !el.disabled && el.tabIndex >= 0 && (el.checkVisibility ? el.checkVisibility({visibilityProperty:true}) : el.getClientRects().length && getComputedStyle(el).visibility !== "hidden"));
   if (!targets.length) return;
   if (e.shiftKey && document.activeElement === targets[0]) { e.preventDefault(); targets.at(-1).focus(); }
   else if (!e.shiftKey && document.activeElement === targets.at(-1)) { e.preventDefault(); targets[0].focus(); }
@@ -254,10 +258,12 @@ function controls() {
   const input = field.value, locked = !ready || localOffline;
   const updating = ["connect","stop","resume"].includes(task), continueMac = !active && resumableMac && current === "mac";
   const busy = !!task || changingPolicy;
+  $("undo-all").disabled = !!archivedSession;
+  $("open-handoff").disabled = !!archivedSession;
   field.disabled = !ready;
   field.setCustomValidity(!active && [...input].length > 2000 ? "第一个问题最多可写 2,000 个字符。"
     : active && new TextEncoder().encode(input).length > 32768 ? "这条消息超过了 32 KiB。" : "");
-  $("send-message").disabled = locked || busy || !input.trim() || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
+  $("send-message").disabled = !!archivedSession || locked || busy || !input.trim() || (active ? !historyData.can_send || bridge.id !== historyData.bridge?.id : !!ticket || uncertainStart || continueMac);
   $("send-message").title = active ? "发送消息" : continueMac ? "请先接回原聊天" : "连接并发送";
   for (const button of $("messages").querySelectorAll("[data-resend-request]")) {
     button.parentElement.hidden = locked || !currentErrorReply(historyData,bridge?.id,button.dataset.resendRequest);
@@ -266,7 +272,8 @@ function controls() {
   const phaseLabel = phase === "approval" && ticket?.tool === "ask_user" ? "等待回答" : stateNames[phase];
   $("compose-status").textContent = updating ? "连接处理中…" : continueMac ? "先接回原聊天，再发送消息" : active && !historyData.can_send ? phaseLabel || "" : "";
   const badge = active ? sourceNames[current] : "Gemini";
-  $("model-label").textContent = badge;
+  $("model-label").textContent = localOffline ? "本机离线" : active ? (phaseLabel || "已连接") + " · " + (current === "mac" ? "Mac App" : "网页版") : "尚未连接";
+  $("model-chip").dataset.connected = String(active); $("model-chip").dataset.busy = String(active && !["ready","approval"].includes(phase)); $("model-chip").dataset.error = String(localOffline || !!lastError);
   $("composer-source").textContent = active ? badge + " · 普通聊天" : "通过" + sourceNames[current] + "发送";
   $("bridge-state").textContent = active ? phaseLabel || "已连接" : updating ? "连接处理中…" : "尚未连接";
   $("bridge-setup").hidden = active;
@@ -286,27 +293,28 @@ function controls() {
     el.title = el.dataset.source === "mac" && !macAvailable ? "本机未检测到可用的 Gemini Mac App" : "";
   }
   $("source-help").textContent = continueMac ? "如要从头开始，请在 App 中打开空白聊天。" : current === "mac" ? "已有 Mac App 聊天可用配对码接入。新对话请先打开空白普通聊天。"
-    : paired ? "已配对 Gemini 标签页。请打开一条空白聊天。" : "在浏览器扩展中依次配对工作台与 Gemini 标签页。";
+    : paired ? "已配对 Gemini 标签页。请打开一条空白聊天。" : "在 Gemini 空白聊天中点扩展，选择「绑定当前 Gemini 聊天并返回工作台」。";
   $("mac-start").hidden = current !== "mac"; $("web-connect").hidden = current !== "web";
   $("pair-check").hidden = current !== "web"; $("pair-check").disabled = locked || busy;
   const start = $(current === "mac" ? "mac-start" : "web-connect");
   start.disabled = locked || busy || !!ticket || uncertainStart;
   start.textContent = continueMac ? (input ? "在新的空白聊天中发送草稿" : "连接新的空白聊天") : (input ? "连接并提问" : "连接") + (current === "mac" ? " · Mac App" : " · Gemini 网页");
   $("bridge-stop").disabled = locked || updating || task === "submit";
-  $("policy-options").disabled = locked || changingPolicy;
-  const gitOption = $("git-auto");
-  if (!changingGitAuto) gitOption.checked = gitAuto;
-  gitOption.disabled = locked || changingGitAuto || changingPolicy || (mode !== "all" && !gitAuto);
+  $("policy-options").disabled = $("policy-mobile").disabled = locked || changingPolicy;
+  if (!changingPolicy) $("policy-mobile").value = mode;
+  const gitOption = $("git-policy");
+  if (!changingGitAuto) gitOption.value = gitPolicy;
+  gitOption.disabled = locked || changingGitAuto || changingPolicy || (mode !== "all" && gitPolicy === "off");
   const allowlistLocked = locked || allowlistBusy;
-  $("allowlist-entry").disabled = $("allowlist-cwd").disabled = allowlistLocked;
+  $("allowlist-entry").disabled = $("allowlist-cwd").disabled = $("allowlist-alias").disabled = allowlistLocked;
   $("allowlist-add").disabled = allowlistLocked || !$("allowlist-entry").value.trim();
   for (const button of $("allowlist-list").querySelectorAll("button")) button.disabled = allowlistLocked;
   for (const button of $("allowlist-preset-list").querySelectorAll("[data-add-preset]")) button.disabled = allowlistLocked;
   $("question-help").textContent = {
     ask:"每次批准后才读取、修改项目或运行命令。",
     read:"自动读取项目文件。修改文件和运行命令前逐条确认。",
-    write:"自动读写项目文件。命名任务和临时命令执行前逐条确认。",
-    all:"自动执行文件操作与已登记的命名任务。聊天中的命令按本项目白名单或已开启的 Git 授权自动执行，其余逐条批准。"
+    write:"自动读写项目文件。运行命令和删除文件前逐条确认。",
+    all:"自动读写项目，受信任命令及已授权 Git 自动执行，其余命令逐条批准。"
   }[mode];
   if (!changingPolicy) {
     for (const radio of document.querySelectorAll("input[name=policy]")) radio.checked = mode === radio.value;
@@ -319,12 +327,15 @@ function controls() {
   $("execute").disabled = $("cancel").disabled = locked || !!task || !ticket;
   QuestionForm.lock(locked || !!task || (!!ticket && ticket.id === uncertainQuestionId));
   $("execute").textContent = task === "approve" ? "正在执行…" : "确认执行";
+  $("cancel").textContent = $("reject-feedback").value.trim() ? "拒绝并发送意见" : "拒绝";
+  $("reject-feedback-row").hidden = !ticket || ticket.tool === "ask_user";
+  $("reject-feedback").disabled = locked || !!task;
   if (ticket?.tool === "command" && activeCommand && activeCommand.id !== ticket.id) {
     $("execute").disabled = true;
     $("execute").textContent = "等待上一条命令结束";
   }
   for (const suggestion of document.querySelectorAll("[data-prompt]")) suggestion.disabled = !ready;
-  review.hidden = !ticket || (ticket.tool === "command" && activeCommand?.id === ticket.id);
+  review.hidden = !!archivedSession || !ticket || (ticket.tool === "command" && activeCommand?.id === ticket.id);
   $("command-active").hidden = !activeCommand;
   const stopping = !!activeCommand && (activeCommand.stopping || stoppingId === activeCommand.id);
   const commandLabel = activeCommand?.authorization === "git" ? "正在自动执行 Git 命令…"
@@ -355,6 +366,7 @@ function setTicket(next,origin) {
   $("tool-actions").hidden = $("review-detail").hidden = !!questionnaire;
   if (next) {
     if (origin === "manual") clearManualResult();
+    $("reject-feedback").value = "";
     $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "允许执行这条临时命令？" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
@@ -364,7 +376,7 @@ function setTicket(next,origin) {
     $("review-title").textContent = ChatView.reviewText(next.title);
     $("tool-label").textContent = next.index && next.total ? next.tool + " · 第 " + next.index + "/" + next.total + " 项" : next.tool;
     if (questionnaire && origin === "manual" && manualQuestionId !== next.id) rememberManualQuestion(next.id);
-    if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail);
+    if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail,next.hunks);
     if (origin === "bridge") notifyApproval();
   } else { lastNotification?.close(); lastNotification = null; $("command-allow-row").hidden = true; }
 }
@@ -390,7 +402,7 @@ function applyOverview(data) {
   // of truth when the original HTTP reply was lost.
   if (bridge) {uncertainResume = null; $("resume-banner-status").textContent = $("resume-panel-status").textContent = "";}
   if (!changingPolicy && data.mode) mode = data.mode;
-  if (!changingGitAuto) gitAuto = data.git_auto === true;
+  if (!changingGitAuto) {gitAuto = data.git_auto === true; gitPolicy = data.git_policy || "off";}
   // Rebuild rows only when the list actually changed so the 1.2 s poll
   // never steals focus from the add form.
   if (!allowlistBusy && Array.isArray(data.allowlist) && JSON.stringify(data.allowlist) !== JSON.stringify(allowlist)) {
@@ -399,6 +411,7 @@ function applyOverview(data) {
   const allowlistWarning = $("allowlist-warning");
   allowlistWarning.textContent = data.allowlist_warning || "";
   allowlistWarning.hidden = !data.allowlist_warning;
+  if (data.manual_batch && !["approve","deny"].includes(task)) handleManualBatch(data.manual_batch,false);
   macAvailable = !!data.mac_available;
   source ??= macAvailable ? "mac" : "web";
   if (bridge) source = bridge.kind;
@@ -417,54 +430,33 @@ function applyOverview(data) {
 function renderAllowlist() {
   const box = $("allowlist-list");
   box.replaceChildren();
-  if (!allowlist.length) {box.textContent = "尚未添加白名单命令"; return;}
-  for (const {command,cwd,program} of allowlist) {
+  if (!allowlist.length) {box.textContent = "尚未添加受信任命令"; return;}
+  for (const {command,cwd,program,alias,source} of allowlist) {
     const row = document.createElement("div"); row.className = "allowlist-row";
     const rule = document.createElement("div"); rule.className = "allowlist-rule";
     const code = document.createElement("code"); code.textContent = command;
     const metadata = document.createElement("span");
     metadata.textContent = "工作目录 " + cwd + " · 程序 " + program;
+    if (alias) {const title = document.createElement("strong"); title.textContent = alias; rule.append(title);}
     rule.append(code,metadata); row.append(rule);
     const remove = document.createElement("button");
     remove.type = "button"; remove.className = "quiet"; remove.textContent = "移除";
     remove.setAttribute("aria-label","移除白名单命令 " + command + "，工作目录 " + cwd);
     remove.onclick = () => {void mutateAllowlist("remove",{entry:command,cwd});};
+    if (source === "legacy_task") {remove.disabled = true; remove.textContent = "启动任务"; remove.title = "会话级命令，重启时移除 --tasks 配置即可取消";}
     row.append(remove); box.append(row);
   }
 }
-function renderAllowlistPresets(presets) {
-  const box = $("allowlist-preset-list");
-  box.replaceChildren();
-  for (const {id,label,description,commands,programs} of presets) {
-    if (!Array.isArray(commands) || !commands.length) continue;
+function renderAllowlistPresets(commands) {
+  const box = $("allowlist-preset-list"); box.replaceChildren();
+  for (const {command,cwd,alias,program} of commands) {
+    if (allowlist.some(item => item.command === command && item.cwd === cwd)) continue;
     const row = document.createElement("div"); row.className = "allowlist-preset";
-    const toggle = document.createElement("button");
-    toggle.type = "button"; toggle.className = "quiet"; toggle.textContent = label;
-    const preview = document.createElement("div");
-    preview.className = "allowlist-preset-preview"; preview.id = "allowlist-preset-" + id; preview.hidden = true;
-    toggle.setAttribute("aria-controls",preview.id);
-    toggle.setAttribute("aria-expanded","false");
-    toggle.onclick = () => {preview.hidden = !preview.hidden; toggle.setAttribute("aria-expanded",String(!preview.hidden));};
-    const help = document.createElement("p");
-    help.textContent = `${description}工作目录为项目根目录。`;
-    const list = document.createElement("ul");
-    for (const command of commands) {
-      const item = document.createElement("li"), code = document.createElement("code");
-      code.textContent = command; code.dir = "auto"; item.append(code); list.append(item);
-    }
-    const executablePaths = new Set(commands.map(command => programs?.[command]).filter(Boolean));
-    const executables = document.createElement("p"); executables.className = "allowlist-preset-programs";
-    executables.textContent = "执行程序";
-    for (const path of executablePaths) {
-      const code = document.createElement("code");
-      code.textContent = path; code.dir = "auto"; executables.append(code);
-    }
-    executables.hidden = !executablePaths.size;
-    const add = document.createElement("button");
-    add.type = "button"; add.className = "secondary"; add.dataset.addPreset = id; add.textContent = "添加这组命令";
-    add.setAttribute("aria-label","添加「" + label + "」到当前项目");
-    add.onclick = () => {void mutateAllowlist("add-preset",{preset:id});};
-    preview.append(help,list,executables,add); row.append(toggle,preview); box.append(row);
+    const title = document.createElement("strong"), code = document.createElement("code"), add = document.createElement("button");
+    title.textContent = alias || command; code.textContent = command;
+    add.type = "button"; add.className = "secondary"; add.dataset.addPreset = ""; add.textContent = "信任";
+    add.onclick = () => void mutateAllowlist("add",{entry:command,cwd,alias,source:"discovered"});
+    row.append(title,code,add); box.append(row);
   }
   $("allowlist-presets").hidden = !box.childElementCount;
 }
@@ -477,7 +469,7 @@ async function mutateAllowlist(action,body) {
     if (action === "add") {
       $("allowlist-entry").value = "";
       $("allowlist-cwd").value = "";
-      feedback("已加入命令白名单");
+      feedback("已加入受信任命令");
     } else if (action === "add-preset") {
       const added = Number.isInteger(reply.added) ? `已添加 ${reply.added} 条命令` : "已更新命令白名单";
       feedback(reply.skipped > 0 ? `${added}，跳过 ${reply.skipped} 条` : added);
@@ -488,7 +480,7 @@ async function mutateAllowlist(action,body) {
 }
 $("allowlist-add").onclick = () => {
   if (!$("allowlist-add").disabled) {
-    void mutateAllowlist("add",{entry:$("allowlist-entry").value,cwd:$("allowlist-cwd").value.trim() || "."});
+    void mutateAllowlist("add",{entry:$("allowlist-entry").value,cwd:$("allowlist-cwd").value.trim() || ".",alias:$("allowlist-alias").value.trim()});
   }
 };
 $("allowlist-entry").addEventListener("input",controls);
@@ -507,6 +499,7 @@ function renderChat(redraw=true) {
   }
   mountReview();
   $("history-truncated").hidden = !h.truncated;
+  $("connect-guide").hidden = !!bridge;
   $("welcome").hidden = !!h.messages.length || !!bridge && h.state !== "ready";
   const status = ({
     connecting:"正在等待 Gemini 建立普通聊天…",sending:"正在向 Gemini 发送消息…",
@@ -520,7 +513,7 @@ function renderChat(redraw=true) {
   $("activity-text").hidden = !h.draft;
   $("activity-stop").disabled = $("bridge-stop").disabled;
   activity.dataset.state = h.state;
-  e.hidden = !err;
+  e.hidden = !err || !$("notice").hidden;
   if (e.dataset.reason !== err) {
     e.dataset.reason = err; $("bridge-reason").textContent = err;
   }
@@ -543,12 +536,13 @@ async function refresh() {
     // Only the full overview identifies the current bridge ticket. Session
     // bootstrap omits its preview, and manual tickets are recovered separately.
     QuestionForm.retain([overview.bridge?.status?.preview?.id,manualQuestionId]);
-    if (!h.unchanged) historyData = h;
+    if (!h.unchanged && !archivedSession) historyData = h;
     if (localOffline) {localOffline = false; browserEvent("local_recovered"); notice();}
     connection("ok","本机已连接");
     renderChat(!h.unchanged);
     void recoverManualCommand();
     void recoverQuestion();
+    void refreshWorkspaceViews();
     if (follow && (previousCount !== historyData.messages.length || !h.unchanged && historyData.draft)) scroller.scrollTop = scroller.scrollHeight;
   } catch (err) {
     if (ready && !localOffline) {
@@ -564,14 +558,12 @@ async function connect() {
   try {
     const data = await api("session");
     const name = data.workspace.split(/[\\/]/).filter(Boolean).at(-1) || data.workspace;
-    $("workspace").textContent = $("composer-project").textContent = name;
+    $("workspace").textContent = name;
     $("workspace-path").textContent = data.workspace;
     $("version").textContent = "v" + data.version;
     if (typeof data.version === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(data.version)) workbenchVersion = data.version;
     $("desk-prompt").textContent = data.prompt; $("prompt-details").hidden = false;
-    $("task-list").replaceChildren(...data.tasks.map(t => { const c = document.createElement("code"); c.textContent = t; return c; }));
-    if (!data.tasks.length) $("task-list").textContent = "未配置";
-    renderAllowlistPresets(data.allowlist_presets || []);
+    renderAllowlistPresets(data.discovered_commands || []);
     ready = true; localOffline = false; uncertainStart = false; notice(); applyOverview(data);
     connection("ok","本机已连接"); controls(); await refresh();
     void availability();
@@ -601,7 +593,7 @@ async function availability(announce=false) {
     browserEvent(paired ? "extension_ready" : "extension_unavailable");
   }
   controls();
-  if (announce) feedback(paired ? "已配对，可连接 Gemini 网页" : "请打开浏览器扩展，依次配对两个标签页");
+  if (announce) feedback(paired ? "已配对，可连接 Gemini 网页" : "在 Gemini 聊天页点扩展即可绑定");
   return paired;
 }
 document.addEventListener("localdesk-web-control-ready",() => {void availability();});
@@ -621,7 +613,9 @@ document.addEventListener("localdesk-web-request",async event => {
     } else {
       if (!["start","classify","request","status","stop","ack","delivered","answer","activity"].includes(r.action)) throw new Error("工作台操作无效。");
       if (r.action === "start" && r.body?.kind !== "web") throw new Error("仅限网页聊天连接。");
+      if (r.action === "start" && outgoingReferences(r.body.question || "").length) r.body.refs = outgoingReferences(r.body.question || "");
       response = {nonce,data:await api("bridge/"+r.action,r.body)};
+      if (r.action === "start") {clearReferences(); if ($("connection-dialog").open) $("connection-dialog").close();}
       if (r.action === "start" && r.body.question) clearFieldIf(r.body.question);
       if (r.action !== "status" && r.action !== "classify") void refresh();
     }
@@ -634,12 +628,12 @@ async function start() {
   task = "connect"; ++generation; notice(); controls();
   let attempted = false;
   try {
-    if (source === "mac") {attempted = true; await api("bridge/start",{kind:"mac",question});}
+    if (source === "mac") {attempted = true; await api("bridge/start",{kind:"mac",question,...(outgoingReferences(question).length ? {refs:outgoingReferences(question)} : {})});}
     else {
-      if (!await availability()) { notice("请在浏览器扩展中分别配对本机工作台和 Gemini 空白聊天，然后发送此问题。","connection"); openConnection(); return; }
+      if (!await availability()) { notice("请在 Gemini 空白聊天点扩展并绑定，即可返回工作台提问。","connection"); openConnection(); return; }
       attempted = true; await controlExtension("start",{question},35000);
     }
-    clearFieldIf(question); closeDrawer();
+    clearFieldIf(question); clearReferences(); closeDrawer(); $("connection-dialog").close();
   } catch (err) {
     if (attempted && !err.status && source === "mac") {
       uncertainStart = true;
@@ -674,7 +668,7 @@ async function resumeMac(event) {
 }
 $("mac-resume").onclick = $("error-resume").onclick = resumeMac;
 const openPairDialog = createMacPairing(api,async () => {
-  source = "mac"; uncertainStart = false; ++generation; await refresh(); closeDrawer(); feedback("已配对当前 Mac 聊天");
+  source = "mac"; uncertainStart = false; ++generation; await refresh(); closeDrawer(); $("connection-dialog").close(); feedback("已配对当前 Mac 聊天");
 });
 $("mac-pair").onclick = $("error-pair").onclick = () => {if (ready && !bridge && !localOffline) openPairDialog();};
 $("mac-start").onclick = start; $("web-connect").onclick = start; $("bridge-stop").onclick = stop; $("activity-stop").onclick = stop;
@@ -695,12 +689,13 @@ async function send(retryMessage = null) {
   const id = retry ? "resend-request-" + retryMessage :
     lastSend?.text === text && lastSend.bridge === bridgeId ? lastSend.id : crypto.randomUUID();
   const outgoing = {id,text,bridge:bridgeId};
+  if (!retry && outgoingReferences(text).length) outgoing.refs = outgoingReferences(text);
   if (retry) outgoing.after_message = retryMessage;
   else lastSend = outgoing;
   task = "submit"; ++generation; controls(); notice();
   try {
     await api("chat/send",outgoing);
-    if (!retry) {clearFieldIf(text); lastSend = null;}
+    if (!retry) {clearFieldIf(text); clearReferences(); lastSend = null;}
     scroller.scrollTop = scroller.scrollHeight;
   } catch (err) {
     report(err,!err.status ? retry ? "重发请求状态未确认，请先核对原聊天和本页记录。" :
@@ -732,22 +727,20 @@ for (const suggestion of document.querySelectorAll("[data-prompt]")) suggestion.
   if (field.value.trim()) {field.focus(); feedback("输入框中已有草稿"); return;}
   field.value = suggestion.dataset.prompt; field.dispatchEvent(new Event("input")); field.focus();
 };
-$("policy-options").addEventListener("change",async e => {
-  if (!ready || changingPolicy || e.target.name !== "policy") return;
+async function changePolicy(e) {
+  if (!ready || changingPolicy) return;
   const requested = e.target.value;
   changingPolicy = true; ++generation; controls();
   try {mode = (await api("policy",{mode:requested})).mode; feedback("工具权限已更新");}
   catch (err) {report(err);}
   finally {changingPolicy = false; ++generation; controls(); await refresh();}
-});
-$("git-auto").addEventListener("change",async e => {
+}
+$("policy-options").addEventListener("change",changePolicy); $("policy-mobile").addEventListener("change",changePolicy);
+$("git-policy").addEventListener("change",async e => {
   if (!ready || localOffline || changingGitAuto || changingPolicy) return;
-  const enabled = e.target.checked;
   changingGitAuto = true; ++generation; controls();
-  try {
-    gitAuto = (await api("git-auto",{enabled})).git_auto === true;
-    feedback(gitAuto ? "已开启 Git 自动执行" : "已关闭 Git 自动执行");
-  } catch (err) {report(err);}
+  try {const result = await api("git-policy",{level:e.target.value}); gitPolicy = result.git_policy; gitAuto = gitPolicy !== "off"; feedback("Git 权限已更新");}
+  catch (err) {report(err);}
   finally {changingGitAuto = false; ++generation; controls(); await refresh();}
 });
 async function copyText(text) {
@@ -779,15 +772,16 @@ function updateManualRecovery() {
   $("manual-go-review").hidden = !ticket || ticketSource !== "manual";
 }
 function openManualRecovery() {
-  $("manual-panel").open = true; $("manual-recovery").hidden = false;
-  updateManualRecovery(); updateDrawer(true,$("manual-recovery-note"));
+  if ($("connection-dialog").open) $("connection-dialog").close();
+  $("manual-recovery").hidden = false;
+  openRecovery("manual"); updateManualRecovery(); $("manual-recovery-note").focus();
   $("manual-recovery").scrollIntoView({block:"nearest"});
 }
 $("setup-manual").onclick = $("error-manual").onclick = openManualRecovery;
 $("manual-last-result").onclick = () => copyText(completeResult(lastTool()));
 $("manual-last-tool").onclick = () => {
   const id = lastTool()?.id;
-  const row = [...$("messages").children].find(el => el.dataset.messageId === id);
+  const row = [...$("messages").querySelectorAll("[data-message-id]")].find(el => el.dataset.messageId === id);
   const card = row?.querySelector(".tool-card");
   if (!card) {feedback("这条工具记录已移出工作台，请核对原聊天。"); return;}
   closeDrawer(); card.open = true; card.querySelector("summary").focus(); card.scrollIntoView({block:"nearest"});
@@ -799,39 +793,29 @@ $("manual-go-review").onclick = () => {
 $("messages").addEventListener("click",async event => {
   const button = event.target.closest("button[data-copy-answer]");
   if (!button || button.disabled || !historyData.bridge) return;
-  const status = button.closest(".docs-instructions").querySelector(".docs-copy-status");
+  const status = button.closest(".answer-actions").querySelector(".copy-answer-status");
   const bridge = historyData.bridge.id, id = button.closest("[data-message-id]").dataset.messageId;
-  button.disabled = true; status.textContent = "正在复制全文…";
+  button.disabled = true;
   const source = api("exports/source",{bridge,id}).then(reply => {
     if (typeof reply.text !== "string" || !button.isConnected) throw new Error("这条回答已不可用。");
     return reply.text;
   });
-  const markdownStep = "请在 Google 文档中右键选择“从 Markdown 粘贴”，并等待保存。";
   try {
     const clipboard = navigator.clipboard;
+    let copied = false;
     if (clipboard?.write && window.ClipboardItem && (!ClipboardItem.supports || ClipboardItem.supports("text/html"))) {
-      // Safari needs write() during the original click, before the source
-      // fetch resolves. ClipboardItem accepts promise-backed representations.
       const plain = source.then(text => new Blob([text],{type:"text/plain"}));
-      const rendered = source.then(ChatView.clipboardContent);
-      const html = rendered.then(result => new Blob([result.html],{type:"text/html"}));
+      const html = source.then(ChatView.clipboardContent).then(result => new Blob([result.html],{type:"text/html"}));
       void Promise.allSettled([plain,html]);
-      try {
-        await clipboard.write([new ClipboardItem({"text/plain":plain,"text/html":html})]);
-        status.textContent = (await rendered).limited ? "已复制全文，超出排版上限的部分保留为 Markdown。" + markdownStep
-          : "已复制回答。请在 Google 文档中粘贴，并等待保存。";
-        return;
-      } catch { /* Some browsers accept only text; use the same source. */ }
+      try {await clipboard.write([new ClipboardItem({"text/plain":plain,"text/html":html})]); copied = true;} catch { /* Fall back to plaintext or a selected manual copy. */ }
     }
-    const text = await source;
-    try {
-      await clipboard.writeText(text);
-      status.textContent = "已复制 Markdown。" + markdownStep;
-    } catch {
-      status.textContent = "浏览器未能自动复制，请手动复制选中的全文。" + markdownStep;
-      const field = $("copy-text"); field.value = text; $("copy-dialog").showModal(); field.focus(); field.select();
+    if (!copied) {
+      const text = await source;
+      try {await clipboard.writeText(text);} catch {const field = $("copy-text"); field.value = text; $("copy-dialog").showModal(); field.focus(); field.select(); button.textContent = "手动复制"; return;}
     }
-  } catch (error) {status.textContent = "未能复制回答。" + error.message;}
+    button.textContent = "✓ 已复制"; status.textContent = "";
+    setTimeout(() => {if (button.isConnected) button.textContent = "复制";},1800);
+  } catch (error) {status.textContent = error.message;}
   finally {button.disabled = false;}
 });
 
@@ -953,6 +937,7 @@ document.querySelector(".conversation").addEventListener("click",async event => 
   } catch (error) {failed(error);}
 });
 function showResult(response, focus=true) {
+  if ($("recovery-dialog").open) $("recovery-dialog").close();
   $("desk-result").textContent = JSON.stringify(response,null,2);
   const directory = (response.result?.tool === "list" && !response.result.error && !response.result.cancelled) ||
     (response.result?.tool === "context" && Array.isArray(response.result.entries));
@@ -1051,13 +1036,25 @@ async function finishQuestion(answers) {
   } finally {task = ""; ++generation; controls(); await refresh();}
 }
 QuestionForm.actions(answers => finishQuestion(answers),() => finishQuestion(null));
+function handleManualBatch(response, focus = true) {
+  const signature = JSON.stringify(response); if (signature === manualBatchSnapshot) return;
+  manualBatchSnapshot = signature; manualBatchActive = response.state === "pending";
+  if (response.preview) {
+    if ($("recovery-dialog").open) $("recovery-dialog").close();
+    setTicket(response.preview,"manual"); mountReview(); controls();
+    if (focus) {closeDrawer(); $("review-heading").focus();}
+  } else if (response.state === "done") {
+    setTicket(null); request.value = ""; showResult({results:response.results},focus); controls();
+  }
+}
 async function preview() {
   if (request.disabled || !request.value.trim()) return;
   task = "preview"; ++generation; controls(); notice(); rememberManualCommand(null); rememberManualQuestion(null); clearManualResult();
   try {
     const next = await api("preview",{text:request.value});
-    if ("result" in next) {request.value = ""; showResult(next);}
-    else {setTicket(next,"manual"); mountReview(); closeDrawer(); controls(); $("review-heading").focus();}
+    if (next.manual_batch) {handleManualBatch(next);}
+    else if ("result" in next) {request.value = ""; showResult(next);}
+    else {if ($("recovery-dialog").open) $("recovery-dialog").close(); setTicket(next,"manual"); mountReview(); closeDrawer(); controls(); $("review-heading").focus();}
   } catch (err) {report(err,mode !== "ask" && !err.status ? "请求状态未确认，请先查看工作区再重新提交。" : "");}
   finally {task = ""; ++generation; controls(); await refresh();}
 }
@@ -1072,12 +1069,15 @@ async function resolveTicket(approve) {
   const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";
   const saveAllowlist = approve && command && ticket.whitelistable && $("allow-on-execute").checked && !!ticket.command;
   task = approve ? "approve" : "deny"; ++generation; controls(); notice();
-  if (manual && command && approve) {
+  if (manual && command && approve && !manualBatchActive) {
     rememberManualCommand(id);
     submittedManualDraft = request.value;
   }
   try {
-    const response = await api(approve ? "execute" : "cancel",saveAllowlist ? {id,remember:true} : {id});
+    const body = saveAllowlist ? {id,remember:true} : {id};
+    if (!approve && $("reject-feedback").value.trim()) body.user_feedback = $("reject-feedback").value.trim();
+    const response = await api(approve ? "execute" : "cancel",body);
+    if (response.manual_batch) {handleManualBatch(response); return;}
     if (manual && (approve || (command && response.result))) {
       if (!command || !approve || manualCommandId === id) {
         if (command && approve) {renderedManualId = id; submittedManualDraft = null;}
@@ -1092,7 +1092,7 @@ async function resolveTicket(approve) {
     if (manual && command && approve && !uncertain && manualCommandId === id) rememberManualCommand(null);
     report(err,uncertain ? "执行状态尚未确认，请先核对工作区。" : "","",uncertain && manual && command ? id : null);
   }
-  finally {setTicket(null); mountReview(); task = ""; ++generation; controls(); await refresh();}
+  finally {if (ticket?.id === id) setTicket(null); mountReview(); task = ""; ++generation; controls(); await refresh();}
 }
 $("execute").onclick = () => resolveTicket(true); $("cancel").onclick = () => resolveTicket(false);
 $("command-stop").onclick = async () => {
@@ -1117,5 +1117,171 @@ if ("Notification" in window) {
   };
 }
 document.addEventListener("visibilitychange",() => {if (!document.hidden) void refresh();});
+// Local session controls never revive old transport IDs or approval tickets.
+let archivedSession = null, workspaceRefreshAt = 0, workspaceRefreshing = false;
+let selectedReferences = [], referenceTimer, referenceMatches = [], referenceIndex = 0, referenceRange = null, referenceGeneration = 0;
+let undoPreview = null;
+function openRecovery(tab = "manual") {
+  if (!$("recovery-dialog").open) $("recovery-dialog").showModal();
+  const manual = tab === "manual";
+  $("manual-panel").hidden = !manual; $("diagnostics-panel").hidden = manual;
+  $("recovery-manual-tab").setAttribute("aria-selected",String(manual));
+  $("recovery-diagnostics-tab").setAttribute("aria-selected",String(!manual));
+}
+$("recovery-manual-tab").onclick = () => openRecovery("manual");
+$("recovery-diagnostics-tab").onclick = () => openRecovery("diagnostics");
+$("open-recovery").onclick = () => openRecovery();
+$("guide-connect").onclick = openConnection;
+$("open-trusted").onclick = async () => {
+  $("trusted-dialog").showModal();
+  try {const reply = await api("trusted/discover"); renderAllowlistPresets(reply.commands || reply.discovered_commands || []);} catch (error) {$("allowlist-status").textContent = error.message;}
+};
+for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => button.closest("dialog").close();
+$("reject-feedback").addEventListener("input",controls);
+document.addEventListener("keydown",event => {
+  if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || !ticket || ticket.tool === "remove" || ticket.destructive || ticket.tool === "ask_user" || $("execute").disabled) return;
+  const target = event.target;
+  if (document.querySelector("dialog[open]") || target.matches("input,textarea,[contenteditable=true]") && !review.contains(target)) return;
+  event.preventDefault(); void resolveTicket(true);
+});
+let theme = "system";
+try {const saved = localStorage.getItem("gemini-local-desk.theme"); if (["system","light","dark"].includes(saved)) theme = saved;} catch {}
+function applyTheme() {
+  if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = theme;
+  $("theme-toggle").textContent = {system:"跟随系统",light:"浅色模式",dark:"深色模式"}[theme];
+}
+$("theme-toggle").onclick = () => {theme = {system:"light",light:"dark",dark:"system"}[theme]; try {localStorage.setItem("gemini-local-desk.theme",theme);} catch {} applyTheme();};
+applyTheme();
+function railButton(label, subtitle, action) {
+  const button = document.createElement("button"), text = document.createElement("span"); button.type = "button"; text.textContent = label; button.append(text);
+  if (subtitle) {const hint = document.createElement("small"); hint.textContent = subtitle; button.append(hint);}
+  button.onclick = action; return button;
+}
+async function refreshWorkspaceViews(force = false) {
+  if (!ready || workspaceRefreshing || !force && Date.now() < workspaceRefreshAt) return;
+  workspaceRefreshing = true; workspaceRefreshAt = Date.now() + 4000;
+  const results = await Promise.allSettled([api("workspaces"),api("checkpoints")]);
+  try {
+    if (results[0].status === "fulfilled") {
+      const info = results[0].value, workspaces = $("recent-workspaces"), sessions = $("session-list");
+      const signature = JSON.stringify(info);
+      if (workspaces.dataset.signature !== signature) {
+        workspaces.dataset.signature = signature; workspaces.replaceChildren(); sessions.replaceChildren();
+        for (const item of info.workspaces || []) {
+          if (item.current) continue;
+          workspaces.append(railButton(item.name,item.path,async () => {
+            try {await api("workspace/switch",{path:item.path}); archivedSession = null; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect();}
+            catch (error) {feedback(error.message);}
+          }));
+        }
+        for (const item of info.sessions || []) {
+          const button = railButton(item.title || "项目会话",item.parent_id ? "续接自上一场会话" : "已保存在本机",async () => {
+            try {const history = await api("sessions/history",{id:item.id}); archivedSession = item.id; historyData = {...history,can_send:false,state:"archived"}; $("return-live").hidden = false; renderChat(); closeDrawer();}
+            catch (error) {feedback(error.message);}
+          });
+          button.setAttribute("aria-current",String(item.id === archivedSession)); sessions.append(button);
+        }
+        if (!sessions.childElementCount) {const hint = document.createElement("p"); hint.className = "side-hint"; hint.textContent = "暂无历史会话"; sessions.append(hint);}
+        if (info.warning) feedback(info.warning);
+      }
+    }
+    if (results[1].status === "fulfilled") {
+      const info = results[1].value, box = $("changed-files"), signature = JSON.stringify(info);
+      if (box.dataset.signature !== signature) {
+        box.dataset.signature = signature; box.replaceChildren();
+        for (const change of info.changes || []) {
+          const button = railButton(change.path,`+${change.added || 0} −${change.removed || 0}`,() => {
+            const row = [...$("messages").querySelectorAll("[data-undo-checkpoint]")].find(button => button.dataset.undoCheckpoint === change.checkpoint_id)?.closest("article");
+            if (row) {const group = row.closest(".readonly-group"); if (group) group.open = true; row.querySelector("details").open = true; row.scrollIntoView({block:"center"}); closeDrawer();} else void undoChange(change.checkpoint_id);
+          }); box.append(button);
+        }
+        if (!box.childElementCount) {const hint = document.createElement("p"); hint.className = "side-hint"; hint.textContent = "本轮没有未撤销的文件修改"; box.append(hint);}
+        const pending = (info.checkpoints || []).filter(item => !item.undone);
+        $("undo-all").hidden = !pending.length;
+        $("undo-all").disabled = !!archivedSession;
+        $("undo-all").onclick = () => undoChange(null);
+        const undone = new Set((info.checkpoints || []).filter(item => item.undone).map(item => item.id));
+        for (const button of $("messages").querySelectorAll("[data-undo-checkpoint]")) {button.disabled = undone.has(button.dataset.undoCheckpoint); if (button.disabled) button.textContent = "✓ 已撤销";}
+      }
+    }
+  } finally {workspaceRefreshing = false;}
+}
+$("return-live").onclick = async () => {archivedSession = null; $("return-live").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; await refresh();};
+async function undoChange(id) {
+  if (archivedSession) {feedback("请先返回当前对话，再撤销修改"); return false;}
+  try {
+    const result = await api(id ? "checkpoints/undo" : "checkpoints/undo_all",id ? {id} : {});
+    if (result.status === "conflict") {
+      undoPreview = result.preview_id; $("undo-title").textContent = result.title || "文件已有新改动";
+      ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = ""; $("undo-dialog").showModal(); return false;
+    }
+    feedback("已撤销修改，下次提问会同步本机状态"); void refreshWorkspaceViews(true); return true;
+  } catch (error) {feedback(error.message); return false;}
+}
+$("messages").addEventListener("click",event => {const button = event.target.closest("[data-undo-checkpoint]"); if (button && !button.disabled) void undoChange(button.dataset.undoCheckpoint);});
+$("undo-confirm").onclick = async () => {
+  if (!undoPreview) return; $("undo-confirm").disabled = true;
+  try {const result = await api("execute",{id:undoPreview});
+    if (result.status === "conflict") {undoPreview = result.preview_id; $("undo-title").textContent = result.title || "下一处文件已有新改动"; ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = "已撤销前面已确认的修改，请继续核对这一处。";}
+    else {if (result.result?.error) throw new Error(result.result.error); undoPreview = null; $("undo-dialog").close(); feedback("已按预览回退文件"); void refreshWorkspaceViews(true);}}
+  catch (error) {$("undo-status").textContent = error.message; undoPreview = null;}
+  finally {$("undo-confirm").disabled = false;}
+};
+async function cancelUndo() {if (undoPreview) {try {await api("cancel",{id:undoPreview});} catch {} undoPreview = null;} $("undo-dialog").close();}
+$("undo-cancel").onclick = cancelUndo; $("undo-dialog").oncancel = event => {event.preventDefault(); void cancelUndo();};
+function renderReferences() {
+  const box = $("reference-chips"); box.replaceChildren();
+  for (const path of selectedReferences) {
+    const chip = document.createElement("span"), label = document.createElement("span"), remove = document.createElement("button");
+    chip.className = "reference-chip"; chip.dataset.path = path; label.textContent = path; remove.type = "button"; remove.textContent = "×"; remove.setAttribute("aria-label","移除引用 " + path);
+    remove.onclick = () => {selectedReferences = selectedReferences.filter(item => item !== path); renderReferences(); field.focus();}; chip.append(label,remove); box.append(chip);
+  }
+}
+function closeReferences() {$("reference-suggestions").hidden = true; referenceMatches = []; field.removeAttribute("aria-activedescendant"); field.setAttribute("aria-expanded","false");}
+function chooseReference(index) {
+  const entry = referenceMatches[index]; if (!entry || !referenceRange) return;
+  if (selectedReferences.length >= 5 && !selectedReferences.includes(entry.path)) {feedback("每条消息最多引用 5 项"); return;}
+  if (!selectedReferences.includes(entry.path)) selectedReferences.push(entry.path);
+  field.setRangeText("",referenceRange.start,referenceRange.end,"end"); closeReferences(); renderReferences(); resizeField(); field.focus();
+}
+function drawSuggestions() {
+  const box = $("reference-suggestions"); box.replaceChildren();
+  for (const [index,entry] of referenceMatches.entries()) {
+    const button = document.createElement("button"); button.type = "button"; button.id = "reference-option-" + index; button.setAttribute("role","option"); button.setAttribute("aria-selected",String(index === referenceIndex)); button.textContent = (entry.type === "dir" ? "▸ " : "") + entry.path; button.onclick = () => chooseReference(index); box.append(button);
+  }
+  box.hidden = !referenceMatches.length; field.setAttribute("aria-expanded",String(!box.hidden));
+  if (!box.hidden) {field.setAttribute("aria-controls",box.id); field.setAttribute("aria-activedescendant","reference-option-" + referenceIndex);}
+}
+field.addEventListener("input",() => {
+  clearTimeout(referenceTimer); const cursor = field.selectionStart, prefix = field.value.slice(0,cursor), match = /(?:^|\s)@([^\s@]*)$/.exec(prefix), gen = ++referenceGeneration;
+  if (!match) {closeReferences(); return;}
+  referenceRange = {start:cursor - match[1].length - 1,end:cursor};
+  referenceTimer = setTimeout(async () => {
+    try {const result = await api("workspace/suggest",{query:match[1]}); if (gen !== referenceGeneration) return; referenceMatches = (result.entries || []).slice(0,8); referenceIndex = 0; drawSuggestions();}
+    catch {if (gen === referenceGeneration) closeReferences();}
+  },120);
+});
+field.addEventListener("keydown",event => {
+  if ($("reference-suggestions").hidden || event.isComposing) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {event.preventDefault(); event.stopImmediatePropagation(); referenceIndex = (referenceIndex + (event.key === "ArrowDown" ? 1 : -1) + referenceMatches.length) % referenceMatches.length; drawSuggestions();}
+  else if (["Enter","Tab"].includes(event.key)) {event.preventDefault(); event.stopImmediatePropagation(); chooseReference(referenceIndex);}
+  else if (event.key === "Escape") {event.preventDefault(); closeReferences();}
+},true);
+function outgoingReferences(text) {return [...new Set([...selectedReferences,...[...text.matchAll(/(?:^|\s)@([^\s@]+)/g)].map(match => match[1])])];}
+function clearReferences() {selectedReferences = []; renderReferences(); closeReferences();}
+async function previewHandoff() {
+  $("handoff-status").textContent = "正在核对本机会话…";
+  try {const result = await api("handoff/preview",{next_goal:$("handoff-goal").value}); $("handoff-preview").textContent = typeof result.summary === "string" ? result.summary : JSON.stringify(result.summary || result,null,2); $("handoff-status").textContent = "";}
+  catch (error) {$("handoff-status").textContent = error.message;}
+}
+$("open-handoff").onclick = () => {$("handoff-dialog").showModal(); void previewHandoff();};
+$("handoff-refresh").onclick = previewHandoff;
+$("handoff-confirm").onclick = async () => {
+  $("handoff-confirm").disabled = true;
+  try {await api("handoff/prepare",{next_goal:$("handoff-goal").value}); archivedSession = null; $("handoff-dialog").close(); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
+  catch (error) {$("handoff-status").textContent = error.message;}
+  finally {$("handoff-confirm").disabled = false;}
+};
+
 setInterval(refresh,1200);
 void connect();
