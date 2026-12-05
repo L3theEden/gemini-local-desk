@@ -25,8 +25,8 @@ class V2WorkspaceTests(unittest.TestCase):
         self.root.mkdir()
         self.other.mkdir()
         self.state = self.base / "state"
-        (self.root / "README.md").write_text("# one\nfirst workspace\n")
-        (self.other / "README.md").write_text("# two\nsecond workspace\n")
+        (self.root / "README.md").write_text("# one\nfirst workspace\n", encoding="utf-8")
+        (self.other / "README.md").write_text("# two\nsecond workspace\n", encoding="utf-8")
         self.desk = self.make_desk(self.root)
         self.serial = 0
         self.bridge = None
@@ -68,7 +68,7 @@ class V2WorkspaceTests(unittest.TestCase):
         self.api("policy", mode="write")
         changed = self.apply("write", path="notes.md", content="# 笔记\n")
         script = self.root / "fail.py"
-        script.write_text("import sys\nsys.exit(7)\n")
+        script.write_text("import sys\nsys.exit(7)\n", encoding="utf-8")
         command = subprocess.list2cmdline([sys.executable, "fail.py"]) if os.name == "nt" else shlex.join([sys.executable, "fail.py"])
         self.assertEqual(self.apply("command", command=command)["exit_code"], 7)
         self.ready()
@@ -117,7 +117,7 @@ class V2WorkspaceTests(unittest.TestCase):
         self.assertIn("second workspace", read["text"])
         self.api("policy", mode="write")
         self.apply("write", path="new.txt", content="new")
-        self.assertEqual((self.other / "new.txt").read_text(), "new")
+        self.assertEqual((self.other / "new.txt").read_text(encoding="utf-8"), "new")
         self.assertFalse((self.root / "new.txt").exists())
         self.assertFalse((self.root / "old.txt").exists())
 
@@ -165,7 +165,7 @@ class V2WorkspaceTests(unittest.TestCase):
         self.api("chat/send", bridge=self.bridge, id="with-ref", text=text, refs=["README.md"])
         wire = self.peer("status")["outbound"]["text"]
         self.assertIn("first workspace", wire)
-        (self.root / "README.md").write_text("changed after send")
+        (self.root / "README.md").write_text("changed after send", encoding="utf-8")
         self.api("chat/send", bridge=self.bridge, id="with-ref", text=text, refs=["README.md"])
         self.assertEqual(self.peer("status")["outbound"]["text"], wire)
         with self.assertRaises(RequestError) as changed:
@@ -189,7 +189,7 @@ class V2WorkspaceTests(unittest.TestCase):
         self.apply("read", path="README.md")
         self.apply("write", path="result.md", content="# changed\n")
         script = self.root / "fail.py"
-        script.write_text("import sys\nprint('real failure')\nsys.exit(7)\n")
+        script.write_text("import sys\nprint('real failure')\nsys.exit(7)\n", encoding="utf-8")
         command = subprocess.list2cmdline([sys.executable, "fail.py"]) if os.name == "nt" else shlex.join([sys.executable, "fail.py"])
         failed = self.apply("command", command=command)
         self.assertEqual(failed["exit_code"], 7)

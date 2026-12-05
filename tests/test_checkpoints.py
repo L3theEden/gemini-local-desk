@@ -48,22 +48,22 @@ class CheckpointTests(unittest.TestCase):
 
     def test_external_edit_requires_review_and_rechecks_reviewed_version(self):
         target = self.root / "a.py"
-        target.write_text("original\n")
+        target.write_text("original\n", encoding="utf-8")
         result = self.execute("write", path="a.py", content="agent\n")
-        target.write_text("user\n")
+        target.write_text("user\n", encoding="utf-8")
         public, plan = self.engine.preview_undo(result["checkpoint_id"])
         self.assertTrue(public["conflict"])
         self.assertIn("user", public["detail"])
-        self.assertEqual(target.read_text(), "user\n")
-        target.write_text("new user edit\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "user\n")
+        target.write_text("new user edit\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "又有变化"):
             self.engine.execute(plan)
-        self.assertEqual(target.read_text(), "new user edit\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "new user edit\n")
         public, reviewed = self.engine.preview_undo(result["checkpoint_id"])
         self.assertTrue(public["conflict"])
         result = self.engine.execute(reviewed)
         self.assertEqual(result["reverted_files"], ["a.py"])
-        self.assertEqual(target.read_text(), "original\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
 
     def test_reverse_order_rollback_rebases_restored_file_identity(self):
         target = self.root / "a.txt"
@@ -96,19 +96,19 @@ class CheckpointTests(unittest.TestCase):
 
     def test_move_source_change_rolls_back_just_published_destination(self):
         source = self.root / "a.txt"
-        source.write_text("original")
+        source.write_text("original", encoding="utf-8")
         _, plan = self.engine.preview({"tool": "move", "args": {"src": "a.txt", "dst": "new/deep/a.txt"}})
         unlink = self.engine._unlink_file
 
         def change_source(operation):
             if operation.path == "a.txt":
-                source.write_text("external")
+                source.write_text("external", encoding="utf-8")
             return unlink(operation)
 
         with patch.object(self.engine, "_unlink_file", side_effect=change_source):
             with self.assertRaisesRegex(ValueError, "变化"):
                 self.engine.execute(plan)
-        self.assertEqual(source.read_text(), "external")
+        self.assertEqual(source.read_text(encoding="utf-8"), "external")
         self.assertFalse((self.root / "new").exists())
         self.assertEqual(self.engine.checkpoint_overview(), [])
 
@@ -123,22 +123,22 @@ class CheckpointTests(unittest.TestCase):
 
     def test_failed_multi_path_undo_preserves_new_external_source_edit(self):
         source = self.root / "source.txt"
-        source.write_text("original")
+        source.write_text("original", encoding="utf-8")
         result = self.execute("move", src="source.txt", dst="destination.txt")
         _, undo = self.engine.preview_undo(result["checkpoint_id"])
         restore = self.engine._restore_state
 
         def fail_later(path, desired, current):
             if path == "destination.txt":
-                source.write_text("external edit during undo")
+                source.write_text("external edit during undo", encoding="utf-8")
                 raise OSError("synthetic inverse failure")
             return restore(path, desired, current)
 
         with patch.object(self.engine, "_restore_state", side_effect=fail_later):
             with self.assertRaises(OSError):
                 self.engine.execute(undo)
-        self.assertEqual(source.read_text(), "external edit during undo")
-        self.assertEqual((self.root / "destination.txt").read_text(), "original")
+        self.assertEqual(source.read_text(encoding="utf-8"), "external edit during undo")
+        self.assertEqual((self.root / "destination.txt").read_text(encoding="utf-8"), "original")
 
     def test_empty_snapshots_count_toward_capacity(self):
         self.engine._checkpoints.budget = 700
@@ -149,7 +149,7 @@ class CheckpointTests(unittest.TestCase):
 
     def test_diff_hunks_include_true_line_numbers(self):
         target = self.root / "many.txt"
-        target.write_text("".join(f"line {i}\n" for i in range(1, 101)))
+        target.write_text("".join(f"line {i}\n" for i in range(1, 101)), encoding="utf-8")
         public, _ = self.engine.preview({"tool": "edit", "args": {"path": "many.txt", "edits": [
             {"old_text": "line 90\n", "new_text": "changed 90\n"}]}})
         rows = [line for hunk in public["hunks"] for line in hunk["lines"]]
@@ -176,9 +176,9 @@ class CheckpointTests(unittest.TestCase):
 
     def test_undo_does_not_follow_replaced_parent_and_keeps_unrelated_new_files(self):
         result = self.execute("write", path="new/deep/a.txt", content="agent")
-        (self.root / "new/deep/keep.txt").write_text("user")
+        (self.root / "new/deep/keep.txt").write_text("user", encoding="utf-8")
         self.undo(result)
-        self.assertEqual((self.root / "new/deep/keep.txt").read_text(), "user")
+        self.assertEqual((self.root / "new/deep/keep.txt").read_text(encoding="utf-8"), "user")
         if os.name == "posix":
             result = self.execute("write", path="new/deep/a.txt", content="agent")
             (self.root / "new").rename(self.root / "original")

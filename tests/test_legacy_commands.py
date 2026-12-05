@@ -39,5 +39,5 @@ class LegacyCommandTests(unittest.TestCase):
                             result = json.loads(response['reply'])['result']
                             self.assertEqual(result['authorization'], 'allowlist')
                         self.assertEqual(result['exit_code'], 0)
-                        self.assertEqual(result['output'].strip(), '5000' if rule['alias'] == 'large' else 'first\nsecond')
+                        self.assertEqual(result['output'].splitlines(), ['5000'] if rule['alias'] == 'large' else ['first','second'])
                         desk.dispatch('/api/bridge/ack', {'bridge': bridge, 'id': key})

@@ -69,7 +69,10 @@ def prepare(engine, refs):
         allocation = remaining // (len(refs) - index)
         try:
             _, plan = engine.preview({"tool": "list", "args": {"path": path, "limit": 100}})
-        except (NotADirectoryError, FileNotFoundError):
+        except (NotADirectoryError, FileNotFoundError, ValueError):
+            # The Windows directory walker reports an ordinary file as a
+            # ValueError. The file reader below independently revalidates all
+            # path, link, regular-file and UTF-8 restrictions.
             plan = None
         if plan is not None:
             listing = engine.execute(plan)

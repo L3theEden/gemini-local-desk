@@ -133,6 +133,7 @@ class DeskAllowlistTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
         )
         try:
             banner_lines = [proc.stdout.readline() for _ in range(4)]

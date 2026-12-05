@@ -1,11 +1,13 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from localdesk.engine import Engine
 from localdesk.protocol import command_fingerprint, instructions, parse_bridge_request, parse_request, tool_help
 from localdesk.server import DeskServer
+from localdesk import protocol
 
 
 class ProtocolV2Tests(unittest.TestCase):
@@ -13,6 +15,8 @@ class ProtocolV2Tests(unittest.TestCase):
         # v1.12.0 instructions([], no project data) was 1317 characters.
         guide = instructions([])
         self.assertLessEqual(len(guide), int(1317 * .85))
+        with patch.object(protocol, "COMMAND_GUIDE", protocol.COMMAND_GUIDE.replace("POSIX /bin/sh", "Windows cmd.exe")):
+            self.assertLessEqual(len(instructions([])), int(1317 * .85))
         self.assertNotIn("LOCALDESK_COMMAND_V1", guide)
         self.assertNotIn("mkdir", guide)
         self.assertNotIn("\nrun ", guide)

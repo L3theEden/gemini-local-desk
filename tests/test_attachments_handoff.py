@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from localdesk import attachments, handoff
@@ -16,16 +17,27 @@ class AttachmentTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.engine = Engine(self.root)
         (self.root / "localdesk").mkdir()
-        (self.root / "localdesk" / "relay.py").write_text("answer = 42\n")
-        (self.root / "README.md").write_text("# 项目\n启动步骤\n")
-        (self.root / ".env").write_text("SECRET=x")
-        (self.root / "id_rsa").write_text("SECRET=x")
+        (self.root / "localdesk" / "relay.py").write_text("answer = 42\n", encoding="utf-8")
+        (self.root / "README.md").write_bytes("# 项目\n启动步骤\n".encode("utf-8"))
+        (self.root / ".env").write_text("SECRET=x", encoding="utf-8")
+        (self.root / "id_rsa").write_text("SECRET=x", encoding="utf-8")
 
     def test_suggestions_filter_secrets_and_support_relative_prefix(self):
         self.assertIn({"path": "localdesk/relay.py", "type": "file"}, attachments.suggest(self.engine, "rel")["entries"])
         self.assertEqual(attachments.suggest(self.engine, "localdesk/rel")["entries"], [{"path": "localdesk/relay.py", "type": "file"}])
         self.assertEqual(attachments.suggest(self.engine, ".env")["entries"], [])
         self.assertEqual(attachments.suggest(self.engine, "id_rsa")["entries"], [])
+
+    def test_windows_file_probe_falls_back_to_the_independently_safe_reader(self):
+        original = self.engine.preview
+        def windows_probe(request):
+            if request["tool"] == "list":
+                raise ValueError("父目录必须是普通目录。")
+            return original(request)
+        with patch.object(self.engine, "preview", side_effect=windows_probe):
+            self.assertEqual(attachments.prepare(self.engine, ["README.md"])[0]["text"], "# 项目\n启动步骤\n")
+            with self.assertRaises(ValueError):
+                attachments.prepare(self.engine, [".env"])
 
     def test_references_inline_exact_file_lines_and_directory_children(self):
         refs = attachments.prepare(self.engine, ["README.md", "localdesk"])
@@ -40,7 +52,7 @@ class AttachmentTests(unittest.TestCase):
 
     def test_caps_and_line_continuation_are_truthful(self):
         for name in ("a.txt", "b.txt", "c.txt"):
-            (self.root / name).write_text("你好abc\n" * 9000)
+            (self.root / name).write_text("你好abc\n" * 9000, encoding="utf-8")
         refs = attachments.prepare(self.engine, ["a.txt", "b.txt", "c.txt"])
         self.assertLessEqual(sum(len(item["text"].encode()) for item in refs), 32768)
         for item in refs:
@@ -74,7 +86,7 @@ class AttachmentTests(unittest.TestCase):
         directory = self.root / "many"
         directory.mkdir()
         for index in range(130):
-            (directory / f"entry{index}.txt").write_text("x")
+            (directory / f"entry{index}.txt").write_text("x", encoding="utf-8")
         listing = attachments.prepare(self.engine, ["many"])[0]
         self.assertEqual(len(listing["entries"]), 100)
         self.assertEqual(listing["next_offset"], 100)

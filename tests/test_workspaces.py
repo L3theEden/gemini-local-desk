@@ -39,7 +39,7 @@ class WorkspaceTests(unittest.TestCase):
         command = loaded["messages"][-1]
         self.assertEqual(json.loads(command["result"])["result"]["exit_code"], 7)
         self.assertLessEqual(len(command["result"].encode()), 4096)
-        self.assertNotIn("secret-approval", journal.path.read_text())
+        self.assertNotIn("secret-approval", journal.path.read_text(encoding="utf-8"))
         self.assertNotIn("preview_id", command)
         self.assertEqual(restarted.history(other.id)["session"]["parent_id"], journal.id)
 
@@ -51,7 +51,7 @@ class WorkspaceTests(unittest.TestCase):
         overview = self.store.overview()
         self.assertEqual(len(overview["workspaces"]), 10)
         self.assertTrue(overview["workspaces"][0]["current"])
-        meta = json.loads((self.store.workspace_dir / "meta.json").read_text())
+        meta = json.loads((self.store.workspace_dir / "meta.json").read_text(encoding="utf-8"))
         self.assertNotIn("git_write", meta)
         if os.name == "posix":
             for directory in (self.data, self.data / "workspaces", self.store.workspace_dir, self.store.sessions_dir):
@@ -73,11 +73,11 @@ class WorkspaceTests(unittest.TestCase):
     def test_symlink_and_wrong_owner_storage_are_nonfatal(self):
         journal = self.store.begin_session("web")
         target = self.base / "outside"
-        target.write_text("untouched")
+        target.write_text("untouched", encoding="utf-8")
         journal.path.unlink()
         journal.path.symlink_to(target)
         journal.record({"id": "m1", "role": "user", "text": "secret"})
-        self.assertEqual(target.read_text(), "untouched")
+        self.assertEqual(target.read_text(encoding="utf-8"), "untouched")
         self.assertEqual(self.store.overview()["sessions"], [])
         self.assertTrue(self.store.warning)
         real_uid = os.getuid()
@@ -120,9 +120,9 @@ class WorkspaceTests(unittest.TestCase):
             self.store.open_workspace(self.root, mode)
             restarted = WorkspaceStore(self.root, self.data)
             self.assertEqual(restarted.mode, mode)
-            self.assertNotIn("git", (self.store.workspace_dir / "meta.json").read_text())
+            self.assertNotIn("git", (self.store.workspace_dir / "meta.json").read_text(encoding="utf-8"))
         meta = self.store.workspace_dir / "meta.json"
-        meta.write_text(json.dumps({"path": str(self.root), "mode": {"bad": "shape"}}))
+        meta.write_text(json.dumps({"path": str(self.root), "mode": {"bad": "shape"}}), encoding="utf-8")
         self.assertEqual(WorkspaceStore(self.root, self.data).mode, "read")
 
     def test_twentieth_active_session_is_limit_and_abandoned_sessions_can_be_evicted(self):
