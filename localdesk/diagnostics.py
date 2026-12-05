@@ -21,7 +21,7 @@ OPERATIONS = frozenset({
     "command/result", "bridge/start", "bridge/resume", "bridge/status", "bridge/pair/begin",
     "bridge/pair/finish", "bridge/request", "bridge/classify", "bridge/answer", "bridge/activity",
     "bridge/delivered", "bridge/ack", "bridge/stop", "diagnostics/export", "diagnostics/event",
-    "allowlist/add", "allowlist/remove", "allowlist/add-preset", "git-auto",
+    "allowlist/add", "allowlist/remove", "git-auto", "git-policy", "trusted/discover",
 })
 _TOOLS = frozenset({"ask_user", "context", "list", "read", "search",
                     "mkdir", "edit", "write", "command", "run", "tool_help", "batch"})

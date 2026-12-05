@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import stat
 import subprocess
@@ -23,6 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from . import context as project_context
+from . import discovery
 from . import search
 from .allowlist import literal_argv
 from .git_command import git_commands
@@ -470,6 +472,13 @@ def _program_identity(path):
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
+def legacy_task_command(argv):
+    parts = tuple(argv)
+    if parts and all(part and not any(ch.isspace() or ch in "\"'\\&|;<>()`$#*?[]" for ch in part) for part in parts):
+        return " ".join(parts)
+    return shlex.join(parts) if POSIX else subprocess.list2cmdline(list(parts))
+
+
 def _task_argv(argv, root, *, direct=False):
     """Pin the reviewed program, independent of CreateProcess/exec search rules."""
     program = Path(argv[0])
@@ -512,14 +521,14 @@ def _task_argv(argv, root, *, direct=False):
 
 
 class Engine:
-    def __init__(self, root: Path, tasks: dict[str, list[str]]):
+    def __init__(self, root: Path, tasks: dict[str, list[str]] | None = None):
         self.root = Path(root).resolve(strict=True)
         root_stat = self.root.stat()
         if not stat.S_ISDIR(root_stat.st_mode):
             raise ValueError("工作区必须是目录。")
         self._root_identity = (root_stat.st_dev, root_stat.st_ino)
         self.tasks = {}
-        for name, argv in tasks.items():
+        for name, argv in (tasks or {}).items():
             if (not isinstance(name, str) or not name.strip() or len(name) > 128
                     or not isinstance(argv, list) or not argv
                     or any(not isinstance(v, str) or "\x00" in v for v in argv)
@@ -707,19 +716,46 @@ class Engine:
     def bind_direct_command(self, plan):
         """Resolve a literal command to a program outside the selected workspace."""
         if plan.tool != "command":
-            raise ValueError("只有临时命令可加入命令白名单。")
+            raise ValueError("只有临时命令可加入受信任命令。")
         argv = _task_argv(literal_argv(plan.content), self.root, direct=True)
         return replace(plan, argv=argv, program_identity=_program_identity(argv[0]))
+
+    def bind_legacy_task(self, plan, argv):
+        """Bind a session-scoped legacy --tasks entry for direct argv execution."""
+        if plan.tool != "command":
+            raise ValueError("只有命令请求可绑定会话任务。")
+        resolved = _task_argv(tuple(argv), self.root)
+        return replace(plan, argv=resolved, program_identity=_program_identity(resolved[0]))
+
+    def legacy_task_rule(self, name, argv):
+        command = validate_command_text(legacy_task_command(argv))
+        _, plan = self.preview({"tool": "command", "args": {"command": command, "cwd": "."}})
+        bound = self.bind_legacy_task(plan, argv)
+        return {
+            **self.command_rule(bound),
+            "alias": name.strip()[:40],
+            "source": "legacy_task",
+        }
+
+    def read_root_config(self, filename, *, max_bytes=64 * 1024):
+        name = _relative(filename)
+        if "/" in name:
+            raise ValueError("仅支持读取项目根目录配置文件。")
+        with self._directory(()) as (base, fd):
+            return _read_file(base, fd, name, max_bytes=max_bytes)[0]
+
+    def discover_commands(self):
+        return discovery.discover_project_commands(self)
 
     def git_program(self):
         path, = _task_argv(("git",), self.root, direct=True)
         return path, _program_identity(path)
 
-    def bind_git_command(self, plan, program):
+    def bind_git_command(self, plan, program, *, mode="write"):
         if plan.tool != "command" or os.pathsep in str(self.root.parent):
             raise ValueError("该请求不能按 Git 授权自动执行。")
         path, identity = program
-        steps = git_commands(plan.content, windows=not POSIX)
+        steps = git_commands(plan.content, windows=not POSIX, mode=mode)
         return replace(plan, argv=(path,), program_identity=identity, git_steps=steps)
 
     @staticmethod

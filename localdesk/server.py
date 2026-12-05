@@ -11,8 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
 from . import __version__, questions
-from .allowlist import Allowlist, COMMAND_PRESETS
+from .allowlist import Allowlist, same_binding, validate_alias
 from .diagnostics import Diagnostics, MAX_DIAGNOSTICS_BODY, OPERATIONS
+from .engine import legacy_task_command, validate_command_text
+from .git_command import GIT_POLICY_LEVELS
 from .protocol import decode, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, GitGrant, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
 
@@ -81,7 +83,8 @@ class DeskServer(ThreadingHTTPServer):
     max_question_receipts = 32
     max_pending = 12
 
-    def __init__(self, engine, root, tasks, port=0, allowlist_path=None):
+    def __init__(self, engine, root, tasks=None, port=0, allowlist_path=None):
+        tasks = tasks or {}
         self.engine = engine
         self.diagnostics = Diagnostics()
         self.token = secrets.token_urlsafe(32)
@@ -93,7 +96,7 @@ class DeskServer(ThreadingHTTPServer):
         self.git_grant = None
         self.allowlist = Allowlist(allowlist_path)
         self.allowlist_revision = 0
-        self.allowlist_presets = self._available_presets()
+        self.legacy_tasks = self._build_legacy_tasks(tasks)
         self.bridge = None
         self.bridge_error = None
         self.on_bridge_start = None
@@ -128,7 +131,7 @@ class DeskServer(ThreadingHTTPServer):
             return self._diagnostics_request(route, body)
         shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
                   "/api/allowlist/add": {"entry"}, "/api/allowlist/remove": {"entry"},
-                  "/api/allowlist/add-preset": {"preset"}, "/api/git-auto": {"enabled"},
+                  "/api/trusted/discover": set(), "/api/git-auto": {"enabled"}, "/api/git-policy": {"level"},
                   "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
                   "/api/exports/markdown": {"bridge", "id", "path"},
                   "/api/exports/source": {"bridge", "id"},
@@ -144,7 +147,7 @@ class DeskServer(ThreadingHTTPServer):
         if route not in shapes:
             raise RequestError(404, "未知接口。")
         optional = {"/api/bridge/start": {"question"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
-                    "/api/allowlist/add": {"cwd"}, "/api/allowlist/remove": {"cwd"}, "/api/execute": {"remember"},
+                    "/api/allowlist/add": {"cwd", "alias", "source"}, "/api/allowlist/remove": {"cwd"}, "/api/execute": {"remember"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
                     "/api/chat/send": {"after_message"}, "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:
@@ -189,17 +192,14 @@ class DeskServer(ThreadingHTTPServer):
                     command = {"id": key, "stopping": op.cancel_event.is_set()}
                     if op.authorization:
                         command["authorization"] = op.authorization
-                overview = {"mode": self.mode, "git_auto": self.git_grant is not None,
+                git_policy = self.git_grant.level if self.git_grant else "off"
+                overview = {"mode": self.mode, "git_auto": self.git_grant is not None, "git_policy": git_policy,
                             **self._allowlist_overview(self.allowlist.entries()), "bridge": meta,
                             "resumable_mac": {"id": self.bridge.id} if self._can_resume(self.bridge) else None,
                             "command": command,
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error}
                 if route == "/api/session":
-                    return {**self.session_info, **overview, "allowlist_presets": [
-                        {"id": name, "label": label, "description": description,
-                         "commands": [rule["command"] for rule in rules],
-                         "programs": {rule["command"]: rule["program"] for rule in rules}}
-                        for name, (label, description, rules) in self.allowlist_presets.items()]}
+                    return {**self.session_info, **overview, "discovered_commands": self.engine.discover_commands()}
                 if live:
                     meta["status"] = live.status(self.mode)
                     meta["status"].pop("reply", None)
@@ -215,10 +215,18 @@ class DeskServer(ThreadingHTTPServer):
                 return {"mode": mode}
             if route == "/api/git-auto":
                 return self._set_git_auto(body["enabled"])
+            if route == "/api/git-policy":
+                return self._set_git_policy(body["level"])
+            if route == "/api/trusted/discover":
+                return {"discovered_commands": self.engine.discover_commands()}
             if route in ("/api/allowlist/add", "/api/allowlist/remove"):
-                return self._mutate_allowlist(body["entry"], body.get("cwd", "."), adding=route == "/api/allowlist/add")
-            if route == "/api/allowlist/add-preset":
-                return self._add_allowlist_preset(body["preset"])
+                return self._mutate_allowlist(
+                    body["entry"],
+                    body.get("cwd", "."),
+                    adding=route == "/api/allowlist/add",
+                    alias=body.get("alias", ""),
+                    source=body.get("source", "user"),
+                )
             if route == "/api/command/stop":
                 if not self.active_command or body["id"] != self.active_command[0]:
                     raise RequestError(409, "这次命令已结束或已更换。")
@@ -556,12 +564,17 @@ class DeskServer(ThreadingHTTPServer):
         result = tool_help(args, self.session_info["tasks"])
         if result.get("name") == "command" and self.mode == "all":
             if self.git_grant is not None:
-                result["git_auto"] = "当前授权适用于已连接聊天。可用 && 串联纯 Git 命令，混用 Shell 操作仍需审批。"
-            registered = {entry["command"]: entry for entry in self.allowlist.entries() if entry["cwd"] == "."}
-            active = [rule["command"] for _, _, rules in self.allowlist_presets.values() for rule in rules
-                      if registered.get(rule["command"]) == rule]
-            if active:
-                result["registered_presets"] = {"cwd": ".", "commands": active}
+                if self.git_grant.level == "read":
+                    result["git_auto"] = "当前已开启只读 Git 自动执行（status/diff/log/show/branch 等检查命令），写入与远端操作需单独审批。"
+                else:
+                    result["git_auto"] = "当前已开启读写 Git 自动执行。可用 && 串联纯 Git 命令，配置修改或混用 Shell 仍需审批。"
+                result["git_policy"] = self.git_grant.level
+            trusted = self._allowlist_overview(self.allowlist.entries())["allowlist"]
+            if trusted:
+                result["trusted_commands"] = [
+                    {"command": item["command"], "cwd": item["cwd"], **({"alias": item["alias"]} if item.get("alias") else {})}
+                    for item in trusted
+                ]
         return {**result, "tool": "tool_help"}
 
     def _prepare_batch(self, bridge, turn, items):
@@ -764,8 +777,45 @@ class DeskServer(ThreadingHTTPServer):
             return bridge.turn.snapshot()
         return {"ok": True}
 
+    @staticmethod
+    def _build_legacy_tasks(tasks):
+        legacy = {}
+        for name in sorted(tasks):
+            argv = tuple(tasks[name])
+            try:
+                command = validate_command_text(legacy_task_command(argv))
+            except ValueError:
+                continue
+            legacy.setdefault((command, "."), (name.strip()[:40], argv))
+        return legacy
+
     def _allowlist_overview(self, entries):
-        result = {"allowlist": [{key: entry[key] for key in ("command", "cwd", "program")} for entry in entries]}
+        items = [
+            {
+                "command": entry["command"],
+                "cwd": entry["cwd"],
+                "program": entry["program"],
+                "alias": entry.get("alias", ""),
+                "source": entry.get("source", "user"),
+            }
+            for entry in entries
+        ]
+        seen = {(item["command"], item["cwd"]) for item in items}
+        for (command, cwd), (alias, argv) in self.legacy_tasks.items():
+            if (command, cwd) in seen:
+                continue
+            try:
+                rule = self.engine.legacy_task_rule(alias, argv)
+            except (ValueError, OSError):
+                continue
+            items.append({
+                "command": rule["command"],
+                "cwd": rule["cwd"],
+                "program": rule["program"],
+                "alias": rule["alias"],
+                "source": "legacy_task",
+            })
+        result = {"allowlist": items}
         if self.allowlist.warning:
             result["allowlist_warning"] = self.allowlist.warning
         return result
@@ -773,64 +823,48 @@ class DeskServer(ThreadingHTTPServer):
     def _set_git_auto(self, enabled):
         if type(enabled) is not bool:
             raise RequestError(400, "Git 自动执行设置必须是布尔值。")
-        if not enabled:
+        return self._set_git_policy("write" if enabled else "off")
+
+    def _set_git_policy(self, level):
+        if not isinstance(level, str) or level not in GIT_POLICY_LEVELS:
+            raise RequestError(400, "Git 自动执行档位必须是 off、read 或 write。")
+        if level == "off":
             self.git_grant = None
-        elif self.git_grant is None:
+        else:
             if self.mode != "all":
                 raise RequestError(409, "请先切换到「全部允许」，再开启 Git 自动执行。")
-            try:
-                program = self.engine.git_program()
-            except (ValueError, OSError) as exc:
-                raise RequestError(400, "找不到工作区之外可直接运行的 Git。") from exc
-            self.git_grant = GitGrant(program)
-        return {"git_auto": self.git_grant is not None}
-
-    def _bind_allowlist_rule(self, command, cwd):
-        _, state = self.engine.preview({"tool": "command", "args": {"command": command, "cwd": cwd}})
-        return self.engine.command_rule(self.engine.bind_direct_command(state))
-
-    def _available_presets(self):
-        presets = {}
-        for name, (label, description, commands) in COMMAND_PRESETS.items():
-            rules = []
-            for command in commands:
+            if self.git_grant is None or self.git_grant.level != level:
                 try:
-                    rules.append(self._bind_allowlist_rule(command, "."))
-                except (ValueError, OSError):
-                    continue
-            if rules:
-                presets[name] = label, description, rules
-        return presets
+                    program = self.engine.git_program()
+                except (ValueError, OSError) as exc:
+                    raise RequestError(400, "找不到工作区之外可直接运行的 Git。") from exc
+                self.git_grant = GitGrant(program, level=level)
+        return {
+            "git_auto": self.git_grant is not None,
+            "git_policy": self.git_grant.level if self.git_grant else "off",
+        }
 
-    def _add_allowlist_preset(self, name):
-        if not isinstance(name, str) or name not in self.allowlist_presets:
-            raise RequestError(400, "未知或当前系统不可用的命令预设。")
-        _, _, rules = self.allowlist_presets[name]
-        try:
-            current = [self._bind_allowlist_rule(rule["command"], ".") for rule in rules]
-            if current != rules:
-                raise ValueError("预设的程序或工作目录已变化，请重新打开工作台后核对。")
-            entries, added = self.allowlist.add_missing(rules)
-        except ValueError as exc:
-            raise RequestError(400, str(exc)) from exc
-        except OSError as exc:
-            raise RequestError(400, "无法更新本机命令白名单。") from exc
-        if added:
-            self.allowlist_revision += 1
-        return {**self._allowlist_overview(entries), "added": added, "skipped": len(rules) - added}
+    def _bind_allowlist_rule(self, command, cwd, *, alias="", source="user"):
+        alias = validate_alias(alias)
+        if not isinstance(source, str) or source not in {"user", "discovered"}:
+            raise ValueError("受信任命令来源标记无效。")
+        _, state = self.engine.preview({"tool": "command", "args": {"command": command, "cwd": cwd}})
+        rule = self.engine.command_rule(self.engine.bind_direct_command(state))
+        return {**rule, "alias": alias, "source": source}
 
-    def _mutate_allowlist(self, command, cwd, *, adding):
+    def _mutate_allowlist(self, command, cwd, *, adding, alias="", source="user"):
         # Caller holds work_lock. Removing a vanished command still works: only
         # insertion needs to open and identify the executable and directory.
         try:
             if adding:
-                entries = self.allowlist.add(self._bind_allowlist_rule(command, cwd))
+                entries = self.allowlist.add(self._bind_allowlist_rule(command, cwd, alias=alias, source=source))
             else:
+                self.legacy_tasks.pop((command, cwd), None)
                 entries = self.allowlist.remove(command, cwd)
         except ValueError as exc:
             raise RequestError(400, str(exc)) from exc
         except OSError as exc:
-            raise RequestError(400, "无法更新本机命令白名单。") from exc
+            raise RequestError(400, "无法更新本机受信任命令配置。") from exc
         self.allowlist_revision += 1
         return self._allowlist_overview(entries)
 
@@ -876,18 +910,37 @@ class DeskServer(ThreadingHTTPServer):
         return {**public, "id": key, "tool": tool, "source": bridge.kind if bridge else "manual"}
 
     def _authorize_command(self, op, rule):
-        if rule and self.allowlist.match(rule["command"], rule["cwd"]) == rule:
+        matched = self.allowlist.match(rule["command"], rule["cwd"]) if rule else None
+        legacy = self.legacy_tasks.get((op.state.content, op.state.path))
+        if matched is not None and same_binding(matched, rule):
             state, authorization = op.bound_command, "allowlist"
-            grant = None
+            grant, legacy_argv = None, None
+        elif legacy is not None:
+            try:
+                state = self.engine.bind_legacy_task(op.state, legacy[1])
+            except (ValueError, OSError):
+                state = None
+            if state is not None:
+                authorization = "allowlist"
+                grant, legacy_argv = None, legacy[1]
+            else:
+                grant = self.git_grant
+                if grant is None:
+                    return False
+                try:
+                    state = self.engine.bind_git_command(op.state, grant.program, mode=grant.level)
+                except (ValueError, OSError):
+                    return False
+                authorization, legacy_argv = "git", None
         else:
             grant = self.git_grant
             if grant is None:
                 return False
             try:
-                state = self.engine.bind_git_command(op.state, grant.program)
+                state = self.engine.bind_git_command(op.state, grant.program, mode=grant.level)
             except (ValueError, OSError):
                 return False
-            authorization = "git"
+            authorization, legacy_argv = "git", None
         # _perform releases this non-blocking reservation under all outcomes.
         # This prevents auto-approved commands from waiting in the queue.
         if not self.execution_lock.acquire(blocking=False):
@@ -895,6 +948,7 @@ class DeskServer(ThreadingHTTPServer):
         op.state = state
         op.authorization = authorization
         op.git_grant = grant
+        op.legacy_argv = legacy_argv
         op.cancel_event = threading.Event()
         self.active_command = (secrets.token_urlsafe(24), op)
         return True
@@ -904,8 +958,18 @@ class DeskServer(ThreadingHTTPServer):
             return False
         if op.authorization == "git":
             return op.git_grant is not None and op.git_grant is self.git_grant
+        if op.legacy_argv is not None:
+            legacy = self.legacy_tasks.get((op.state.content, op.state.path))
+            if legacy is None or legacy[1] != op.legacy_argv:
+                return False
+            try:
+                rechecked = self.engine.bind_legacy_task(op.state, op.legacy_argv)
+            except (ValueError, OSError):
+                return False
+            return same_binding(self.engine.command_rule(rechecked), self.engine.command_rule(op.state))
         rule = self.engine.command_rule(op.state)
-        return self.allowlist.match(rule["command"], rule["cwd"]) == rule
+        matched = self.allowlist.match(rule["command"], rule["cwd"])
+        return matched is not None and same_binding(matched, rule)
 
     def _approve(self, key, *, remember=False):
         with self.work_lock:

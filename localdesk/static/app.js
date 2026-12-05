@@ -24,7 +24,8 @@ let submittedManualDraft = null, noticeCommandId = null;
 const browserEventLimit = 48;
 const browserEvents = [];
 const apiOperations = new Set([
-  "session","overview","preview","execute","cancel","policy","git-auto","chat/history","chat/send",
+  "session","overview","preview","execute","cancel","policy","git-auto","git-policy",
+  "allowlist/add","allowlist/remove","trusted/discover","chat/history","chat/send",
   "bridge/start","bridge/stop","bridge/resume","bridge/pair/begin","bridge/pair/finish",
   "bridge/classify","bridge/request","bridge/status","bridge/ack","bridge/delivered",
   "bridge/answer","bridge/activity","command/result","command/stop","questions/pending",

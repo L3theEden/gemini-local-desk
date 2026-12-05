@@ -1,8 +1,9 @@
-"""Review and execution boundaries for workspace command authorization."""
+"""Review and execution boundaries for workspace trusted command authorization."""
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,6 +15,9 @@ from unittest.mock import patch
 from localdesk.__main__ import workspace_allowlist_path
 from localdesk.engine import Engine
 from localdesk.server import DeskServer
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(shutil.which("git"), "requires the locally installed Git executable")
@@ -30,8 +34,9 @@ class DeskAllowlistTests(unittest.TestCase):
         self.server = self.make_server()
         self.bridge = self.call("bridge/start", kind="web")["id"]
 
-    def make_server(self, store=None):
-        server = DeskServer(Engine(self.root, {}), self.root, {},
+    def make_server(self, store=None, tasks=None):
+        tasks = tasks or {}
+        server = DeskServer(Engine(self.root, tasks), self.root, tasks,
                             allowlist_path=self.store if store is None else store)
         self.addCleanup(server.server_close)
         return server
@@ -53,7 +58,10 @@ class DeskAllowlistTests(unittest.TestCase):
         return self.call("execute", id=preview["id"], **args)["result"]
 
     def test_empty_workspace_starts_with_per_command_approval_in_every_mode(self):
-        self.assertEqual(self.call("session")["allowlist"], [])
+        session = self.call("session")
+        self.assertEqual(session["allowlist"], [])
+        self.assertNotIn("allowlist_presets", session)
+        self.assertEqual(session["git_policy"], "off")
         self.assertFalse(self.store.exists())
         for mode in ("ask", "read", "write", "all"):
             with self.subTest(mode=mode):
@@ -63,38 +71,128 @@ class DeskAllowlistTests(unittest.TestCase):
                 self.call("cancel", id=requested["preview"]["id"])
                 self.acknowledge(mode)
 
-    def test_preset_requires_an_explicit_add_and_preserves_existing_rules(self):
-        session = self.call("session")
-        presets = {entry["id"]: entry for entry in session["allowlist_presets"]}
-        commands = presets["git-inspect"]["commands"]
-        self.assertEqual(session["allowlist"], [])
+    def test_discovered_project_commands_can_be_trusted_with_alias(self):
+        # AC-MERGE-01.1: project config discovery replaces static presets (no date/echo/pwd).
+        (self.root / "AGENTS.md").write_text(
+            "# Guide\n\n| 验证项 | 命令 |\n| --- | --- |\n| Git 版本检查 | `git --version` |\n| 危险管道 | `git status | cat` |\n",
+            encoding="utf-8",
+        )
+        (self.root / "package.json").write_text(
+            json.dumps({"name": "demo", "scripts": {"check": "git status --short"}}),
+            encoding="utf-8",
+        )
+        discovered = self.call("trusted/discover")["discovered_commands"]
+        commands = {item["command"]: item for item in discovered}
         self.assertIn("git --version", commands)
-        self.assertTrue(Path(presets["git-inspect"]["programs"]["git --version"]).is_absolute())
-        self.assertFalse(self.store.exists())
-        for invalid in ({}, "unknown"):
-            with self.subTest(preset=invalid), self.assertRaises(ValueError):
-                self.call("allowlist/add-preset", preset=invalid)
+        self.assertEqual(commands["git --version"]["alias"], "Git 版本检查")
+        self.assertEqual(commands["git --version"]["source"], "discovered")
+        for removed_preset_cmd in ("date", "echo", "pwd", "uname -s"):
+            self.assertNotIn(removed_preset_cmd, commands)
 
-        original, = self.call("allowlist/add", entry="git --version", cwd="src")["allowlist"]
-        with patch.object(self.server.engine, "execute") as execute:
-            result = self.call("allowlist/add-preset", preset="git-inspect")
-            self.assertEqual((result["added"], result["skipped"]), (len(commands), 0))
-            self.assertEqual(result["allowlist"][0], original)
-            repeat = self.call("allowlist/add-preset", preset="git-inspect")
-            self.assertEqual((repeat["added"], repeat["skipped"]), (0, len(commands)))
-            execute.assert_not_called()
-        self.assertEqual(self.make_server().dispatch("/api/session", {})["allowlist"], result["allowlist"])
+        candidate = commands["git --version"]
+        added = self.call("allowlist/add", entry=candidate["command"], cwd=candidate["cwd"],
+                          alias=candidate["alias"], source="discovered")["allowlist"]
+        self.assertEqual(len(added), 1)
+        self.assertEqual((added[0]["alias"], added[0]["source"]), ("Git 版本检查", "discovered"))
+        self.assertEqual(self.make_server().dispatch("/api/session", {})["allowlist"], added)
 
-        help_request = json.dumps({"tool": "tool_help", "args": {"tool": "command"}})
-        self.assertNotIn("registered_presets", self.call("preview", text=help_request)["result"])
         self.call("policy", mode="all")
+        help_request = json.dumps({"tool": "tool_help", "args": {"tool": "command"}})
         help_result = self.call("preview", text=help_request)["result"]
-        self.assertEqual(help_result["registered_presets"], {"cwd": ".", "commands": commands})
-        result = json.loads(self.request("allowed-preset")["reply"])["result"]
-        self.assertEqual((result["exit_code"], result["authorization"]), (0, "allowlist"))
-        self.acknowledge("allowed-preset")
-        self.call("allowlist/remove", entry="git --version")
-        self.assertEqual(self.request("removed-preset")["state"], "pending")
+        self.assertEqual(help_result["trusted_commands"],
+                         [{"command": "git --version", "cwd": ".", "alias": "Git 版本检查"}])
+        result = json.loads(self.request("trusted-discovered")["reply"])["result"]
+        self.assertEqual((result["exit_code"], result["authorization"], result["shell"]), (0, "allowlist", "直接运行"))
+
+    def test_legacy_tasks_cli_maps_to_session_trusted_commands_without_shell(self):
+        # AC-MERGE-01.2: --tasks examples/tasks.json maps to session trusted commands
+        # and executes directly via argv without shell in 'all' mode.
+        tasks_file = REPO_ROOT / "examples" / "tasks.json"
+        tasks = json.loads(tasks_file.read_text(encoding="utf-8"))
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        legacy_server = self.make_server(tasks=tasks)
+        session = legacy_server.dispatch("/api/session", {})
+        by_alias = {item["alias"]: item for item in session["allowlist"]}
+        self.assertIn("git-status", by_alias)
+        self.assertEqual(by_alias["git-status"]["source"], "legacy_task")
+        self.assertEqual(by_alias["git-status"]["command"], "git --no-optional-locks status --short --branch")
+        self.assertFalse(self.store.exists())
+
+        bridge = legacy_server.dispatch("/api/bridge/start", {"kind": "web"})["id"]
+        legacy_server.dispatch("/api/policy", {"mode": "all"})
+        req_text = self.command("git --no-optional-locks status --short --branch")
+        reply = legacy_server.dispatch("/api/bridge/request", {"bridge": bridge, "id": "legacy-1", "text": req_text})
+        self.assertEqual(reply["state"], "done")
+        result = json.loads(reply["reply"])["result"]
+        self.assertEqual((result["exit_code"], result["authorization"], result["shell"]), (0, "allowlist", "直接运行"))
+
+        # Verify CLI stderr deprecation notice while stdout keeps clean launch URL.
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "localdesk", str(self.root), "--tasks", str(tasks_file), "--no-browser"],
+            cwd=REPO_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            banner_lines = [proc.stdout.readline() for _ in range(4)]
+            self.assertTrue(any("http://127.0.0.1:" in line for line in banner_lines), banner_lines)
+            self.assertFalse(any("已软废弃" in line for line in banner_lines))
+        finally:
+            proc.terminate()
+            _, stderr_out = proc.communicate(timeout=5)
+        self.assertIn("--tasks", stderr_out)
+
+    def test_tiered_git_read_vs_git_write_policy(self):
+        # AC-MERGE-01.4: git_read runs read-only chains with --no-optional-locks,
+        # while git commit / git push / git add / branch mutations require manual approval.
+        self.assertEqual(self.call("session")["git_policy"], "off")
+        with self.assertRaises(ValueError):
+            self.call("git-policy", level="read")
+        self.call("policy", mode="all")
+
+        with patch.dict(os.environ, {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull}):
+            subprocess.run(["git", "init", "-q", "--template="], cwd=self.root, check=True, capture_output=True)
+            tracked = self.root / "tracked.txt"
+            tracked.write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.txt"], cwd=self.root, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.name=Desk", "-c", "user.email=desk@example.invalid",
+                            "commit", "-qm", "init"], cwd=self.root, check=True, capture_output=True)
+            tracked.write_text("v2\n", encoding="utf-8")
+            index = self.root / ".git" / "index"
+            before_index = (index.read_bytes(), index.stat().st_mtime_ns)
+
+            applied = self.call("git-policy", level="read")
+            self.assertEqual((applied["git_auto"], applied["git_policy"]), (True, "read"))
+            read_chain = self.request("git-read-ok", "git status --short && git diff --stat && git branch --show-current")
+            self.assertEqual(read_chain["state"], "done")
+            read_res = json.loads(read_chain["reply"])["result"]
+            self.assertEqual((read_res["exit_code"], read_res["authorization"]), (0, "git"))
+            self.assertIn("tracked.txt", read_res["output"])
+            self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before_index)
+            self.acknowledge("git-read-ok")
+
+            for idx, write_cmd in enumerate((
+                'git commit -m "fix"',
+                "git push origin main",
+                "git add tracked.txt",
+                "git branch new-feature",
+                "git branch -D main",
+                "git diff --output=out.patch",
+            )):
+                key = f"git-write-blocked-{idx}"
+                with self.subTest(command=write_cmd):
+                    pending = self.request(key, write_cmd)
+                    self.assertEqual(pending["state"], "pending")
+                    self.call("cancel", id=pending["preview"]["id"])
+                    self.acknowledge(key)
+
+            upgraded = self.call("git-policy", level="write")
+            self.assertEqual((upgraded["git_auto"], upgraded["git_policy"]), (True, "write"))
+            staged = self.request("git-write-add", "git add tracked.txt && git status --short")
+            self.assertEqual(staged["state"], "done")
+            self.assertEqual(json.loads(staged["reply"])["result"]["exit_code"], 0)
+            self.acknowledge("git-write-add")
 
     def test_explicit_git_grant_runs_git_chains_and_leaves_shell_requests_pending(self):
         self.assertFalse(self.call("session")["git_auto"])
@@ -171,12 +269,12 @@ class DeskAllowlistTests(unittest.TestCase):
         self.assertIsNone(self.call("session")["command"])
 
     def test_batch_help_matches_single_help_and_reviews_batched_commands(self):
-        self.call("allowlist/add-preset", preset="git-inspect")
+        self.call("allowlist/add", entry="git --version", alias="Git 版本")
         self.call("policy", mode="all")
         help_item = {"tool": "tool_help", "args": {"tool": "command"}}
         single = self.call("bridge/request", bridge=self.bridge, id="single-help", text=json.dumps(help_item))
         help_result = json.loads(single["reply"])["result"]
-        self.assertIn("git --version", help_result["registered_presets"]["commands"])
+        self.assertIn({"command": "git --version", "cwd": ".", "alias": "Git 版本"}, help_result["trusted_commands"])
         self.acknowledge("single-help")
 
         with patch.object(self.server.engine, "execute") as execute:
@@ -185,55 +283,11 @@ class DeskAllowlistTests(unittest.TestCase):
             self.acknowledge("batch-help")
             mixed = self.call("bridge/request", bridge=self.bridge, id="batch-command",
                               text=json.dumps([help_item, json.loads(self.command("echo not-authorized"))]))
-            # A JSON-form command is admissible in a batch; an unauthorized one
-            # still gets its own review card and runs nothing before approval.
             self.assertEqual(mixed["state"], "pending")
             self.assertEqual(mixed["preview"]["tool"], "command")
             execute.assert_not_called()
             self.call("cancel", id=mixed["preview"]["id"])
             self.acknowledge("batch-command")
-
-    def test_preset_fails_entirely_if_previewed_program_changes(self):
-        bind = self.server._bind_allowlist_rule
-
-        def changed(command, cwd):
-            rule = bind(command, cwd)
-            if " branch --show-current" in command:
-                rule["program_identity"][2] += 1
-            return rule
-
-        with patch.object(self.server, "_bind_allowlist_rule", side_effect=changed):
-            with self.assertRaisesRegex(ValueError, "已变化"):
-                self.call("allowlist/add-preset", preset="git-inspect")
-        self.assertEqual(self.call("session")["allowlist"], [])
-        self.assertFalse(self.store.exists())
-
-    def test_git_presets_run_as_fixed_local_inspections(self):
-        git = self.server.allowlist_presets["git-inspect"][2][0]["program"]
-        with patch.dict(os.environ, {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull}):
-            if subprocess.run([git, "--no-lazy-fetch", "--version"], capture_output=True).returncode:
-                self.skipTest("installed Git does not support disabling lazy fetch")
-            subprocess.run([git, "init", "-q", "--template="], cwd=self.root, check=True, capture_output=True)
-            tracked = self.root / "tracked.txt"
-            tracked.write_text("tracked\n", encoding="utf-8")
-            subprocess.run([git, "add", "tracked.txt"], cwd=self.root, check=True, capture_output=True)
-            subprocess.run([git, "-c", "user.name=Desk Test", "-c", "user.email=desk@example.invalid",
-                            "commit", "-qm", "initial"], cwd=self.root, check=True, capture_output=True)
-            tracked.write_text("changed\n", encoding="utf-8")
-            (self.root / "untracked.txt").write_text("untracked\n", encoding="utf-8")
-            index = self.root / ".git" / "index"
-            previous = index.read_bytes(), index.stat().st_mtime_ns
-            for preset in ("git-inspect", "git-status"):
-                _, _, rules = self.server.allowlist_presets[preset]
-                for rule in rules:
-                    with self.subTest(command=rule["command"]):
-                        _, command = self.server.engine.preview({"tool": "command", "args": {"command": rule["command"]}})
-                        result = self.server.engine.execute(self.server.engine.bind_direct_command(command))
-                        self.assertEqual(result["exit_code"], 0, result["output"])
-                        if preset == "git-status":
-                            self.assertIn(" M tracked.txt", result["output"])
-                            self.assertIn("?? untracked.txt", result["output"])
-            self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), previous)
 
     def test_explicit_rule_checks_exact_arguments_directory_and_mode(self):
         rule, = self.call("allowlist/add", entry="git --version", cwd="src")["allowlist"]
@@ -284,7 +338,7 @@ class DeskAllowlistTests(unittest.TestCase):
         preview = self.call("preview", text=self.command("git status"))
         self.assertTrue(preview["whitelistable"])
         outcome = self.approve(preview, remember=True)
-        self.assertNotEqual(outcome["exit_code"], 0)  # The fixture has no Git repository.
+        self.assertNotEqual(outcome["exit_code"], 0)
         self.assertEqual(self.call("session")["allowlist"], [])
         preview = self.call("preview", text=self.command())
         self.assertTrue(preview["whitelistable"])

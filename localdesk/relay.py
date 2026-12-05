@@ -172,6 +172,7 @@ class MacPairing:
 @dataclass
 class GitGrant:
     program: tuple
+    level: str = "write"
 
 
 @dataclass
@@ -181,6 +182,7 @@ class Operation:
     bridge: Optional[Bridge] = None
     cancel_event: Optional[threading.Event] = None
     bound_command: Optional[object] = None
+    legacy_argv: Optional[tuple] = None
     authorization: Optional[str] = None
     git_grant: Optional[GitGrant] = None
     remember_revision: Optional[int] = None

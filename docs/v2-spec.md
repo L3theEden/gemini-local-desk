@@ -46,10 +46,10 @@
      - **`git_write`（允许写入与远端 Git 操作）**：在 `git_read` 基础上放行仓库修改与远端同步（`add`、`commit`、`checkout`/`switch`、`stash`、`pull`、`push` 等），仍拦截 `config` 写入、`filter-branch`、`--exec` 等危险子命令（复用 [git_command.py](../localdesk/git_command.py) 的校验器）。
 
 #### 验收标准（AC-MERGE-01）
-- [ ] **AC-MERGE-01.1**：侧栏不再出现「命名任务」独立折叠项，也不再出现 `date`/`echo`/`pwd` 预设；所有命令规则集中展示在「受信任命令」抽屉/弹窗中。
-- [ ] **AC-MERGE-01.2**：携带旧版 `--tasks examples/tasks.json` 启动时，进程不报错，对应命令数组自动映射为受信任命令条目，在「全自动」模式下模型发出同参数 `command` 可直接无 Shell 执行（`execve` / `subprocess` 参数数组）。
-- [ ] **AC-MERGE-01.3**：读取旧版 v1 白名单 JSON 文件时自动兼容（缺省 `alias=""`），新增或删除条目后原子写回 `0o600` 权限的用户私有文件。
-- [ ] **AC-MERGE-01.4**：开启 `git_read` 但未开启 `git_write` 时，`git status --short && git diff --stat` 自动执行，而 `git commit -m "fix"` 或 `git push` 必须进入人工审批卡。
+- [ ] **AC-MERGE-01.1**：侧栏不再出现「命名任务」独立折叠项，也不再出现 `date`/`echo`/`pwd` 预设；所有命令规则集中展示在「受信任命令」抽屉/弹窗中。（后端已移除静态预设并接入项目推荐命令发现，前端侧栏重构见 M1/UI 阶段）
+- [x] **AC-MERGE-01.2**：携带旧版 `--tasks examples/tasks.json` 启动时，进程不报错，对应命令数组自动映射为受信任命令条目，在「全自动」模式下模型发出同参数 `command` 可直接无 Shell 执行（`execve` / `subprocess` 参数数组）。
+- [x] **AC-MERGE-01.3**：读取旧版 v1 白名单 JSON 文件时自动兼容（缺省 `alias=""`），新增或删除条目后原子写回 `0o600` 权限的用户私有文件。
+- [x] **AC-MERGE-01.4**：开启 `git_read` 但未开启 `git_write` 时，`git status --short && git diff --stat` 自动执行，而 `git commit -m "fix"` 或 `git push` 必须进入人工审批卡。
 
 ---
 

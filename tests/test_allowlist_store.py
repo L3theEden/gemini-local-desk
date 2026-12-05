@@ -1,17 +1,35 @@
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from localdesk.allowlist import Allowlist, MAX_ALLOWLIST_BYTES, literal_argv
+from localdesk.allowlist import Allowlist, MAX_ALLOWLIST_BYTES, literal_argv, same_binding
 
 
-def rule(command="git status --short", cwd="."):
-    return {"command": command, "cwd": cwd, "program": sys.executable,
-            "program_identity": [1, 2, 3, 4], "directory_identity": [1, 5]}
+def rule(command="git status --short", cwd=".", *, alias="", source="user"):
+    return {
+        "command": command,
+        "cwd": cwd,
+        "program": sys.executable,
+        "program_identity": [1, 2, 3, 4],
+        "directory_identity": [1, 5],
+        "alias": alias,
+        "source": source,
+    }
+
+
+def v1_rule(command="git status --short", cwd="."):
+    return {
+        "command": command,
+        "cwd": cwd,
+        "program": sys.executable,
+        "program_identity": [1, 2, 3, 4],
+        "directory_identity": [1, 5],
+    }
 
 
 class AllowlistStoreTests(unittest.TestCase):
@@ -30,10 +48,33 @@ class AllowlistStoreTests(unittest.TestCase):
             with self.subTest(text=text[:60]), self.assertRaises(ValueError):
                 literal_argv(text)
 
+    def test_v1_compatibility_and_atomic_0600_writeback(self):
+        # AC-MERGE-01.3: v1 entries without alias/source load cleanly with defaults
+        # and write back atomically with 0o600 permissions.
+        legacy_item = v1_rule("git --version", ".")
+        self.path.write_text(json.dumps([legacy_item]), encoding="utf-8")
+        if os.name == "posix":
+            self.path.chmod(0o600)
+        loaded = self.store.entries()
+        self.assertEqual(loaded, [rule("git --version", ".", alias="", source="user")])
+        self.assertTrue(same_binding(loaded[0], legacy_item))
+
+        second = rule("git status --short", ".", alias="Git 状态", source="discovered")
+        updated = self.store.add(second)
+        self.assertEqual(len(updated), 2)
+        self.assertEqual(updated[1]["alias"], "Git 状态")
+        self.assertEqual(updated[1]["source"], "discovered")
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.path.lstat().st_mode), 0o600)
+        after_remove = self.store.remove("git --version", ".")
+        self.assertEqual(after_remove, [second])
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.path.lstat().st_mode), 0o600)
+
     def test_exact_match_and_immediate_revocation_across_instances(self):
         self.assertEqual(self.store.entries(), [])
         self.assertFalse(self.path.exists())
-        item = rule()
+        item = rule(alias="状态检查")
         self.assertEqual(self.store.add(item), [item])
         observer = Allowlist(self.path)
         self.assertEqual(observer.match(item["command"], "."), item)
@@ -59,11 +100,15 @@ class AllowlistStoreTests(unittest.TestCase):
         malformed = (
             json.dumps(["git status"]), json.dumps([item, item]),
             json.dumps([{**item, "program_identity": [True, 2, 3, 4]}]),
+            json.dumps([{**item, "alias": "a" * 41}]),
+            json.dumps([{**item, "source": "untrusted"}]),
             "[" * 1600, " " * (MAX_ALLOWLIST_BYTES + 1),
         )
         for content in malformed:
             with self.subTest(content=content[:60]):
                 self.path.write_text(content, encoding="utf-8")
+                if os.name == "posix":
+                    self.path.chmod(0o600)
                 self.assertEqual(self.store.entries(), [])
                 self.assertTrue(self.store.warning)
                 self.assertIsNone(self.store.match(item["command"], item["cwd"]))

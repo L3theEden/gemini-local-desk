@@ -23,7 +23,7 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="gemini-local-desk", description="在浏览器中打开项目的本地工具工作台")
     parser.add_argument("workspace", type=Path, help="允许文件工具访问的项目目录")
-    parser.add_argument("--tasks", type=Path, metavar="FILE", help="本机命名任务 JSON 文件")
+    parser.add_argument("--tasks", type=Path, metavar="FILE", help="兼容旧版：将任务 JSON 映射为本次会话受信任命令")
     parser.add_argument("--port", type=int, default=0, help="本机端口，默认自动分配")
     parser.add_argument("--no-browser", action="store_true", help="只打印连接地址")
     parser.add_argument("--version", action="version", version=__version__)
@@ -43,6 +43,7 @@ def main():
             tasks = decode(data.decode("utf-8-sig"))
             if not isinstance(tasks, dict):
                 raise ValueError("任务配置必须是任务名到参数数组的 JSON 对象")
+            print("提示：--tasks 参数已软废弃，已自动映射为本次会话的受信任命令。", file=sys.stderr)
         engine = Engine(root, tasks)
         server = DeskServer(engine, root, tasks, args.port, allowlist_path=workspace_allowlist_path(root))
     except (ValueError, OSError, RuntimeError) as exc:

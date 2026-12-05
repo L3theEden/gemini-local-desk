@@ -4,6 +4,7 @@ import re
 import shlex
 
 
+GIT_POLICY_LEVELS = ("off", "read", "write")
 _SHELL_OPERATORS = frozenset("&|;<>()`$#*?[]")
 _GLOBAL_OPTIONS = frozenset({
     "-v", "--version", "-h", "--help", "-P", "--no-pager", "--no-replace-objects",
@@ -16,8 +17,19 @@ _CONFIG_READ_OPTIONS = frozenset({
     "--name-only", "--null", "-z", "--includes", "--no-includes", "--fixed-value",
 })
 _COMMAND_HELPERS = frozenset({"filter-branch", "filter-repo", "remote-ext", "submodule--helper"})
+_READ_SUBCOMMANDS = frozenset({
+    "status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "ls-tree",
+    "blame", "grep", "describe", "shortlog", "cat-file", "merge-base", "rev-list",
+    "for-each-ref", "show-ref",
+})
+_BRANCH_WRITE_SHORT = frozenset("dDmMcCulf")
+_BRANCH_WRITE_LONG = (
+    "--delete", "--move", "--copy", "--edit-description",
+    "--set-upstream-to", "--unset-upstream", "--force", "--create-reflog",
+)
 _UNSUPPORTED = "自动执行只支持独立的 Git 命令，或仅由 Git 命令组成的 && 链。"
 _EXPLICIT_REVIEW = "这条 Git 命令涉及配置修改或外部命令，请单独审批。"
+_WRITE_REVIEW = "当前仅开启只读 Git 自动执行，仓库修改与远端操作请单独审批。"
 _WINDOWS_VARIABLE = re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%")
 
 
@@ -77,14 +89,39 @@ def _has_exec_option(args, long, short):
         if arg == "--":
             return False
         if arg.startswith("--"):
-            if long.startswith(arg.split("=", 1)[0]):
+            if long and long.startswith(arg.split("=", 1)[0]):
                 return True  # Git can accept unambiguous long-option prefixes.
-        elif arg.startswith("-") and short in arg[1:]:
+        elif short and arg.startswith("-") and short in arg[1:]:
             return True
     return False
 
 
-def _check_subcommand(name, args):
+def _is_read_only_branch(args):
+    has_list_flag = False
+    operands = 0
+    after_double_dash = False
+    for arg in args:
+        if after_double_dash:
+            operands += 1
+            continue
+        if arg == "--":
+            after_double_dash = True
+            continue
+        if arg.startswith("--"):
+            prefix = arg.split("=", 1)[0]
+            if any(long.startswith(prefix) for long in _BRANCH_WRITE_LONG):
+                return False
+            if "--list".startswith(prefix):
+                has_list_flag = True
+        elif arg.startswith("-"):
+            if any(ch in _BRANCH_WRITE_SHORT for ch in arg[1:]):
+                return False
+        else:
+            operands += 1
+    return operands == 0 or has_list_flag
+
+
+def _check_subcommand(name, args, *, mode="write"):
     first_operand = next((arg for arg in args if not arg.startswith("-")), "")
     if (name in _COMMAND_HELPERS
             or name == "config" and not _config_lookup(args)
@@ -93,10 +130,24 @@ def _check_subcommand(name, args):
             or name == "difftool" and _has_exec_option(args, "--extcmd", "x")
             or name == "grep" and _has_exec_option(args, "--open-files-in-pager", "O")):
         raise ValueError(_EXPLICIT_REVIEW)
+    if mode == "read":
+        if name == "config":
+            return
+        if name not in _READ_SUBCOMMANDS:
+            raise ValueError(_WRITE_REVIEW)
+        if name in {"diff", "log", "show", "shortlog"} and _has_exec_option(
+                args, "--output", "o" if name == "diff" else ""):
+            raise ValueError(_WRITE_REVIEW)
+        if name == "diff" and _has_exec_option(args, "--ext-diff", ""):
+            raise ValueError(_WRITE_REVIEW)
+        if name == "branch" and not _is_read_only_branch(args):
+            raise ValueError(_WRITE_REVIEW)
 
 
-def git_commands(text, *, windows=False):
+def git_commands(text, *, windows=False, mode="write"):
     """Return Git argument vectors, omitting the program word from each step."""
+    if mode not in {"read", "write"}:
+        raise ValueError("未知的 Git 执行级别。")
     if not isinstance(text, str) or any(char in text for char in "\0\r\n"):
         raise ValueError(_UNSUPPORTED)
     commands = []
@@ -111,9 +162,12 @@ def git_commands(text, *, windows=False):
             raise ValueError(_UNSUPPORTED)
         for index, option in enumerate(args[1:], 1):
             if not option.startswith("-"):
-                _check_subcommand(option, args[index + 1:])
+                _check_subcommand(option, args[index + 1:], mode=mode)
                 break
             if option not in _GLOBAL_OPTIONS:
                 raise ValueError("自动执行的 Git 命令不能修改全局调用参数，请单独审批。")
-        commands.append(args[1:])
+        step = args[1:]
+        if mode == "read" and "--no-optional-locks" not in step:
+            step = ("--no-optional-locks", *step)
+        commands.append(step)
     return tuple(commands)
