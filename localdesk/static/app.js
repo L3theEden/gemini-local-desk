@@ -1362,8 +1362,29 @@ $("workspace-switch").onclick = async () => {
   finally {$("workspace-switch").disabled = false;}
 };
 $("workspace-entry").addEventListener("keydown",event => {
-  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); $("workspace-switch").click();}
+  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); $("workspace-suggestions").hidden = true; $("workspace-switch").click();}
 });
+let workspaceCompleteTimer = null, workspaceCompleteGeneration = 0;
+$("workspace-entry").addEventListener("input",() => {
+  clearTimeout(workspaceCompleteTimer);
+  const prefix = $("workspace-entry").value.trim(), box = $("workspace-suggestions");
+  if (!prefix.startsWith("/") && !prefix.startsWith("~")) {box.hidden = true; box.replaceChildren(); return;}
+  workspaceCompleteTimer = setTimeout(async () => {
+    const gen = ++workspaceCompleteGeneration;
+    try {
+      const reply = await api("workspace/complete",{prefix});
+      if (gen !== workspaceCompleteGeneration) return;
+      box.replaceChildren();
+      for (const path of reply.completions || []) {
+        const item = document.createElement("button");
+        item.type = "button"; item.textContent = path; item.setAttribute("role","option");
+        item.onclick = () => {$("workspace-entry").value = path; box.hidden = true; $("workspace-switch").focus();};
+        box.append(item);
+      }
+      box.hidden = !box.childElementCount;
+    } catch {box.hidden = true;}
+  }, 140);
+},false);
 $("open-checkpoints").onclick = () => {openPanel("checkpoints-dialog"); void refreshWorkspaceViews(true);};
 $("new-session").onclick = async () => {
   if ($("new-session").disabled) return;

@@ -114,6 +114,26 @@ class WorkspaceManageTests(unittest.TestCase):
         self.assertIsNone(older["next_before"])
         self.assertRaises(RequestError, self.api, "sessions/history", id=first, before=-1)
 
+    def test_workspace_path_completion_lists_directories_only(self):
+        base = str(self.base)
+        listed = self.api("workspace/complete", prefix=base + "/")["completions"]
+        names = [Path(item).name for item in listed]
+        for expected in ("project", "gone", "state"):
+            self.assertIn(expected, names)
+        self.assertTrue(all(item.endswith("/") and item.startswith(base) for item in listed))
+        (self.base / "plain.txt").write_text("x", encoding="utf-8")
+        self.assertNotIn("plain.txt", [Path(item).name for item in
+                                       self.api("workspace/complete", prefix=base + "/")["completions"]])
+        partial = self.api("workspace/complete", prefix=base + "/pro")["completions"]
+        self.assertEqual([Path(item).name for item in partial], ["project"])
+        hidden = self.api("workspace/complete", prefix=base + "/")["completions"]
+        (self.base / ".secret-dir").mkdir()
+        self.assertNotIn(".secret-dir", [Path(item).name for item in hidden])
+        self.assertIn(".secret-dir", [Path(item).name for item in
+                                      self.api("workspace/complete", prefix=base + "/.")["completions"]])
+        self.assertEqual(self.api("workspace/complete", prefix="relative/path")["completions"], [])
+        self.assertEqual(self.api("workspace/complete", prefix=base + "/missing-")["completions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

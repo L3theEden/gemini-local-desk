@@ -19,7 +19,8 @@ from .workspaces import WorkspaceStore
 FEATURE_SHAPES = {
     "/api/workspaces": set(), "/api/workspace/switch": {"path"},
     "/api/workspaces/forget": {"path"},
-    "/api/sessions/history": {"id"}, "/api/sessions/rename": {"id", "title"},
+    "/api/sessions/history": {"id"}, "/api/workspace/complete": {"prefix"},
+    "/api/sessions/rename": {"id", "title"},
     "/api/sessions/delete": {"id"}, "/api/workspace/suggest": {"query"},
     "/api/handoff/preview": set(), "/api/handoff/prepare": set(),
     "/api/checkpoints": set(), "/api/checkpoints/undo": {"id"},
@@ -111,6 +112,8 @@ class WorkbenchFeatures:
                 return self._workspace_overview()
             if route == "/api/workspace/suggest":
                 return attachments.suggest(self.engine, body["query"])
+            if route == "/api/workspace/complete":
+                return self._complete_workspace_path(body["prefix"])
             if route == "/api/checkpoints":
                 return {"changes": self.engine.changed_files(), "checkpoints": self.engine.checkpoint_overview(),
                         "usage": self.engine.checkpoint_usage()}
@@ -172,6 +175,38 @@ class WorkbenchFeatures:
                     return {"ok": True, "workspace": str(root), "mode": self.mode, **self._workspace_overview()}
             finally:
                 self.execution_lock.release()
+
+    def _complete_workspace_path(self, prefix):
+        # Read-only directory-name completion for the switch dialog. The
+        # switch itself still resolves and validates the final path.
+        if not isinstance(prefix, str) or len(prefix) > 4096 or "\x00" in prefix \
+                or not (prefix.startswith("/") or prefix.startswith("~")):
+            return {"completions": []}
+        # os.path.expanduser keeps a trailing slash; Path() would swallow it
+        # and misread "list this directory" as "complete this fragment".
+        target = os.path.expanduser(prefix)
+        partial = ""
+        if not target.endswith("/"):
+            target, _, partial = target.rpartition("/")
+            target = target or "/"
+        try:
+            entries = sorted(os.scandir(target), key=lambda entry: entry.name)
+        except OSError:
+            return {"completions": []}
+        completions = []
+        for entry in entries:
+            if not entry.name.startswith(partial):
+                continue
+            if entry.name.startswith(".") and not partial.startswith("."):
+                continue
+            try:
+                if entry.is_dir():
+                    completions.append(entry.path + "/")
+            except OSError:
+                continue
+            if len(completions) >= 8:
+                break
+        return {"completions": completions}
 
     def _handoff_summary(self, next_goal):
         if not self.bridge:

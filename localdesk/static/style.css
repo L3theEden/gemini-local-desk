@@ -272,3 +272,7 @@ dialog.inspector-drawer {position:fixed;inset:var(--topbar-size) 0 0 auto;margin
 .rail-list button.rail-actions {flex:none;width:auto;display:inline-block;padding:4px 8px;font-size:var(--text-sm)}
 
 #session-filter {width:100%;margin:2px 0 6px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);font-size:var(--text-sm);color:inherit}
+
+#workspace-suggestions {display:flex;flex-direction:column;gap:2px;max-height:180px;overflow:auto;margin:4px 0}
+#workspace-suggestions button {text-align:left;padding:6px 9px;font-size:var(--text-sm);border-radius:6px;overflow-wrap:anywhere}
+#workspace-suggestions button:hover {background:var(--bg-hover)}
