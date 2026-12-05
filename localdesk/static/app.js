@@ -18,7 +18,7 @@ let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
 let ticket = null, ticketSource = null, lastNotification = null, lastError = "";
 let lastSend = null, uncertainStart = false, noticeTimer, fetching = false, again = false, generation = 0;
-let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null;
+let activeCommand = null, stoppingId = null, recoveringManual = false, renderedManualId = null, endedCommand = null;
 let submittedManualDraft = null, noticeCommandId = null;
 let manualBatchSnapshot = "", manualBatchActive = false;
 let newSessionRequested = false, pendingReverts = 0;
@@ -469,6 +469,26 @@ function notifyApproval() {
     lastNotification.onclick = () => { window.focus(); $("review-heading").focus(); };
   } catch { /* The approval stays on the page. */ }
 }
+function notifyCommandEnd() {
+  // Called after the poll that observed the running command disappear; the
+  // same poll carries the finished tool row, so the outcome is already local.
+  const ended = endedCommand; endedCommand = null;
+  if (!ended || !ready) return;
+  if (!document.hidden || !$("notify-pending").checked || !("Notification" in window) || Notification.permission !== "granted") return;
+  const row = ended.manual ? null
+    : [...historyData.messages].reverse().find(m => m.role === "tool" && m.tool === "command"
+                                                  && !["running","pending","queued"].includes(m.state));
+  const body = !row ? "一条临时命令已结束，请回工作台查看结果。"
+    : row.state === "error" ? "一条临时命令失败，请回工作台查看。"
+    : row.state === "interrupted" ? "一条临时命令被中止。"
+    : row.state === "expired" ? "一条临时命令的批准已过期。"
+    : "一条临时命令已完成。";
+  try {
+    lastNotification?.close();
+    lastNotification = new Notification("Gemini Local Desk",{body,tag:"localdesk-command"});
+    lastNotification.onclick = () => window.focus();
+  } catch { /* The result stays on the page. */ }
+}
 function clearManualResult() {
   $("result-panel").hidden = true; $("desk-result").textContent = ""; $("intro-text").textContent = "";
   $("manual-directory-result").replaceChildren(); $("manual-directory-result").hidden = true;
@@ -513,6 +533,7 @@ function applyOverview(data) {
     rememberManualQuestion(null);
     clearManualResult();
   }
+  if (activeCommand && !data.command) endedCommand = {id: activeCommand.id, manual: !bridge};
   activeCommand = data.command || null;
   pendingReverts = Number.isInteger(data.pending_reverts) ? data.pending_reverts : 0;
   bridge = data.bridge;
@@ -657,6 +678,7 @@ async function refresh() {
     // bootstrap omits its preview, and manual tickets are recovered separately.
     QuestionForm.retain([overview.bridge?.status?.preview?.id,manualQuestionId]);
     if (!h.unchanged && !archivedSession) historyData = h;
+    notifyCommandEnd();
     if (localOffline) {localOffline = false; browserEvent("local_recovered"); notice();}
     connection("ok","本机已连接");
     renderChat(!h.unchanged);
