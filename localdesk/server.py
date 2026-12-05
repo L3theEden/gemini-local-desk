@@ -533,6 +533,7 @@ class DeskServer(ThreadingHTTPServer):
             self.diagnostics.record("tool", "format_error", tool=tool, bridge=bridge.kind)
             bridge.format_error_count = retries
             bridge.format_error_sequence = bridge.chat.sequence
+            bridge.format_error_tool = tool
             bridge.chat.record_rejected_request(turn.entry, text, diagnostic)
             turn.title = "命令格式错误，尚未执行" if tool == "command" else f"{tool} 请求格式错误，尚未执行"
             bridge.finish({"tool": tool, "code": "invalid_tool_request", "executed": False,
@@ -870,6 +871,8 @@ class DeskServer(ThreadingHTTPServer):
 
     def _prepare(self, request, bridge=None, *, always_review=False, batch=None):
         tool = request["tool"]
+        if tool == "run":
+            raise ValueError("run 已合并至 command。请用 tool_help 查看 command 的受信任命令。")
         if tool == "ask_user":
             state = questions.prepare(request["args"])
             public = questions.preview(state)

@@ -25,7 +25,7 @@ class CommandWireTests(unittest.TestCase):
                         message = str(raised.exception)
                         self.assertIn("命令格式错误，尚未执行", message)
                         self.assertIn(case["contains"], message)
-                        self.assertIn(COMMAND_MARKER + "\n{}\ngit status --short", message)
+                        self.assertIn('"tool":"command"', message)
                         self.assertEqual(classify_bridge_message(text), {"kind": "command_error", "error": message})
                     else:
                         self.assertEqual(case["kind"], "ordinary")
@@ -55,7 +55,7 @@ class CommandWireTests(unittest.TestCase):
         self.assertEqual(classify_bridge_message('{"example":' + source + '}'), {"kind": "answer"})
 
     def test_first_and_follow_up_guidance_show_the_exact_wire_format(self):
-        self.assertIn(COMMAND_MARKER + "\n{}\ngit status --short", COMMAND_GUIDE)
+        self.assertNotIn(COMMAND_MARKER, COMMAND_GUIDE)
         self.assertIn(COMMAND_GUIDE, instructions([]))
         self.assertIn("默认逐条审批", instructions([]))
 

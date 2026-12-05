@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from localdesk import chat
-from localdesk.engine import Engine
+from localdesk.engine import Engine, legacy_task_command
 from localdesk.server import DeskServer, RequestError
 
 
@@ -208,15 +208,22 @@ class ChatTests(unittest.TestCase):
         self.tool("late", "list")
         self.assertEqual(self.history()["messages"][-1]["state"], "expired")
         self.call("ack", id="late")
+        self.desk.ttl = 300
         self.api("policy", mode="all")
-        event = self.tool("bad-exit", "run", task="tests")
+        command = legacy_task_command(self.desk.engine.tasks["tests"])
+        ticket = self.tool("bad-exit", "command", command=command)
+        if "preview" in ticket:
+            self.api("execute", id=ticket["preview"]["id"])
+        event = self.api("bridge/status", bridge=self.bridge)
         payload = json.loads(event["reply"])["result"]
         self.assertEqual(payload["exit_code"], 7)
         self.assertIn("test failure", payload["output"])
         self.assertEqual(self.history()["messages"][-1]["state"], "error")
         self.call("ack", id="bad-exit")
         with patch.object(self.desk.engine, "execute", return_value={"timed_out": True, "exit_code": 0}):
-            self.tool("timeout", "run", task="tests")
+            ticket = self.tool("timeout", "command", command=command)
+            if "preview" in ticket:
+                self.api("execute", id=ticket["preview"]["id"])
         self.assertEqual(self.history()["messages"][-1]["state"], "error")
 
     def test_read_history_keeps_the_actual_page_cursor_and_valid_text(self):
@@ -350,7 +357,9 @@ class ChatTests(unittest.TestCase):
         output = line * 2000
         program = f"import sys; sys.stdout.buffer.write(bytes.fromhex('{line.encode().hex()}') * 2000); sys.exit(23)"
         self.desk.engine = Engine(self.root, {"long": [sys.executable, "-c", program]})
-        completed = self.tool("long-output", "run", task="long")
+        ticket = self.tool("long-output", "command", command=legacy_task_command(self.desk.engine.tasks["long"]))
+        self.api("execute", id=ticket["preview"]["id"])
+        completed = self.api("bridge/status", bridge=self.bridge)
         self.assertEqual(json.loads(completed["reply"])["result"]["output"], output)
         row = self.history()["messages"][-1]
         self.assertTrue(row["result_truncated"])
@@ -358,16 +367,18 @@ class ChatTests(unittest.TestCase):
         preview = json.loads(row["result"])["result"]
         self.assertEqual((preview["exit_code"], preview["timed_out"], preview["output_truncated"]),
                          (23, False, False))
-        self.assertTrue(preview["output"].startswith(line))
-        self.assertTrue(output.startswith(preview["output"]))
+        self.assertTrue(preview["output"].endswith(line))
+        self.assertTrue(output.endswith(preview["output"]))
         self.assertLess(len(preview["output"]), len(output))
         self.call("ack", id="long-output")
         self.assertEqual(self.history()["messages"][-1]["result"], row["result"])
 
         timeout = {"exit_code": -9, "timed_out": True, "output_truncated": True, "output": output}
         with patch.object(self.desk.engine, "execute", return_value=timeout):
-            failed = self.tool("timeout-output", "run", task="long")
-        self.assertEqual(json.loads(failed["reply"])["result"], {"tool": "run", **timeout})
+            ticket = self.tool("timeout-output", "command", command=legacy_task_command(self.desk.engine.tasks["long"]))
+            self.api("execute", id=ticket["preview"]["id"])
+            failed = self.api("bridge/status", bridge=self.bridge)
+        self.assertEqual(json.loads(failed["reply"])["result"], {"tool": "command", **timeout})
         preview = json.loads(self.history()["messages"][-1]["result"])["result"]
         self.assertEqual((preview["exit_code"], preview["timed_out"], preview["output_truncated"]),
                          (-9, True, True))

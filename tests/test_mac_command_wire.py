@@ -132,7 +132,7 @@ class MacCommandWireTests(unittest.TestCase):
                                     self.assertIn(case.get("contains", "未知工具"), error)
                                     if error_field == "command_error":
                                         self.assertIn("命令格式错误，尚未执行", error)
-                                        self.assertIn("LOCALDESK_COMMAND_V1", error)
+                                        self.assertIn('"tool":"command"', error)
                                     with self.assertRaises(ValueError) as manual:
                                         api("preview", text=raw)
                                     self.assertEqual(str(manual.exception), error)

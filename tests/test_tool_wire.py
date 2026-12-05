@@ -30,12 +30,11 @@ class ToolWireTests(unittest.TestCase):
             "search": ("{mode?,query?,glob?,path?,case_sensitive?,limit?,offset?}", "mode=glob 必填 glob，省略 query"),
             "read": ("{path,start?,limit?}", "{path,offset_bytes,limit_bytes?,version?}", "{files:[...]}", "result.files"),
             "edit": ("{path,edits:[{old_text,new_text},...]}",), "write": ("{path,content}",),
-            "mkdir": ("{path}",), "ask_user": ("{questions:[{id,question,options,multiple?}",),
-            "run": ("{task}",), "tool_help": ("{tool?}",), "command": ("{command,cwd?,timeout_seconds?}",),
+             "tool_help": ("{tool?}",), "command": ("{command,cwd?,timeout_seconds?}",),
         }
-        self.assertEqual(set(expected), TOOLS)
+        self.assertEqual(set(expected), {"context", "list", "search", "read", "edit", "write", "command", "tool_help"})
         for text in (startup, pair, manual):
-            self.assertLess(len(text), 1500)
+            self.assertLess(len(text), 1200)
             self.assertIn("常用工具", text)
             self.assertIn("按需工具", text)
             for name, snippets in expected.items():
@@ -44,9 +43,11 @@ class ToolWireTests(unittest.TestCase):
                     self.assertIn(snippet, line)
             for old in ("find", "grep", "read_many"):
                 self.assertFalse(any(row.startswith(old + " ") for row in text.splitlines()))
-            self.assertIn('"tool":"read","args":{"path":"README.md","start":1,"limit":40}', text)
+            self.assertIn('"tool":"command","args":{"command":"git status --short"}', text)
             self.assertIn('"tool":"tool_help","args":', text)
-            self.assertIn("单独调用 command 时，用一个三行命令块", text)
+            self.assertNotIn("LOCALDESK_COMMAND_V1", text)
+            self.assertNotIn("mkdir", text)
+            self.assertNotIn("\nrun ", text)
             self.assertIn("用 && 串联步骤，前一步成功才继续", text)
             self.assertNotIn("result.results", text)
             self.assertNotIn("{path,old_text,new_text}", text)
@@ -75,14 +76,16 @@ class ToolWireTests(unittest.TestCase):
         names = {entry["name"] for entry in tool_help({}, [])["tools"]}
         self.assertNotIn("run", names)
         self.assertFalse({"find", "grep", "read_many"} & names)
-        self.assertFalse(tool_help({"tool": "run"}, [])["available"])
-        run = tool_help({"tool": "run"}, ["unit-test"])
-        self.assertTrue(run["available"])
-        self.assertEqual(run["example"]["args"]["task"], "unit-test")
+        self.assertNotIn("mkdir", names)
+        for removed in ("run", "mkdir"):
+            with self.assertRaises(ValueError):
+                tool_help({"tool": removed}, ["unit-test"])
         command_help = tool_help({"tool": "command"}, [])
         array = command_help["batch_example"]
         self.assertEqual(parse_bridge_request(json.dumps(array))["items"], tuple(array))
         self.assertIn("命令字符串须按 JSON 转义", command_help["usage"])
+        self.assertEqual(command_help["example"]["tool"], "command")
+        self.assertNotIn("LOCALDESK_COMMAND_V1", command_help["usage"])
         batch = '{"tool":"read","args":{"files":["README.md"]}}'
         self.assertEqual(parse_bridge_request(batch), {"tool": "read", "args": {"files": ["README.md"]}})
         for removed in ("find", "grep", "read_many"):

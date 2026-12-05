@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from localdesk.engine import Engine
+from localdesk.engine import Engine, legacy_task_command
 from localdesk.protocol import CommandFormatError, parse_bridge_request, parse_request
 from localdesk.server import DeskServer, RequestError
 
@@ -48,9 +48,9 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(prompts[0], prompts[1])
         pair = self.api("bridge/pair/begin")
         for guide in (pair["prompt"], prompts[0]):
-            self.assertIn("LOCALDESK_COMMAND_V1\n{}\n", guide)
+            self.assertNotIn("LOCALDESK_COMMAND_V1", guide)
             self.assertIn('"tool":"tool_help"', guide)
-            self.assertIn('"tool":"read"', guide)
+            self.assertIn('"tool":"command"', guide)
         self.assertRegex(pair["prompt"].splitlines()[-1], r"^GLD-[A-F0-9]{24}$")
 
     def test_tool_help_returns_static_data_without_files_or_an_approval_ticket(self):
@@ -473,10 +473,11 @@ class RelayTests(unittest.TestCase):
         self.assertFalse((self.root / "b").exists())
         auto = self.api("preview", text=request("write", path="c", content="auto"))
         self.assertEqual(auto["result"]["bytes_written"], 4)
-        pending = self.api("preview", text=request("run", task="check"))
+        command = legacy_task_command(self.desk.engine.tasks["check"])
+        pending = self.api("preview", text=request("command", command=command))
         self.assertIn("id", pending)
         self.api("policy", mode="all")
-        result = self.api("preview", text=request("run", task="check"))
+        result = self.api("execute", id=pending["id"])
         self.assertEqual(result["result"]["output"].strip(), "ready")
         self.api("execute", id=old["id"])
         self.api("cancel", id=second["id"])

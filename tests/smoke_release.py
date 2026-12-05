@@ -151,7 +151,7 @@ def main():
                 api("bridge/ack", {"bridge": bridge, "id": key})
             turn("edit", {"path": "settings.py", "edits": edits}, approval=True)
             assert settings.read_bytes() == b"SHIFTS = 18\nUNITS = 'days'\n"
-            checked = turn("run", {"task": "check"}, approval=True)
+            checked = turn("command", {"command": "echo verified"}, approval=True)
             assert checked["exit_code"] == 0 and checked["output"].strip() == "verified"
             api("policy", {"mode": "all"})
             command = turn("command", {"command": "echo locally-approved", "cwd": ".", "timeout_seconds": 45}, approval=True)

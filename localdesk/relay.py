@@ -12,12 +12,12 @@ from .protocol import classify_bridge_message, tool_fingerprint, result_tool_fin
 
 
 READ_TOOLS = frozenset({"context", "list", "search", "read"})
-FILE_TOOLS = READ_TOOLS | {"mkdir", "edit", "write"}
+FILE_TOOLS = READ_TOOLS | {"mkdir", "edit", "write", "move"}
 POLICIES = {
     "ask": frozenset(),
     "read": READ_TOOLS,
     "write": FILE_TOOLS,
-    "all": FILE_TOOLS | {"run"},
+    "all": FILE_TOOLS | {"remove"},
 }
 
 @dataclass
@@ -63,6 +63,7 @@ class Bridge:
     echoed_requests: set = field(default_factory=set)
     format_error_count: int = 0
     format_error_sequence: Optional[int] = None
+    format_error_tool: Optional[str] = None
     max_turns = 1024
 
     def _is_result_echo(self, text):
@@ -75,9 +76,11 @@ class Bridge:
     def classify(self, text):
         if self._is_result_echo(text):
             return {"kind": "answer"}
-        verdict = classify_bridge_message(text)
+        errors = self.consecutive_format_errors()
+        fallback = errors >= 1 and self.format_error_tool == "command"
+        verdict = classify_bridge_message(text, fallback_command_v1=fallback)
         if verdict["kind"] in ("command_error", "tool_error"):
-            verdict["retry"] = self.consecutive_format_errors() < 2
+            verdict["retry"] = errors < 2
         return verdict
 
     def start_turn(self, message_id, text):
@@ -191,6 +194,8 @@ class Operation:
     # instead of finishing it.
     batch_turn: Optional[Turn] = None
     batch_index: int = -1
+    engine: Optional[object] = None
+    undo_remaining: Optional[tuple] = None
 
 
 @dataclass

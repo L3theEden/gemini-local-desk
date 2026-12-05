@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from localdesk.engine import Engine
+from localdesk.engine import Engine, legacy_task_command
 from localdesk.server import DeskServer
 
 
@@ -40,7 +40,8 @@ class DeskIntegrationTests(unittest.TestCase):
 
     def preview(self, tool, **kwargs):
         text = json.dumps({"tool": tool, "args": kwargs})
-        status, response = self.post("preview", {"text": f"工具请求\n```json\n{text}\n```"})
+        pasted = text if tool == "command" else f"工具请求\n```json\n{text}\n```"
+        status, response = self.post("preview", {"text": pasted})
         self.assertEqual(status, 200, response)
         return {"id": response["id"]}
 
@@ -49,9 +50,9 @@ class DeskIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('"tool":"tool_help"', session["prompt"])
         self.assertNotIn("check", session["prompt"])
-        status, help_result = self.post("preview", {"text": '{"tool":"tool_help","args":{"tool":"run"}}'})
+        status, help_result = self.post("preview", {"text": '{"tool":"tool_help","args":{"tool":"command"}}'})
         self.assertEqual(status, 200)
-        self.assertEqual(help_result["result"]["tasks"], ["check"])
+        self.assertEqual(help_result["result"]["name"], "command")
         self.assertNotIn(sys.executable, json.dumps(help_result))
         request = self.preview("write", path="note.txt", content="你好\n")
         self.assertFalse((self.root / "note.txt").exists())
@@ -62,7 +63,7 @@ class DeskIntegrationTests(unittest.TestCase):
         listing = self.post("execute", self.preview("list"))[1]["result"]
         self.assertIn({"type": "file", "name": "note.txt"}, listing["entries"])
         self.assertEqual(self.post("execute", self.preview("read", path="note.txt"))[1]["result"]["text"], "你好\n")
-        result = self.post("execute", self.preview("run", task="check"))[1]["result"]
+        result = self.post("execute", self.preview("command", command=legacy_task_command(self.server.engine.tasks["check"])))[1]["result"]
         self.assertEqual(result["exit_code"], 0)
         self.assertEqual(result["output"].strip(), "desk ok")
 
