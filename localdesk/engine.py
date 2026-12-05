@@ -503,8 +503,17 @@ def _program_identity(path):
 def legacy_task_command(argv):
     parts = tuple(argv)
     if parts and all(part and not any(ch.isspace() or ch in "\"'\\&|;<>()`$#*?[]" for ch in part) for part in parts):
-        return " ".join(parts)
-    return shlex.join(parts) if POSIX else subprocess.list2cmdline(list(parts))
+        command = " ".join(parts)
+    else:
+        command = shlex.join(parts) if POSIX else subprocess.list2cmdline(list(parts))
+    try:
+        return validate_command_text(command)
+    except ValueError:
+        # Some valid legacy argv arrays cannot be expressed as a bounded,
+        # single-line Shell request. Give them an opaque session-only key;
+        # the server binds it to the original argv and displays that argv.
+        raw = json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        return "LOCALDESK_TASK_" + hashlib.sha256(raw).hexdigest()[:24]
 
 
 def _task_argv(argv, root, *, direct=False):

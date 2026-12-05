@@ -51,7 +51,9 @@ def main():
             for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js"):
                 with urlopen(origin + resource, timeout=5) as response:
                     assert response.read(), resource
-            assert api("session", {})["allowlist"] == []
+            legacy, = api("session", {})["allowlist"]
+            assert legacy["source"] == "legacy_task"
+            api("policy", {"mode": "ask"})
             request = {"tool": "read", "args": {"path": "sample.txt"}}
             preview = api("preview", {"text": json.dumps(request)})
             result = api("execute", {"id": preview["id"]})
@@ -151,19 +153,19 @@ def main():
                 api("bridge/ack", {"bridge": bridge, "id": key})
             turn("edit", {"path": "settings.py", "edits": edits}, approval=True)
             assert settings.read_bytes() == b"SHIFTS = 18\nUNITS = 'days'\n"
-            checked = turn("command", {"command": "echo verified"}, approval=True)
+            checked = turn("command", {"command": legacy["command"]}, approval=True, message="check")
             assert checked["exit_code"] == 0 and checked["output"].strip() == "verified"
             api("policy", {"mode": "all"})
             command = turn("command", {"command": "echo locally-approved", "cwd": ".", "timeout_seconds": 45}, approval=True)
             assert command["exit_code"] == 0 and command["output"].strip() == "locally-approved"
             assert command["timeout_seconds"] == 45
             assert not command["cancelled"] and not command["timed_out"]
-            rule, = api("allowlist/add", {"entry": "git --version"})["allowlist"]
+            rule, = [item for item in api("allowlist/add", {"entry": "git --version"})["allowlist"] if item["source"] != "legacy_task"]
             assert rule["command"] == "git --version" and rule["cwd"] == "."
             allowed = turn("command", {"command": "git --version", "cwd": "."}, message="allowed")
             assert allowed["exit_code"] == 0 and allowed["output"].startswith("git version ")
             assert allowed["authorization"] == "allowlist"
-            assert api("allowlist/remove", {"entry": "git --version"})["allowlist"] == []
+            assert api("allowlist/remove", {"entry": "git --version"})["allowlist"] == [legacy]
             spliced = turn("command", {"command": "echo spliced; echo second"}, approval=True, message="spliced")
             assert spliced["exit_code"] == 0
             questions = [{"id": "format", "question": "如何呈现结果？", "options": ["摘要", "表格"]}]

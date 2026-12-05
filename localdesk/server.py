@@ -940,8 +940,19 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         if not always_review and recoverable and tool not in ("command", "ask_user") and tool in POLICIES[self.mode]:
             return op
         if tool == "command":
+            legacy = self.legacy_tasks.get((state.content, state.path))
+            if legacy:
+                state = self.engine.bind_legacy_task(state, legacy[1])
+                op.state = state
+                public = {**public, "title": "运行启动任务 · " + legacy[0],
+                          "detail": "直接运行配置的参数数组，不经 Shell。\n" + json.dumps(state.argv, ensure_ascii=False),
+                          "program": state.argv[0]}
+                if bridge:
+                    if batch is None:
+                        bridge.turn.title = public["title"]
+                    bridge.chat.tool(row, "running", title=public["title"], detail=public["detail"])
             eligible = self.mode == "all" and (state.timeout_seconds is None or state.timeout_seconds <= MAX_AUTO_COMMAND_SECONDS)
-            if eligible:
+            if eligible and not legacy:
                 try:
                     op.bound_command = self.engine.bind_direct_command(state)
                 except (ValueError, OSError):
