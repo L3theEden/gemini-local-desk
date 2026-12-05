@@ -1,6 +1,6 @@
 "use strict";
 
-function createMacPairing(api, connected) {
+function createMacPairing(api, connected, view={open:dialog=>dialog.showModal(),close:dialog=>dialog.close()}) {
   const get = id => document.getElementById("mac-pair-" + id);
   const dialog = get("dialog"), prompt = get("prompt"), status = get("status"), finish = get("finish");
   const copy = get("copy"), renew = get("renew"), close = get("close"), deadline = get("deadline");
@@ -52,16 +52,19 @@ function createMacPairing(api, connected) {
         "请切回目标聊天，核对最新回复是否只有本次验证码。等回复完整后再点“完成配对”，也可以换一条配对消息。";
       status.textContent = error.message + " " + next;
     } finally {if (current === generation) {busy = false; controls();}}
-    if (result && current === generation) {dialog.close(); await connected(result);}
+    if (result && current === generation) {await view.close(dialog); await connected(result);}
   };
-  close.onclick = () => dialog.close();
+  function dismiss() {generation++; void view.close(dialog);}
+  close.onclick = dismiss;
+  dialog.oncancel = event => {event.preventDefault(); dismiss();};
   dialog.onclose = () => {
     generation++; clearTimeout(timer); id = null; expires = 0; uncertain = busy = false;
     prompt.value = ""; status.textContent = ""; deadline.textContent = "";
   };
   renew.onclick = () => begin(id && Date.now() < expires ? id : null);
-  return () => {
+  return async () => {
     if (dialog.open) return;
-    dialog.showModal(); void begin();
+    const shown = await view.open(dialog);
+    if (shown !== false && dialog.open) void begin();
   };
 }

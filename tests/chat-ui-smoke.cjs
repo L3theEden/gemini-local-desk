@@ -16,7 +16,8 @@ async function revealTool(locator) {
 }
 async function closePanel(page, id) {
   const dialog = page.locator("#" + id);
-  if (await dialog.isVisible()) await dialog.locator("[data-close-dialog]").first().click();
+  if (await dialog.isVisible() && await dialog.getAttribute("data-motion") !== "closing") await dialog.locator("[data-close-dialog]").first().click();
+  await dialog.waitFor({state:"hidden"});
 }
 async function openPanel(page, kind) {
   const id = kind + "-dialog";
@@ -36,9 +37,7 @@ async function manualDraft(page, text) {
 async function downloadDiagnostics(page, button) {
   const opened = !await button.isVisible();
   if (opened) {await openPanel(page,"recovery"); await page.locator("#recovery-diagnostics-tab").click();}
-  const pending = page.waitForEvent("download");
-  await button.click();
-  const download = await pending;
+  const [download] = await Promise.all([page.waitForEvent("download"),button.click()]);
   assert.match(download.suggestedFilename(),/^gemini-local-desk-diagnostics-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.json$/);
   const text = fs.readFileSync(await download.path(),"utf8");
   await download.delete();

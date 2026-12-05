@@ -45,6 +45,7 @@
 | 构建和发行包冒烟 | `python3 scripts/build.py` 后运行 `python3 tests/smoke_release.py` |
 | 工作台页面 | `node tests/chat-ui-smoke.cjs` 与 `node tests/v2-ui-smoke.cjs` |
 | 验真工作台布局、主题与授权交互 | `node tests/proof-ui-smoke.cjs` |
+| 侧栏与弹层动效、点外关闭及焦点恢复 | `node tests/motion-ui-smoke.cjs` |
 | 网页扩展完整往返 | `node tests/extension-smoke.cjs` |
 | 网页回复识别与 Python 分类一致性 | `node tests/watcher-wire-smoke.cjs` |
 

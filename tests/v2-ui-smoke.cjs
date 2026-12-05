@@ -53,6 +53,7 @@ async function main() {
     await page.locator('#open-trusted').click(); await page.locator('#git-policy').waitFor();
     assert.equal(await page.locator('#git-policy').inputValue(),'off');
     await page.locator('#trusted-dialog [data-close-dialog]').click();
+    await page.locator('#trusted-dialog').waitFor({state:'hidden'});
     const suggestionMs = await page.evaluate(()=>new Promise(resolve=>{
       const field=document.querySelector('#opening-question'), box=document.querySelector('#reference-suggestions');
       field.value='@READ'; const start=performance.now();
@@ -110,7 +111,8 @@ async function main() {
     await page.locator('#open-checkpoints').click();
     await page.locator('#changed-files button').filter({hasText:'a.py'}).click();
     await page.locator('#checkpoints-dialog').waitFor({state:'hidden'});
-    const undoButton = page.locator(`[data-undo-checkpoint="${checkpoint}"]`);
+    assert.match(fs.readFileSync(path.join(project,'a.py'),'utf8'),/value = 3/,'Selecting a changed file only navigates; undo needs its explicit action');
+    const undoButton = page.locator(`#messages [data-undo-checkpoint="${checkpoint}"]`);
     await undoButton.waitFor({state:'attached'}); await undoButton.locator('xpath=ancestor::details').evaluate(el=>el.open=true);
     fs.writeFileSync(path.join(project,'a.py'),'first = 1\nvalue = 99\n');
     await undoButton.click(); await page.locator('#undo-dialog').waitFor();
@@ -133,6 +135,7 @@ async function main() {
     await page.locator('#mac-start').click(); const continued = await (await handoffResponse).json();
     assert.match(continued.prompt,/继续验证/); bridge = continued.id;
     await peer('answer',{id:continued.question_id,text:'新的空白聊天已续接。'});
+    await page.locator('#connection-dialog').waitFor({state:'hidden'});
     await page.locator('#opening-question').fill('检验新版界面'); await page.locator('#send-message:enabled').waitFor(); await page.locator('#send-message').click();
     status = await peer('status'); await peer('delivered',{id:status.outbound.id});
     await api('policy',{mode:'ask'});

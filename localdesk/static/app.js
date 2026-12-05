@@ -214,31 +214,120 @@ function report(error, prefix="", action="", commandId=null) {
   }
   else notice(prefix + error.message,action,commandId);
 }
+const reducedMotion = matchMedia("(prefers-reduced-motion:reduce)");
+const dialogClosures = new WeakMap();
+let panelRequest = 0, backdropTimer;
+function motionDuration() {
+  const value = getComputedStyle(document.documentElement).getPropertyValue("--dur-base").trim();
+  return reducedMotion.matches ? 0 : Math.min(400,parseFloat(value) * (value.endsWith("ms") ? 1 : 1000) || 210);
+}
+function showDialog(dialog) {
+  if (dialogClosures.has(dialog)) return dialogClosures.get(dialog).then(() => showDialog(dialog));
+  if (!dialog.open) {dialog.inert = false; delete dialog.dataset.motion; dialog.showModal();}
+  return Promise.resolve();
+}
+function closeDialog(dialog) {
+  if (dialogClosures.has(dialog)) return dialogClosures.get(dialog);
+  if (!dialog.open) return Promise.resolve();
+  const duration = motionDuration();
+  const surface = getComputedStyle(dialog), backdrop = getComputedStyle(dialog,"::backdrop");
+  dialog.style.setProperty("--motion-opacity",surface.opacity);
+  dialog.style.setProperty("--motion-transform",surface.transform);
+  dialog.style.setProperty("--motion-backdrop-opacity",backdrop.opacity);
+  dialog.dataset.motion = "closing";
+  dialog.inert = true;
+  let finish, timer, finalize;
+  const closed = new Promise(resolve => {finalize = () => {
+    clearTimeout(timer);
+    if (dialogClosures.get(dialog) !== closed) return;
+    dialogClosures.delete(dialog);
+    dialog.inert = false; delete dialog.dataset.motion;
+    for (const property of ["--motion-opacity","--motion-transform","--motion-backdrop-opacity"]) dialog.style.removeProperty(property);
+    resolve();
+  };
+  finish = () => {
+    clearTimeout(timer);
+    if (dialogClosures.get(dialog) !== closed) return;
+    if (dialog.open) dialog.close(); else finalize();
+  };});
+  dialogClosures.set(dialog,closed);
+  dialog.addEventListener("close",finalize,{once:true});
+  if (!duration) finish();
+  else {
+    const animations = dialog.getAnimations({subtree:false}).filter(animation => animation.playState !== "finished");
+    timer = setTimeout(finish,duration + 50);
+    if (animations.length) void Promise.allSettled(animations.map(animation => animation.finished)).then(finish);
+    else finish();
+  }
+  return closed;
+}
 function updateDrawer(open, focus) {
   const mobile = media.matches;
+  if (!open && $("sidebar").contains(document.activeElement)) focus ||= $("toggle-menu");
+  clearTimeout(backdropTimer);
+  const backdrop = $("drawer-backdrop");
+  if (mobile && open && backdrop.hidden) {
+    backdrop.hidden = false;
+    // Establish the transparent starting frame before adding the open class.
+    void backdrop.offsetWidth;
+  }
   document.body.classList.toggle("drawer-open",mobile && open);
   document.body.classList.toggle("sidebar-collapsed",!mobile && !open);
-  $("drawer-backdrop").hidden = !mobile || !open;
+  if (!mobile) backdrop.hidden = true;
+  else if (!open) backdropTimer = setTimeout(() => {backdrop.hidden = true;},motionDuration());
   $("main").inert = mobile && open;
   document.querySelector(".conversation-bar").inert = mobile && open;
   $("sidebar").inert = !open;
   $("toggle-menu").setAttribute("aria-expanded",String(open));
   if (focus) focus.focus();
 }
-function openPanel(id) {
+async function openPanel(id) {
   // A conflict ticket must be explicitly accepted or cancelled first.
-  if ($("undo-dialog").open && undoPreview && id !== "undo-dialog") return;
+  if ($("undo-dialog").open && undoPreview && id !== "undo-dialog") return false;
+  const request = ++panelRequest;
   closeDrawer();
   // Inspector panels share one place; never stack modal drawers.
-  for (const dialog of document.querySelectorAll("dialog.inspector-drawer[open]")) {
-    if (dialog.id !== id) dialog.close();
+  const previous = [...document.querySelectorAll("dialog[open]")].filter(dialog => dialog.id !== id);
+  const waiting = previous.map(closeDialog);
+  const targetClosing = dialogClosures.get($(id));
+  if (targetClosing) waiting.push(targetClosing);
+  if (waiting.length) await Promise.all(waiting);
+  if (request !== panelRequest) return false;
+  await showDialog($(id));
+  return request === panelRequest;
+}
+function dismissDialog(dialog) {
+  if (dialogClosures.has(dialog)) return;
+  // Let each workflow cancel its own ticket or reject dismissal while busy.
+  if (dialog.dispatchEvent(new Event("cancel",{cancelable:true}))) void closeDialog(dialog);
+}
+function bindDialogDismissal() {
+  for (const dialog of document.querySelectorAll("dialog")) {
+    let outsidePointer = null;
+    const outside = event => {
+      const box = dialog.getBoundingClientRect();
+      return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+    };
+    dialog.addEventListener("pointerdown",event => {outsidePointer = event.button === 0 && outside(event) ? event.pointerId : null;});
+    dialog.addEventListener("pointerup",event => {
+      const dismiss = outsidePointer === event.pointerId && outside(event);
+      outsidePointer = null;
+      if (dismiss) dismissDialog(dialog);
+    });
+    dialog.addEventListener("pointercancel",() => {outsidePointer = null;});
+    dialog.addEventListener("cancel",event => {
+      if (event.defaultPrevented) return;
+      if (dialogClosures.has(dialog)) ++panelRequest;
+      event.preventDefault(); void closeDialog(dialog);
+    });
   }
-  if (!$(id).open) $(id).showModal();
+  for (const form of document.querySelectorAll('form[method="dialog"]')) form.addEventListener("submit",event => {
+    event.preventDefault(); void closeDialog(form.closest("dialog"));
+  });
 }
 function openConnection() {
-  openPanel("connection-dialog");
   $("connection-title").textContent = newSessionRequested ? "连接新的空白聊天" : "连接 Gemini 聊天";
-  (bridge ? $("bridge-stop") : $("source-"+(source || "web"))).focus();
+  void openPanel("connection-dialog").then(opened => {if (opened) (bridge ? $("bridge-stop") : $("source-"+(source || "web"))).focus();});
 }
 function closeDrawer() { if (media.matches) updateDrawer(false,$("toggle-menu")); }
 $("toggle-menu").onclick = () => updateDrawer($("toggle-menu").getAttribute("aria-expanded") !== "true",media.matches ? $("close-menu") : null);
@@ -276,7 +365,9 @@ function controls() {
   const input = field.value, locked = !ready || localOffline;
   const updating = ["connect","stop","resume"].includes(task), continueMac = !active && resumableMac && current === "mac" && !newSessionRequested;
   const busy = !!task || changingPolicy;
-  $("undo-all").disabled = !!archivedSession;
+  const undoLocked = !!archivedSession || locked || busy || !!ticket || !!activeCommand || active && phase !== "ready";
+  $("undo-all").disabled = undoLocked;
+  for (const button of $("changed-files").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked;
   $("open-handoff").disabled = !!archivedSession;
   $("new-session").disabled = locked || busy || !!ticket || !!activeCommand || manualBatchActive || active && phase !== "ready";
   field.disabled = !ready;
@@ -646,7 +737,7 @@ document.addEventListener("localdesk-web-request",async event => {
       if (r.action === "start" && r.body?.kind !== "web") throw new Error("仅限网页聊天连接。");
       if (r.action === "start" && outgoingReferences(r.body.question || "").length) r.body.refs = outgoingReferences(r.body.question || "");
       response = {nonce,data:await api("bridge/"+r.action,r.body)};
-      if (r.action === "start") {clearReferences(); if ($("connection-dialog").open) $("connection-dialog").close();}
+      if (r.action === "start") {clearReferences(); if ($("connection-dialog").open) closeDialog($("connection-dialog"));}
       if (r.action === "start" && r.body.question) clearFieldIf(r.body.question);
       if (r.action !== "status" && r.action !== "classify") void refresh();
     }
@@ -664,7 +755,7 @@ async function start() {
       if (!await availability()) { notice("请在 Gemini 空白聊天点扩展并绑定，即可返回工作台提问。","connection"); openConnection(); return; }
       attempted = true; await controlExtension("start",{question},35000);
     }
-    clearFieldIf(question); clearReferences(); closeDrawer(); $("connection-dialog").close();
+    clearFieldIf(question); clearReferences(); closeDrawer(); closeDialog($("connection-dialog"));
   } catch (err) {
     if (attempted && !err.status && source === "mac") {
       uncertainStart = true;
@@ -699,8 +790,8 @@ async function resumeMac(event) {
 }
 $("mac-resume").onclick = $("error-resume").onclick = resumeMac;
 const openPairDialog = createMacPairing(api,async () => {
-  source = "mac"; uncertainStart = false; ++generation; await refresh(); closeDrawer(); $("connection-dialog").close(); feedback("已配对当前 Mac 聊天");
-});
+  source = "mac"; uncertainStart = false; ++generation; await refresh(); closeDrawer(); closeDialog($("connection-dialog")); feedback("已配对当前 Mac 聊天");
+},{open:dialog=>openPanel(dialog.id),close:closeDialog});
 $("mac-pair").onclick = $("error-pair").onclick = () => {if (ready && !bridge && !localOffline) openPairDialog();};
 $("mac-start").onclick = start; $("web-connect").onclick = start; $("bridge-stop").onclick = stop; $("activity-stop").onclick = stop;
 function correctionPrompt(reply) {
@@ -786,7 +877,7 @@ $("git-policy").addEventListener("change",async e => {
 async function copyText(text) {
   if (!text) return;
   try {await navigator.clipboard.writeText(text); feedback("已复制");}
-  catch {const t = $("copy-text"); t.value = text; $("copy-dialog").showModal(); t.focus(); t.select();}
+  catch {const t = $("copy-text"); t.value = text; if (await openPanel("copy-dialog")) {t.focus(); t.select();}}
 }
 $("copy-prompt").onclick = () => copyText($("desk-prompt").textContent);
 $("copy-result").onclick = () => copyText($("desk-result").textContent);
@@ -811,22 +902,23 @@ function updateManualRecovery() {
   $("manual-last-tool").hidden = !row; $("manual-last-result").hidden = !result;
   $("manual-go-review").hidden = !ticket || ticketSource !== "manual";
 }
-function openManualRecovery() {
-  if ($("connection-dialog").open) $("connection-dialog").close();
+async function openManualRecovery() {
   $("manual-recovery").hidden = false;
-  openRecovery("manual"); updateManualRecovery(); $("manual-recovery-note").focus();
+  await openRecovery("manual"); updateManualRecovery(); $("manual-recovery-note").focus();
   $("manual-recovery").scrollIntoView({block:"nearest"});
 }
 $("setup-manual").onclick = $("error-manual").onclick = openManualRecovery;
 $("manual-last-result").onclick = () => copyText(completeResult(lastTool()));
-$("manual-last-tool").onclick = () => {
+$("manual-last-tool").onclick = async () => {
   const id = lastTool()?.id;
   const row = [...$("messages").querySelectorAll("[data-message-id]")].find(el => el.dataset.messageId === id);
   const card = row?.querySelector(".tool-card");
   if (!card) {feedback("这条工具记录已移出工作台，请核对原聊天。"); return;}
+  await closeDialog($("recovery-dialog"));
   closeDrawer(); card.open = true; card.querySelector("summary").focus(); card.scrollIntoView({block:"nearest"});
 };
-$("manual-go-review").onclick = () => {
+$("manual-go-review").onclick = async () => {
+  await closeDialog($("recovery-dialog"));
   closeDrawer(); $("review-heading").focus(); review.scrollIntoView({block:"nearest"});
 };
 
@@ -851,7 +943,7 @@ $("messages").addEventListener("click",async event => {
     }
     if (!copied) {
       const text = await source;
-      try {await clipboard.writeText(text);} catch {const field = $("copy-text"); field.value = text; $("copy-dialog").showModal(); field.focus(); field.select(); button.textContent = "手动复制"; return;}
+      try {await clipboard.writeText(text);} catch {const field = $("copy-text"); field.value = text; if (await openPanel("copy-dialog")) {field.focus(); field.select();} button.textContent = "手动复制"; return;}
     }
     button.textContent = "✓ 已复制"; status.textContent = "";
     setTimeout(() => {if (button.isConnected) button.textContent = "复制";},1800);
@@ -879,8 +971,7 @@ $("messages").addEventListener("click",async event => {
     path.value = "Gemini-回复-" + source.id + ".md";
     path.setCustomValidity(""); pending = null; saved = false;
     status.textContent = ""; diff.replaceChildren(); diff.hidden = true;
-    controls(); dialog.showModal(); path.focus();
-    path.setSelectionRange(0,path.value.length-3);
+    controls(); void openPanel(dialog.id).then(opened => {if (opened) {path.focus(); path.setSelectionRange(0,path.value.length-3);}});
   });
   path.oninput = () => {path.setCustomValidity(""); status.textContent = "";};
   form.onsubmit = async event => {
@@ -916,7 +1007,8 @@ $("messages").addEventListener("click",async event => {
       try {await api("cancel",{id:pending});} catch (error) {if (error.status !== 409) feedback("预览将在本机到期。");}
       finally {busy = false; pending = null;}
     }
-    source = null; path.value = ""; status.textContent = ""; diff.replaceChildren(); dialog.close();
+    await closeDialog(dialog);
+    source = null; path.value = ""; status.textContent = ""; diff.replaceChildren();
   }
   close.onclick = dismiss;
   dialog.oncancel = event => {event.preventDefault(); void dismiss();};
@@ -977,7 +1069,7 @@ document.querySelector(".conversation").addEventListener("click",async event => 
   } catch (error) {failed(error);}
 });
 function showResult(response, focus=true) {
-  if ($("recovery-dialog").open) $("recovery-dialog").close();
+  const dismissed = closeDialog($("recovery-dialog"));
   $("desk-result").textContent = JSON.stringify(response,null,2);
   const directory = (response.result?.tool === "list" && !response.result.error && !response.result.cancelled) ||
     (response.result?.tool === "context" && Array.isArray(response.result.entries));
@@ -1006,7 +1098,7 @@ function showResult(response, focus=true) {
   $("plain-intro").hidden = response.result?.tool !== "context";
   $("intro-text").textContent = response.result?.tool === "context" ? projectQuestion(response.result) : "";
   $("result-panel").hidden = false;
-  if (focus) {closeDrawer(); $("result-heading").focus();}
+  if (focus) {closeDrawer(); void dismissed.then(() => {if (!document.querySelector("dialog[open]")) $("result-heading").focus();});}
 }
 async function recoverManualCommand() {
   const id = manualCommandId;
@@ -1080,9 +1172,9 @@ function handleManualBatch(response, focus = true) {
   const signature = JSON.stringify(response); if (signature === manualBatchSnapshot) return;
   manualBatchSnapshot = signature; manualBatchActive = response.state === "pending";
   if (response.preview) {
-    if ($("recovery-dialog").open) $("recovery-dialog").close();
+    const dismissed = closeDialog($("recovery-dialog"));
     setTicket(response.preview,"manual"); mountReview(); controls();
-    if (focus) {closeDrawer(); $("review-heading").focus();}
+    if (focus) {closeDrawer(); void dismissed.then(() => {if (ticket?.id === response.preview.id && !document.querySelector("dialog[open]")) $("review-heading").focus();});}
   } else if (response.state === "done") {
     setTicket(null); request.value = ""; showResult({results:response.results},focus); controls();
   }
@@ -1094,7 +1186,7 @@ async function preview() {
     const next = await api("preview",{text:request.value});
     if (next.manual_batch) {handleManualBatch(next);}
     else if ("result" in next) {request.value = ""; showResult(next);}
-    else {if ($("recovery-dialog").open) $("recovery-dialog").close(); setTicket(next,"manual"); mountReview(); closeDrawer(); controls(); $("review-heading").focus();}
+    else {setTicket(next,"manual"); mountReview(); closeDrawer(); controls(); await closeDialog($("recovery-dialog")); $("review-heading").focus();}
   } catch (err) {report(err,mode !== "ask" && !err.status ? "请求状态未确认，请先查看工作区再重新提交。" : "");}
   finally {task = ""; ++generation; controls(); await refresh();}
 }
@@ -1162,11 +1254,12 @@ let archivedSession = null, workspaceRefreshAt = 0, workspaceRefreshing = false;
 let selectedReferences = [], referenceTimer, referenceMatches = [], referenceIndex = 0, referenceRange = null, referenceGeneration = 0;
 let undoPreview = null;
 function openRecovery(tab = "manual") {
-  openPanel("recovery-dialog");
+  const opened = openPanel("recovery-dialog");
   const manual = tab === "manual";
   $("manual-panel").hidden = !manual; $("diagnostics-panel").hidden = manual;
   $("recovery-manual-tab").setAttribute("aria-selected",String(manual));
   $("recovery-diagnostics-tab").setAttribute("aria-selected",String(!manual));
+  return opened;
 }
 $("recovery-manual-tab").onclick = () => openRecovery("manual");
 $("recovery-diagnostics-tab").onclick = () => openRecovery("diagnostics");
@@ -1186,7 +1279,7 @@ $("workspace-switch").onclick = async () => {
     await api("workspace/switch",{path});
     archivedSession = null; newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
-    clearReferences(); await connect(); $("workspace-dialog").close();
+    clearReferences(); await connect(); closeDialog($("workspace-dialog"));
   } catch (error) {$("workspace-switch-status").textContent = error.message;}
   finally {$("workspace-switch").disabled = false;}
 };
@@ -1206,7 +1299,7 @@ $("open-trusted").onclick = async () => {
   openPanel("trusted-dialog");
   try {const reply = await api("trusted/discover"); renderAllowlistPresets(reply.commands || reply.discovered_commands || []);} catch (error) {$("allowlist-status").textContent = error.message;}
 };
-for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => button.closest("dialog").close();
+for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => closeDialog(button.closest("dialog"));
 $("reject-feedback").addEventListener("input",controls);
 document.addEventListener("keydown",event => {
   if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || event.repeat || !ticket) return;
@@ -1225,8 +1318,8 @@ document.addEventListener("keydown",event => {
   }
   if (mod && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    if ($("quick-dialog").open) $("quick-dialog").close();
-    else if (!document.querySelector("dialog[open]")) $("quick-dialog").showModal();
+    if ($("quick-dialog").open) closeDialog($("quick-dialog"));
+    else if (!document.querySelector("dialog[open]")) showDialog($("quick-dialog"));
     return;
   }
   if (event.key !== "Escape" || document.querySelector("dialog[open]") || document.body.classList.contains("drawer-open")) return;
@@ -1238,8 +1331,8 @@ document.addEventListener("keydown",event => {
   if (target === $("cancel")) void resolveTicket(false);
   else {$("cancel").focus(); feedback("再按 Esc 拒绝此次操作");}
 });
-for (const button of document.querySelectorAll("[data-quick-action]")) button.onclick = () => {
-  $("quick-dialog").close();
+for (const button of document.querySelectorAll("[data-quick-action]")) button.onclick = async () => {
+  await closeDialog($("quick-dialog"));
   const actions = {workspace:"project-picker",session:"new-session",theme:"theme-toggle",connection:"model-chip"};
   $(actions[button.dataset.quickAction])?.click();
 };
@@ -1293,7 +1386,7 @@ async function refreshWorkspaceViews(force = false) {
         for (const item of info.workspaces || []) {
           if (item.current) continue;
           workspaces.append(railButton(item.name,item.path,async () => {
-            try {await api("workspace/switch",{path:item.path}); archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); $("workspace-dialog").close();}
+            try {await api("workspace/switch",{path:item.path}); archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
             catch (error) {feedback(error.message);}
           }));
         }
@@ -1317,10 +1410,19 @@ async function refreshWorkspaceViews(force = false) {
       if (box.dataset.signature !== signature) {
         box.dataset.signature = signature; box.replaceChildren();
         for (const change of info.changes || []) {
-          const button = railButton(change.path,`+${change.added || 0} −${change.removed || 0}`,() => {
-            const row = [...$("messages").querySelectorAll("[data-undo-checkpoint]")].find(button => button.dataset.undoCheckpoint === change.checkpoint_id)?.closest("article");
-            if (row) {$("checkpoints-dialog").close(); const group = row.closest(".readonly-group"); if (group) group.open = true; row.querySelector("details").open = true; row.scrollIntoView({block:"center"}); row.querySelector("summary")?.focus({preventScroll:true}); closeDrawer();} else void undoChange(change.checkpoint_id);
-          }); box.append(button);
+          const entry = document.createElement("div"); entry.className = "checkpoint-row";
+          const button = railButton(change.path,`+${change.added || 0} −${change.removed || 0}`,async () => {
+            const findRow = () => [...$("messages").querySelectorAll("[data-undo-checkpoint]")].find(button => button.dataset.undoCheckpoint === change.checkpoint_id)?.closest("article");
+            if (!findRow() && !archivedSession) await refresh();
+            await closeDialog($("checkpoints-dialog"));
+            const row = findRow();
+            if (row) {const group = row.closest(".readonly-group"); if (group) group.open = true; row.querySelector("details").open = true; row.scrollIntoView({block:"center"}); row.querySelector("summary")?.focus({preventScroll:true}); closeDrawer();}
+            else feedback("这项变更的时间线记录暂不可用。回退请在快照面板中明确选择。");
+          });
+          const undo = document.createElement("button"); undo.type = "button"; undo.className = "quiet"; undo.textContent = "回退此步";
+          undo.dataset.undoCheckpoint = change.checkpoint_id; undo.disabled = !!archivedSession;
+          undo.setAttribute("aria-label","回退 " + change.path + " 的这次修改"); undo.onclick = () => {if (!undo.disabled) void undoChange(change.checkpoint_id);};
+          entry.append(button,undo); box.append(entry);
         }
         if (!box.childElementCount) {const hint = document.createElement("p"); hint.className = "side-hint"; hint.textContent = "本轮没有未撤销的文件修改"; box.append(hint);}
         const pending = (info.checkpoints || []).filter(item => !item.undone);
@@ -1331,7 +1433,7 @@ async function refreshWorkspaceViews(force = false) {
         for (const button of $("messages").querySelectorAll("[data-undo-checkpoint]")) {button.disabled = undone.has(button.dataset.undoCheckpoint); if (button.disabled) button.textContent = "✓ 已撤销";}
       }
     }
-  } finally {workspaceRefreshing = false;}
+  } finally {workspaceRefreshing = false; controls();}
 }
 $("return-live").onclick = async () => {archivedSession = null; $("return-live").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; await refresh();};
 async function undoChange(id) {
@@ -1347,14 +1449,21 @@ async function undoChange(id) {
 }
 $("messages").addEventListener("click",event => {const button = event.target.closest("[data-undo-checkpoint]"); if (button && !button.disabled) void undoChange(button.dataset.undoCheckpoint);});
 $("undo-confirm").onclick = async () => {
-  if (!undoPreview) return; $("undo-confirm").disabled = true;
+  if (!undoPreview || $("undo-confirm").disabled) return; $("undo-confirm").disabled = $("undo-cancel").disabled = true;
   try {const result = await api("execute",{id:undoPreview});
     if (result.status === "conflict") {undoPreview = result.preview_id; $("undo-title").textContent = result.title || "下一处文件已有新改动"; ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = "已撤销前面已确认的修改，请继续核对这一处。";}
-    else {if (result.result?.error) throw new Error(result.result.error); undoPreview = null; $("undo-dialog").close(); feedback("已按预览回退文件"); void refreshWorkspaceViews(true);}}
+    else {if (result.result?.error) throw new Error(result.result.error); undoPreview = null; closeDialog($("undo-dialog")); feedback("已按预览回退文件"); void refreshWorkspaceViews(true);}}
   catch (error) {$("undo-status").textContent = error.message; undoPreview = null;}
-  finally {$("undo-confirm").disabled = false;}
+  finally {$("undo-confirm").disabled = $("undo-cancel").disabled = false;}
 };
-async function cancelUndo() {if (undoPreview) {try {await api("cancel",{id:undoPreview});} catch {} undoPreview = null;} $("undo-dialog").close();}
+async function cancelUndo() {
+  if ($("undo-confirm").disabled) return;
+  $("undo-confirm").disabled = $("undo-cancel").disabled = true;
+  try {
+    if (undoPreview) {try {await api("cancel",{id:undoPreview});} catch {} undoPreview = null;}
+    await closeDialog($("undo-dialog"));
+  } finally {$("undo-confirm").disabled = $("undo-cancel").disabled = false;}
+}
 $("undo-cancel").onclick = cancelUndo; $("undo-dialog").oncancel = event => {event.preventDefault(); void cancelUndo();};
 function renderReferences() {
   const box = $("reference-chips"); box.replaceChildren();
@@ -1401,14 +1510,15 @@ async function previewHandoff() {
   try {const result = await api("handoff/preview",{next_goal:$("handoff-goal").value}); $("handoff-preview").textContent = typeof result.summary === "string" ? result.summary : JSON.stringify(result.summary || result,null,2); $("handoff-status").textContent = "";}
   catch (error) {$("handoff-status").textContent = error.message;}
 }
-$("open-handoff").onclick = () => {$("handoff-dialog").showModal(); void previewHandoff();};
+$("open-handoff").onclick = () => {void openPanel("handoff-dialog"); void previewHandoff();};
 $("handoff-refresh").onclick = previewHandoff;
 $("handoff-confirm").onclick = async () => {
   $("handoff-confirm").disabled = true;
-  try {await api("handoff/prepare",{next_goal:$("handoff-goal").value}); archivedSession = null; $("handoff-dialog").close(); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
+  try {await api("handoff/prepare",{next_goal:$("handoff-goal").value}); archivedSession = null; closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
   catch (error) {$("handoff-status").textContent = error.message;}
   finally {$("handoff-confirm").disabled = false;}
 };
 
+bindDialogDismissal();
 setInterval(refresh,1200);
 void connect();

@@ -79,6 +79,9 @@ def _batch_item_size(result):
 class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
     # Join worker threads after signalling the active temporary command to stop.
     daemon_threads = False
+    # A browser opens static assets, its icon and API connections together.
+    # The stdlib's five pending connections can reset that initial burst.
+    request_queue_size = 32
     ttl = 300
     question_ttl = 30 * 60
     pairing_ttl = 600

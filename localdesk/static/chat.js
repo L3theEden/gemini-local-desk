@@ -245,9 +245,32 @@ const ChatView = (() => {
       if (!long) {
         const expand = node("button","quiet","展开全部"); expand.type = "button";
         expand.setAttribute("aria-expanded","false");
+        let expansion = null;
         expand.addEventListener("click",() => {
+          const before = output.getBoundingClientRect().height;
+          expansion?.cancel();
+          output.style.removeProperty("max-height");
           const expanded = output.classList.toggle("output-expanded");
           expand.setAttribute("aria-expanded",String(expanded)); expand.textContent = expanded ? "收起输出" : "展开全部";
+          const after = output.getBoundingClientRect().height, reduced = matchMedia("(prefers-reduced-motion:reduce)");
+          if (reduced.matches || !output.animate || Math.abs(after - before) < 1) return;
+          const style = getComputedStyle(document.documentElement), duration = style.getPropertyValue("--dur-base").trim();
+          // Lift the height cap only for this transition. The class continues
+          // to own the final natural height, including after rapid reversals.
+          output.style.maxHeight = "none";
+          const animation = output.animate([{height:before + "px"},{height:after + "px"}],{
+            duration:(parseFloat(duration) || 210) * (duration.endsWith("s") && !duration.endsWith("ms") ? 1000 : 1),
+            easing:style.getPropertyValue("--ease-out").trim() || "cubic-bezier(.22,1,.36,1)"
+          });
+          expansion = animation;
+          const finishReduced = () => {if (reduced.matches && animation.playState !== "idle") animation.finish();};
+          reduced.addEventListener("change",finishReduced);
+          const finish = () => {
+            reduced.removeEventListener("change",finishReduced);
+            if (expansion !== animation) return;
+            expansion = null; output.style.removeProperty("max-height");
+          };
+          animation.finished.then(finish,finish);
         });
         actions.append(expand);
       }

@@ -54,15 +54,24 @@ server.serve_forever()
     assert(address,stderr.join('')); const url=new URL(address),token=url.hash.slice(1);
     browser=await chromium.launch({channel:'chrome',headless:true});
     const context=await browser.newContext({viewport:{width:1440,height:960},permissions:['clipboard-read','clipboard-write']});
-    const page=await context.newPage(),errors=[],external=[];
+    const page=await context.newPage(),errors=[],external=[],imageFailures=[];
     page.on('pageerror',error=>errors.push(error.message));
     page.on('request',request=>{if(new URL(request.url()).origin!==url.origin)external.push(request.url());});
+    page.on('requestfailed',request=>{if(request.url().endsWith('/swallow.svg'))imageFailures.push(request.failure()?.errorText);});
     const api=async(action,body={})=>{
       const response=await context.request.post(url.origin+'/api/'+action,{headers:{Origin:url.origin,'X-Desk-Token':token},data:body});
       const result=await response.json();assert(response.ok(),action+': '+JSON.stringify(result));return result;
     };
     await page.goto(address);await page.locator('#opening-question:enabled').waitFor();
-    await page.locator('.brand img').evaluate(async img=>{await img.decode();if(!img.complete||img.naturalWidth<1)throw new Error('Brand SVG must render in Chrome');});
+    try {
+      await page.locator('.brand img').evaluate(async img=>{await img.decode();if(!img.complete||img.naturalWidth<1)throw new Error('Brand SVG must render in Chrome');});
+    } catch(error) {
+      const state=await page.locator('.brand img').evaluate(img=>({complete:img.complete,width:img.naturalWidth,src:img.getAttribute('src')}));
+      const asset=await context.request.get(url.origin+'/swallow.svg');
+      console.error('SVG rendering diagnostic: '+JSON.stringify({state,status:asset.status(),mime:asset.headers()['content-type'],body:await asset.text(),imageFailures,screenshot:path.join(temporary,'svg-render-failure.png')}));
+      await page.screenshot({path:path.join(temporary,'svg-render-failure.png'),fullPage:true});
+      throw error;
+    }
     await page.waitForFunction(()=>document.querySelector('#workspace').textContent==='proof-project');
     assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
     const dimensions=await page.evaluate(()=>({bar:document.querySelector('.conversation-bar').getBoundingClientRect().height,sidebar:document.querySelector('#sidebar').getBoundingClientRect().width}));

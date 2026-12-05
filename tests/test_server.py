@@ -12,6 +12,47 @@ from localdesk.engine import Engine, legacy_task_command
 from localdesk.server import DeskServer
 
 
+class DeskStartupBurstTests(unittest.TestCase):
+    def test_initial_browser_connections_survive_before_accept_loop_starts(self):
+        # Stage an entire first-page burst while no Python worker can accept
+        # it. A small listen backlog loses later assets even on loopback.
+        routes = ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/pairing.js",
+                  "/swallow.svg", "/swallow.svg", "/style.css", "/app.js", "/chat.js", "/swallow.svg")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server = DeskServer(Engine(root), root)
+            connections = []
+            thread = None
+            try:
+                for number, route in enumerate(routes, 1):
+                    connection = http.client.HTTPConnection(server.authority, timeout=2)
+                    connections.append(connection)
+                    try:
+                        connection.connect()
+                    except OSError as error:
+                        self.fail("First-page connection %d was lost before serving: %s" %
+                                  (number, type(error).__name__))
+
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+                thread.start()
+                for route, connection in zip(routes, connections):
+                    with self.subTest(resource=route):
+                        connection.request("GET", route)
+                        response = connection.getresponse()
+                        expected, mime = server.assets[route]
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.getheader("Content-Type"), mime)
+                        self.assertEqual(response.getheader("Content-Length"), str(len(expected)))
+                        self.assertEqual(response.read(), expected)
+            finally:
+                for connection in connections:
+                    connection.close()
+                if thread is not None:
+                    server.shutdown()
+                    thread.join(timeout=5)
+                server.server_close()
+
+
 class DeskIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
