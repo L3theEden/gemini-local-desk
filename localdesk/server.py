@@ -928,6 +928,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         tool = request["tool"]
         if tool == "run":
             raise ValueError("run 已合并至 command。请用 tool_help 查看 command 的受信任命令。")
+        if tool == "mkdir":
+            raise ValueError("mkdir 已合并至 write。写入文件时会一并创建缺少的父目录。")
         if tool == "ask_user":
             state = questions.prepare(request["args"])
             public = questions.preview(state)

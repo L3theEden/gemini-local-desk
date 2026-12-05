@@ -186,7 +186,6 @@ def main():
             assert json.loads(returned["reply"]) == choice
             api("bridge/ack", {"bridge": bridge, "id": "format-choice"})
             api("policy", {"mode": "read"})
-            turn("mkdir", {"path": "docs"}, approval=True)
             turn("write", {"path": "docs/result.txt", "content": "verified"}, approval=True)
             assert (root / "docs/result.txt").read_bytes() == b"verified"
             listing = turn("list", {"path": "."})
