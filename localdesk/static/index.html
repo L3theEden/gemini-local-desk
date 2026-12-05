@@ -80,7 +80,7 @@
             <div class="approval-title"><span class="approval-icon" data-icon="shield"></span><h2 id="review-heading" tabindex="-1">确认操作</h2><code id="tool-label"></code></div>
             <strong id="review-title"></strong>
             <p id="command-review-note" hidden>请核对整条命令、工作目录和时限。批准后将以当前系统用户的权限执行。</p>
-            <pre id="review-detail" class="output" dir="auto"></pre>
+            <pre id="review-detail" class="output" dir="auto"></pre><p id="recoverable-note" class="side-hint" hidden>此修改执行前会保存快照，之后可在快照面板回退。</p>
             <div id="command-allow-row" class="command-allow" hidden>
               <label><input type="checkbox" id="allow-on-execute" aria-describedby="command-allow-program"> 成功执行后记住这条命令，供当前项目下次自动执行</label>
               <p id="command-allow-program" dir="auto"></p>

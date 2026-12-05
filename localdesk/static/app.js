@@ -509,6 +509,7 @@ function setTicket(next,origin) {
     $("review-heading").textContent = questionnaire ? "Gemini 想向你提问" : next.tool === "command" ? "运行本机命令" :
       next.tool === "run" ? "允许运行这个命名任务？" : origin === "manual" ? "确认手动请求" : "允许此次操作？";
     $("command-review-note").hidden = next.tool !== "command";
+    $("recoverable-note").hidden = !next.recoverable;
     $("command-allow-row").hidden = !(next.tool === "command" && next.whitelistable);
     $("allow-on-execute").checked = false;
     $("command-allow-program").textContent = next.program ? "勾选后将直接运行 " + next.program + " · 工作目录 " + next.cwd : "";
@@ -517,7 +518,7 @@ function setTicket(next,origin) {
     if (questionnaire && origin === "manual" && manualQuestionId !== next.id) rememberManualQuestion(next.id);
     if (!questionnaire) ChatView.detail($("review-detail"),next.tool,next.detail,next.hunks);
     if (origin === "bridge") notifyApproval();
-  } else { lastNotification?.close(); lastNotification = null; $("command-allow-row").hidden = true; }
+  } else { lastNotification?.close(); lastNotification = null; $("command-allow-row").hidden = true; $("recoverable-note").hidden = true; }
 }
 function mountReview() {
   const target = ticket && ticketSource === "bridge" && [...$("messages").children].find(el => el.dataset.previewId === ticket.id);
@@ -1219,6 +1220,13 @@ request.addEventListener("keydown",e => {
 });
 $("desk-preview").onclick = preview;
 $("prepare-intro").onclick = () => {if (!request.disabled && !request.value) {request.value = '{"tool":"context","args":{}}'; void preview();}};
+document.addEventListener("desk:rerun",e => {
+  // A local re-run goes through the manual console so the normal review,
+  // stop and receipt machinery all apply without a Gemini round trip.
+  if (!ready || task || archivedSession || localOffline) return;
+  request.value = e.detail.text;
+  void preview();
+});
 async function resolveTicket(approve) {
   if (!ticket || task || ticket.tool === "ask_user") return;
   const id = ticket.id, manual = ticketSource === "manual", command = ticket.tool === "command";

@@ -282,6 +282,16 @@ const ChatView = (() => {
     if (historyClipped) view.append(node("p","","聊天记录仅显示部分输出。"));
     if (result.output_truncated) view.append(node("p","","工具采集的输出已截断。"));
     if (result.cleanup_warning) view.append(node("p","command-message",reviewText(result.cleanup_warning)));
+    if (!historyClipped && typeof requestDetail === "string" && requestDetail.includes("\n\n")) {
+      const rerun = node("button","quiet rerun-command","重跑此命令"); rerun.type = "button";
+      rerun.addEventListener("click",() => {
+        const command = requestDetail.split("\n\n").slice(1).join("\n\n");
+        const args = {command, cwd: typeof result.cwd === "string" ? result.cwd : "."};
+        if (Number.isInteger(result.timeout_seconds)) args.timeout_seconds = result.timeout_seconds;
+        document.dispatchEvent(new CustomEvent("desk:rerun",{detail:{text:JSON.stringify({tool:"command",args})}}));
+      });
+      view.append(rerun);
+    }
     if (Number.isInteger(result.exit_code) && result.exit_code !== 0 && !result.cancelled) {
       const investigate = node("button","quiet investigate-command","把报错发给 Gemini 追查源码"); investigate.type = "button";
       investigate.addEventListener("click",() => {
