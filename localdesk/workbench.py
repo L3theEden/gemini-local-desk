@@ -18,6 +18,7 @@ from .workspaces import WorkspaceStore
 
 FEATURE_SHAPES = {
     "/api/workspaces": set(), "/api/workspace/switch": {"path"},
+    "/api/workspaces/forget": {"path"},
     "/api/sessions/history": {"id"}, "/api/workspace/suggest": {"query"},
     "/api/handoff/preview": set(), "/api/handoff/prepare": set(),
     "/api/checkpoints": set(), "/api/checkpoints/undo": {"id"},
@@ -74,6 +75,14 @@ class WorkbenchFeatures:
         with self.work_lock:
             if route == "/api/workspaces":
                 return self._workspace_overview()
+            if route == "/api/workspaces/forget":
+                if not self.workspace_store:
+                    raise RequestError(404, "当前工作台未启用会话保存。")
+                try:
+                    forgotten = self.workspace_store.forget(body["path"])
+                except ValueError as exc:
+                    raise RequestError(409, str(exc)) from exc
+                return {**forgotten, **self._workspace_overview()}
             if route == "/api/sessions/history":
                 if not self.workspace_store:
                     raise RequestError(404, "当前工作台未启用会话保存。")

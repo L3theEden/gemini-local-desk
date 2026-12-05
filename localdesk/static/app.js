@@ -1294,22 +1294,33 @@ $("project-picker").onclick = () => {
   void refreshWorkspaceViews(true);
 };
 let switchConfirmed = null;
+function confirmLossDialog({title, hint, proceed = "仍然继续", stay = "取消", reopen = null} = {}) {
+  $("switch-confirm-title").textContent = title;
+  $("switch-confirm-hint").textContent = hint;
+  $("switch-confirm-continue").textContent = proceed;
+  $("switch-confirm-cancel").textContent = stay;
+  switchConfirmedReopen = reopen;
+  openPanel("switch-confirm-dialog");
+  return new Promise(resolve => {switchConfirmed = resolve;});
+}
+let switchConfirmedReopen = null;
 function confirmSwitchLoss() {
   // Switching replaces the engine and every in-memory snapshot. Ask once
   // when pending changes would be lost; a failed check never blocks switching.
   return api("checkpoints").then(info => {
     const pending = (info.changes || []).length;
     if (!pending) return true;
-    $("switch-confirm-hint").textContent = "当前项目有 " + pending + " 处未撤销修改。切换后本会话的文件快照与变更记录会全部清空，且不能恢复。";
-    openPanel("switch-confirm-dialog");
-    return new Promise(resolve => {switchConfirmed = resolve;});
+    return confirmLossDialog({title: "切换项目将清空撤销快照",
+      hint: "当前项目有 " + pending + " 处未撤销修改。切换后本会话的文件快照与变更记录会全部清空，且不能恢复。",
+      proceed: "仍然切换", stay: "留在当前项目", reopen: "workspace-dialog"});
   }).catch(() => true);
 }
 function settleSwitchConfirmed(proceed) {
-  const done = switchConfirmed; switchConfirmed = null;
+  const done = switchConfirmed, reopen = switchConfirmedReopen;
+  switchConfirmed = null; switchConfirmedReopen = null;
   closeDialog($("switch-confirm-dialog"));
   done?.(proceed);
-  if (!proceed) openPanel("workspace-dialog");
+  if (!proceed && reopen) openPanel(reopen);
 }
 $("switch-confirm-continue").onclick = () => settleSwitchConfirmed(true);
 $("switch-confirm-cancel").onclick = () => settleSwitchConfirmed(false);
@@ -1429,11 +1440,23 @@ async function refreshWorkspaceViews(force = false) {
         workspaces.dataset.signature = signature; workspaces.replaceChildren(); sessions.replaceChildren();
         for (const item of info.workspaces || []) {
           if (item.current) continue;
-          workspaces.append(railButton(item.name,item.path,async () => {
+          const row = document.createElement("div"); row.className = "rail-row";
+          const forget = document.createElement("button");
+          forget.type = "button"; forget.className = "quiet rail-actions"; forget.textContent = "移除记录";
+          forget.setAttribute("aria-label","移除 " + item.name + " 的本机记录");
+          forget.onclick = async () => {
+            if (!await confirmLossDialog({title: "移除项目本机记录",
+              hint: "将删除 " + item.name + " 保存的全部本机会话记录，且不能恢复。项目文件不受影响。",
+              proceed: "移除记录", stay: "保留", reopen: "workspace-dialog"})) return;
+            try {await api("workspaces/forget",{path:item.path}); feedback("已移除该项目的本机记录"); await refreshWorkspaceViews(true);}
+            catch (error) {feedback(error.message);}
+          };
+          row.append(railButton(item.name,item.path,async () => {
             if (!await confirmSwitchLoss()) return;
             try {await api("workspace/switch",{path:item.path}); archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
             catch (error) {feedback(error.message);}
-          }));
+          }), forget);
+          workspaces.append(row);
         }
         for (const item of info.sessions || []) {
           const current = item.id === info.current_session;

@@ -47,6 +47,29 @@ class WorkspaceManageTests(unittest.TestCase):
         self.assertEqual([row["tool"] for row in rows], ["read", "list"])
         self.assertEqual(history["session"]["kind"], "manual")
 
+    def test_forget_removes_noncurrent_workspace_records(self):
+        import hashlib
+        import os
+        self.api("workspace/switch", path=str(self.other))
+        self.api("preview", text=batch(("list", {"path": "."}), ("list", {"path": "."})))
+        self.api("workspace/switch", path=str(self.root))
+        key = hashlib.sha256(os.fsencode(str(self.other))).hexdigest()[:24]
+        record_dir = self.state / "workspaces" / key
+        self.assertTrue((record_dir / "sessions").is_dir())
+        reply = self.api("workspaces/forget", path=str(self.other))
+        self.assertEqual(reply["removed_sessions"], 1)
+        self.assertFalse(record_dir.exists())
+        names = [item["path"] for item in reply["workspaces"]]
+        self.assertNotIn(str(self.other), names)
+        # The live workspace refuses removal, and a mismatched record never deletes.
+        self.assertRaisesRegex(RequestError, "当前项目", self.api, "workspaces/forget", path=str(self.root))
+        decoy = self.state / "workspaces" / hashlib.sha256(os.fsencode(str(self.base / "decoy"))).hexdigest()[:24]
+        decoy.mkdir(parents=True)
+        (decoy / "meta.json").write_bytes(b'{"path": "/somewhere/else"}')
+        (decoy / "meta.json").chmod(0o600)
+        self.assertRaisesRegex(RequestError, "不匹配", self.api, "workspaces/forget", path=str(self.base / "decoy"))
+        self.assertTrue(decoy.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

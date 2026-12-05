@@ -374,6 +374,55 @@ class WorkspaceStore:
         sessions = self._list()
         return {"workspaces": workspaces, "sessions": sessions, "warning": self.warning}
 
+    def forget(self, path):
+        """Remove one non-current workspace's local records and recent entry."""
+        if not isinstance(path, str) or not path or len(path) > 4096 or "\x00" in path:
+            raise ValueError("请选择有效的项目路径。")
+        if os.path.normcase(path) == os.path.normcase(str(self.root)):
+            raise ValueError("不能移除当前项目的本地记录。")
+        try:
+            self._ensure()
+        except (OSError, ValueError):
+            self.warning = _WARNING
+            raise ValueError("无法访问本机记录目录。") from None
+        identifier = hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
+        directory = self.workspace_dir.parent / identifier
+        removed = 0
+        if directory.is_dir() and directory != self.workspace_dir:
+            meta = None
+            try:
+                meta = _json(directory / "meta.json")
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RecursionError):
+                raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
+            # The directory name already pins the exact path string; the stored
+            # meta must agree before anything is deleted.
+            if isinstance(meta, dict) and meta.get("path") != path:
+                raise ValueError("本地记录与该项目不匹配，已停止移除。")
+            try:
+                sessions = directory / "sessions"
+                if sessions.is_dir() and not sessions.is_symlink():
+                    for entry in sessions.iterdir():
+                        if entry.is_file() and not entry.is_symlink():
+                            entry.unlink(missing_ok=True)
+                            removed += 1
+                    sessions.rmdir()
+                for entry in directory.iterdir():
+                    if entry.is_file() and not entry.is_symlink():
+                        entry.unlink(missing_ok=True)
+                directory.rmdir()
+            except OSError:
+                self.warning = _WARNING
+                raise ValueError("无法删除该项目的本地记录。") from None
+        recent = [item for item in self._recent() if item["path"] != path]
+        try:
+            _atomic(self.data_dir / "recent.json", recent)
+        except (OSError, ValueError):
+            self.warning = _WARNING
+            raise ValueError("无法更新最近项目列表。") from None
+        return {"path": path, "removed_sessions": removed}
+
     def history(self, identifier):
         try:
             meta, messages = self._load(identifier)

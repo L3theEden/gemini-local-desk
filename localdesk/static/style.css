@@ -266,3 +266,7 @@ dialog.inspector-drawer {position:fixed;inset:var(--topbar-size) 0 0 auto;margin
 }
 @media(max-width:400px) {.project-picker {max-width:116px}.model-chip {max-width:142px}.workspace-chip {max-width:105px}.workspace-chip svg {display:none}#policy-mobile {max-width:105px}}
 @media(prefers-reduced-motion:reduce) {*,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.rail-row {display:flex;align-items:center;gap:6px}
+.rail-row > button:first-child {flex:1;min-width:0}
+.rail-list button.rail-actions {flex:none;width:auto;display:inline-block;padding:4px 8px;font-size:var(--text-sm)}
