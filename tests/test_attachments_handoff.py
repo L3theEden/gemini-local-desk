@@ -64,6 +64,21 @@ class AttachmentTests(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 attachments.prepare(self.engine, ["linked"])
 
+    def test_escaped_json_overhead_and_directory_entries_respect_total_budget(self):
+        for index in range(5):
+            (self.root / f"quoted{index}.txt").write_bytes(('"\\\t\r\n' * 7000).encode())
+        refs = attachments.prepare(self.engine, [f"quoted{index}.txt" for index in range(5)])
+        self.assertLessEqual(len(json.dumps(refs, ensure_ascii=False, separators=(",", ":")).encode()), 32768)
+        self.assertTrue(all(item["text"] for item in refs))
+        self.assertTrue(all(item["truncated"] for item in refs))
+        directory = self.root / "many"
+        directory.mkdir()
+        for index in range(130):
+            (directory / f"entry{index}.txt").write_text("x")
+        listing = attachments.prepare(self.engine, ["many"])[0]
+        self.assertEqual(len(listing["entries"]), 100)
+        self.assertEqual(listing["next_offset"], 100)
+
 
 class HandoffTests(unittest.TestCase):
     def test_only_verified_results_and_first_and_recent_goals_enter_handoff(self):
@@ -85,6 +100,17 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(packet["context"]["changed_files"][0]["added"], 2)
         self.assertNotIn("x" * 500, packet["summary"])
         self.assertIn("继续修复测试", packet["summary"])
+
+    def test_latest_failed_command_supersedes_success_and_removal_stats_are_retained(self):
+        chat = Chat()
+        for state, exit_code in (("executed", 0), ("error", 7)):
+            result = {"tool": "command", "exit_code": exit_code, "output": "log"}
+            row = chat.begin_tool("command")
+            chat.finish_tool(row, state, "test", result, json.dumps({"result": result}))
+        packet = handoff.build(chat, [{"path": "a.py", "added": 3, "removed": 2}])
+        self.assertEqual(packet["context"]["latest_command"]["exit_code"], 7)
+        self.assertEqual(packet["context"]["latest_command"]["status"], "error")
+        self.assertEqual(packet["context"]["changed_files"][0]["removed"], 2)
 
 
 if __name__ == "__main__":

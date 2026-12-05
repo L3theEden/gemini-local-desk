@@ -93,6 +93,7 @@ class WorkspaceTests(unittest.TestCase):
                 journal.record({"id": f"m{index}", "role": "assistant", "text": "a" * 300})
             self.assertLessEqual(journal.path.stat().st_size, 1200)
             self.assertTrue(journal.exhausted)
+            self.assertTrue(self.store.history(journal.id)["truncated"])
         journal.archive()
         first = journal.id
         for _ in range(24):
@@ -113,6 +114,56 @@ class WorkspaceTests(unittest.TestCase):
         journal.record({"id": "m1", "role": "user", "text": "secret"})
         self.assertEqual(list(outside.iterdir()), [])
         self.assertTrue(self.store.warning)
+
+    def test_existing_mode_restores_without_git_grants_and_invalid_mode_defaults_to_read(self):
+        for mode in ("ask", "write", "all"):
+            self.store.open_workspace(self.root, mode)
+            restarted = WorkspaceStore(self.root, self.data)
+            self.assertEqual(restarted.mode, mode)
+            self.assertNotIn("git", (self.store.workspace_dir / "meta.json").read_text())
+        meta = self.store.workspace_dir / "meta.json"
+        meta.write_text(json.dumps({"path": str(self.root), "mode": {"bad": "shape"}}))
+        self.assertEqual(WorkspaceStore(self.root, self.data).mode, "read")
+
+    def test_twentieth_active_session_is_limit_and_abandoned_sessions_can_be_evicted(self):
+        for _ in range(20):
+            self.store.begin_session("web")
+        with self.assertRaises(ValueError):
+            self.store.begin_session("web")
+        self.assertEqual(len(list(self.store.sessions_dir.glob("*.jsonl"))), 20)
+        restarted = WorkspaceStore(self.root, self.data)
+        restarted.begin_session("web")
+        self.assertEqual(len(list(self.store.sessions_dir.glob("*.jsonl"))), 20)
+
+    def test_history_strips_executable_controls_even_from_manually_modified_rows(self):
+        journal = self.store.begin_session("web")
+        journal.record({"id": "m1", "role": "tool", "text": "write", "tool": "write", "state": "executed",
+                        "preview_id": "approval", "checkpoint_id": "undo-token",
+                        "result": json.dumps({"result": {"tool": "write", "path": "a.py", "checkpoint_id": "undo-token"}})})
+        restored = self.store.history(journal.id)
+        self.assertNotIn("undo-token", json.dumps(restored))
+        self.assertNotIn("approval", json.dumps(restored))
+        self.assertFalse(restored["messages"][0]["result_truncated"])
+
+    def test_long_batch_paths_survive_tool_preview_compaction(self):
+        paths = [f"dir{index}/" + "x" * 900 + ".py" for index in range(8)]
+        result = {"tool": "read", "files": [{"path": path, "text": "a" * 8000} for path in paths]}
+        row = workspaces.stored_row({"id": "m1", "role": "tool", "text": "read",
+                                    "result": json.dumps({"result": result})})
+        retained = json.loads(row["result"])["result"]["files"]
+        self.assertEqual([item["path"] for item in retained], paths)
+        self.assertLessEqual(sum(len(item.get("text", "").encode()) for item in retained), 4096)
+
+    def test_deeply_corrupt_lines_and_nonfinite_timestamps_do_not_crash_history(self):
+        journal = self.store.begin_session("web")
+        with journal.path.open("ab") as stream:
+            stream.write(("[" * 1500 + "0" + "]" * 1500 + "\n").encode())
+            stream.write(b'{"event":"archived","updated_at":1e308}\n')
+        journal.record({"id": "m1", "role": "user", "text": "valid"})
+        loaded = self.store.history(journal.id)
+        self.assertEqual(loaded["messages"][0]["text"], "valid")
+        self.assertLess(loaded["session"]["updated_at"], 253402300799)
+        self.assertTrue(loaded["warning"])
 
     def test_reference_wire_text_does_not_replace_visible_user_message(self):
         from localdesk.relay import Bridge

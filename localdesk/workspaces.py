@@ -19,6 +19,11 @@ MAX_TOOL_PREVIEW = 4 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 _WARNING = "部分本机会话记录无法读取或保存，已跳过异常记录。"
+_ARCHIVE_RESERVE = 256
+
+
+def _timestamp(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 253402300799
 
 
 def _clip(text, size=MAX_TOOL_PREVIEW):
@@ -91,7 +96,7 @@ def _summary_result(text):
         return text
     metadata = {key: result[key] for key in (
         "tool", "path", "cwd", "exit_code", "timed_out", "cancelled", "error", "code", "executed",
-        "bytes_written", "checkpoint_id", "status", "src", "dst", "authorization") if key in result}
+        "bytes_written", "status", "src", "dst", "authorization") if key in result}
     if isinstance(result.get("files"), list):
         metadata["files"] = [{key: item[key] for key in ("path", "error", "start", "end", "next_start", "version")
                               if key in item} for item in result["files"][:8] if isinstance(item, dict)]
@@ -104,7 +109,12 @@ def _summary_result(text):
     encoded = json.dumps({"result": metadata}, ensure_ascii=False, separators=(",", ":"))
     # Path/error strings are untrusted and may themselves consume the budget.
     if len(encoded.encode("utf-8")) > MAX_TOOL_PREVIEW:
-        metadata = {key: result[key] for key in ("tool", "exit_code", "timed_out", "cancelled", "executed") if key in result}
+        # Full, bounded path metadata is kept separately from the <=4KiB
+        # text/output preview, including all eight paths of read.files.
+        metadata = {key: result[key] for key in ("tool", "path", "cwd", "exit_code", "timed_out", "cancelled", "executed", "src", "dst") if key in result}
+        if isinstance(result.get("files"), list):
+            metadata["files"] = [{"path": item["path"]} for item in result["files"][:8]
+                                 if isinstance(item, dict) and isinstance(item.get("path"), str)]
         metadata["preview_truncated"] = True
         encoded = json.dumps({"result": metadata}, ensure_ascii=False, separators=(",", ":"))
     return encoded
@@ -120,8 +130,17 @@ def stored_row(row):
             if isinstance(clean.get(field), str):
                 clean[field] = _clip(clean[field])
         if isinstance(clean.get("result"), str):
-            clean["result"] = _summary_result(clean["result"])
-            clean["result_truncated"] = clean["result"] != row["result"] or row.get("result_truncated", False)
+            try:
+                value = json.loads(clean["result"])
+                if isinstance(value, dict) and isinstance(value.get("result"), dict):
+                    for key in ("checkpoint_id", "preview_id", "undo_id"):
+                        value["result"].pop(key, None)
+                    clean["result"] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            except (ValueError, TypeError, RecursionError):
+                pass
+            full_result = clean["result"]
+            clean["result"] = _summary_result(full_result)
+            clean["result_truncated"] = clean["result"] != full_result or row.get("result_truncated", False)
     return clean
 
 
@@ -151,7 +170,11 @@ class SessionJournal:
                 current = os.fstat(stream.fileno())
                 if not _trusted(current) or before is not None and not os.path.samestat(before, current):
                     raise ValueError("本机会话文件已变化。")
-                if current.st_size + len(raw) > MAX_SESSION_BYTES:
+                if current.st_size + len(raw) > MAX_SESSION_BYTES - _ARCHIVE_RESERVE:
+                    marker = (json.dumps({"event": "limit", "updated_at": time.time()}) + "\n").encode("utf-8")
+                    if current.st_size + len(marker) <= MAX_SESSION_BYTES:
+                        stream.write(marker)
+                        stream.flush()
                     self.exhausted = True
                     raise ValueError("本机会话文件已达到 2 MiB 上限。")
                 stream.write(raw)
@@ -188,7 +211,7 @@ class WorkspaceStore:
         _directory(directory)
         _directory(directory / "sessions")
 
-    def open_workspace(self, root, mode="read"):
+    def open_workspace(self, root, mode=None):
         root = Path(root).resolve(strict=True)
         if not root.is_dir():
             raise ValueError("工作区必须是有效目录。")
@@ -196,11 +219,22 @@ class WorkspaceStore:
         identifier = hashlib.sha256(os.fsencode(str(root))).hexdigest()[:24]
         self.workspace_dir = self.data_dir / "workspaces" / identifier
         self.sessions_dir = self.workspace_dir / "sessions"
+        self.mode = mode if isinstance(mode, str) and mode in {"ask", "read", "write", "all"} else "read"
         try:
             self._ensure()
-            mode = mode if mode in {"ask", "read", "write", "all"} else "read"
+            if mode is None:
+                try:
+                    previous = _json(self.workspace_dir / "meta.json")
+                    if (isinstance(previous, dict) and previous.get("path") == str(root)
+                            and isinstance(previous.get("mode"), str)
+                            and previous["mode"] in {"ask", "read", "write", "all"}):
+                        self.mode = previous["mode"]
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError, RecursionError):
+                    self.warning = _WARNING
             _atomic(self.workspace_dir / "meta.json", {"path": str(root), "name": root.name,
-                                                      "updated_at": time.time(), "mode": mode})
+                                                      "updated_at": time.time(), "mode": self.mode})
             recent = self._recent()
             recent = [{"path": str(root), "name": root.name, "updated_at": time.time()},
                       *(item for item in recent if item["path"] != str(root))][:MAX_RECENT]
@@ -226,7 +260,8 @@ class WorkspaceStore:
                 continue
             path = Path(item["path"])
             if path.is_absolute() and path.is_dir():
-                valid.append({"path": str(path), "name": path.name, "updated_at": item.get("updated_at", 0)})
+                stamp = item.get("updated_at", 0)
+                valid.append({"path": str(path), "name": path.name, "updated_at": stamp if _timestamp(stamp) else 0})
         return valid
 
     def begin_session(self, kind, parent_id=None):
@@ -235,6 +270,8 @@ class WorkspaceStore:
         if parent_id is not None and (not isinstance(parent_id, str) or not _ID.fullmatch(parent_id)):
             raise ValueError("原会话标识无效。")
         self._prune(reserve=1)
+        if len(self._list()) >= MAX_SESSIONS:
+            raise ValueError("本项目已有 20 份活动会话，请先结束或归档旧会话。")
         identifier = f"s{time.time_ns()}_{secrets.token_hex(4)}"
         self._active_ids.add(identifier)
         return SessionJournal(self, identifier, kind, parent_id)
@@ -244,20 +281,23 @@ class WorkspaceStore:
             raise ValueError("会话标识无效。")
         self._ensure()
         data = _read(self.sessions_dir / (identifier + ".jsonl"), MAX_SESSION_BYTES)
-        rows, meta = {}, {"id": identifier, "title": "项目对话", "updated_at": 0, "parent_id": None, "archived": False}
+        rows, meta = {}, {"id": identifier, "title": "项目对话", "updated_at": 0, "parent_id": None,
+                          "archived": False, "truncated": False}
         for line in data.splitlines():
             try:
                 event = json.loads(line.decode("utf-8"))
                 if not isinstance(event, dict):
                     raise ValueError("无效的会话记录。")
                 stamp = event.get("updated_at", 0)
-                if type(stamp) in (int, float) and math.isfinite(stamp):
+                if _timestamp(stamp):
                     meta["updated_at"] = max(meta["updated_at"], stamp)
                 if event.get("event") == "session":
                     meta["parent_id"] = event.get("parent_id") if _ID.fullmatch(str(event.get("parent_id", ""))) else None
-                    meta["kind"] = event.get("kind", "web")
+                    meta["kind"] = event.get("kind") if event.get("kind") in {"mac", "web", "manual"} else "web"
                 elif event.get("event") == "archived":
                     meta["archived"] = True
+                elif event.get("event") == "limit":
+                    meta["truncated"] = True
                 elif event.get("event") == "message":
                     row = event.get("row")
                     if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
@@ -324,5 +364,5 @@ class WorkspaceStore:
             self.warning = _WARNING
             raise ValueError("无法读取这份本机会话，请选择其他记录。") from exc
         return {"messages": messages, "session": meta, "read_only": True, "can_send": False,
-                "state": "archived", "bridge": None, "revision": 0, "draft": "", "truncated": False,
+                "state": "archived", "bridge": None, "revision": 0, "draft": "", "truncated": meta["truncated"],
                 "warning": self.warning}

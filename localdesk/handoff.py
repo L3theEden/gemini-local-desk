@@ -18,7 +18,7 @@ def build(chat, changed_files=(), next_goal=""):
             chosen.append(goal)
     paths, latest = [], None
     for row in chat.messages:
-        if row.get("role") != "tool" or row.get("state") != "executed":
+        if row.get("role") != "tool":
             continue
         try:
             value = json.loads(row.get("result", ""))
@@ -27,7 +27,7 @@ def build(chat, changed_files=(), next_goal=""):
             continue
         if not isinstance(result, dict):
             continue
-        if result.get("tool") == "read":
+        if result.get("tool") == "read" and row.get("state") == "executed":
             candidates = result.get("files", [result])
             for item in candidates if isinstance(candidates, list) else ():
                 if isinstance(item, dict) and not item.get("error") and isinstance(item.get("path"), str):
@@ -36,10 +36,11 @@ def build(chat, changed_files=(), next_goal=""):
         if result.get("tool") in {"command", "run"} and "exit_code" in result:
             latest = {key: result[key] for key in ("tool", "cwd", "exit_code", "timed_out", "cancelled", "output_truncated")
                       if key in result}
+            latest["status"] = row.get("state")
     files = []
     for item in changed_files:
         if isinstance(item, dict) and isinstance(item.get("path"), str):
-            files.append({key: item[key] for key in ("path", "added", "deleted", "additions", "deletions", "reverted", "status")
+            files.append({key: item[key] for key in ("path", "added", "removed", "deleted", "additions", "deletions", "reverted", "status")
                           if key in item})
     context = {"user_goals": [_short(goal) for goal in chosen], "read_paths": paths[:32],
                "changed_files": files[:64], "latest_command": latest, "next_goal": next_goal}

@@ -8,6 +8,19 @@ MAX_FILE_BYTES = 16 * 1024
 MAX_TOTAL_BYTES = 32 * 1024
 
 
+def _cost(item):
+    return len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _file_item(page, text):
+    size = len(text.encode("utf-8"))
+    more = size < page["total_bytes"]
+    return {**page, "type": "file", "text": text, "start": 1,
+            "end": text.count("\n") + int(bool(text) and not text.endswith("\n")),
+            "bytes_read": size, "next_start": text.count("\n") + 1 if more and text.endswith("\n") else None,
+            "next_offset_bytes": size if more else None, "truncated": more}
+
+
 def suggest(engine, query):
     if not isinstance(query, str) or len(query.encode("utf-8")) > 256 or any(c in query for c in "\0\n\r"):
         raise ValueError("文件查询应为 256 字节以内的单行文本。")
@@ -31,8 +44,12 @@ def prepare(engine, refs):
         raise ValueError("每条消息最多引用 5 个项目内文件或目录。")
     if len(set(refs)) != len(refs):
         raise ValueError("同一路径只需引用一次。")
-    remaining, result = MAX_TOTAL_BYTES, []
-    for path in refs:
+    remaining, result = MAX_TOTAL_BYTES - 2, []
+    for index, path in enumerate(refs):
+        # Allocate enough space to later references too. Count escaped JSON
+        # bytes, including metadata, so quote/control-heavy files cannot grow
+        # a nominally 32KiB selection into an oversized outbound message.
+        allocation = remaining // (len(refs) - index)
         try:
             _, plan = engine.preview({"tool": "list", "args": {"path": path, "limit": 100}})
         except (NotADirectoryError, FileNotFoundError):
@@ -41,33 +58,41 @@ def prepare(engine, refs):
             listing = engine.execute(plan)
             item = {"path": listing["path"], "type": "dir", "entries": listing["entries"],
                     "next_offset": listing.get("next_offset"), "truncated": listing.get("truncated", False)}
-            while item["entries"] and len(json.dumps(item, ensure_ascii=False).encode("utf-8")) > remaining:
+            while item["entries"] and _cost(item) > allocation:
                 item["entries"].pop()
                 item["truncated"] = True
                 item["next_offset"] = len(item["entries"])
-            used = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
-            if used > remaining:
+            used = _cost(item)
+            if used > allocation:
                 raise ValueError("引用资料超过 32 KiB，请减少引用项。")
         else:
-            budget = min(MAX_FILE_BYTES, remaining)
+            budget = min(MAX_FILE_BYTES, allocation)
             if budget < 4:
                 raise ValueError("引用资料超过 32 KiB，请减少引用项。")
             _, plan = engine.preview({"tool": "read", "args": {"path": path, "offset_bytes": 0, "limit_bytes": budget}})
             page = engine.execute(plan)
             text = page["text"]
-            next_start = None
             # Prefer whole lines so the ordinary read(start=...) continuation
             # remains straightforward. Very long single lines retain a byte cursor.
             if page["next_offset_bytes"] is not None and "\n" in text:
                 text = text[:text.rfind("\n") + 1]
-                next_start = text.count("\n") + 1
-            used = len(text.encode("utf-8"))
-            item = {**page, "type": "file", "text": text, "start": 1,
-                    "end": text.count("\n") + int(bool(text) and not text.endswith("\n")),
-                    "bytes_read": used, "next_start": next_start,
-                    "next_offset_bytes": used if used < page["total_bytes"] else None,
-                    "truncated": used < page["total_bytes"]}
-        remaining -= used
+            item = _file_item(page, text)
+            if _cost(item) > allocation:
+                low, high = 0, len(text)
+                while low < high:
+                    count = (low + high + 1) // 2
+                    if _cost(_file_item(page, text[:count])) <= allocation:
+                        low = count
+                    else:
+                        high = count - 1
+                text = text[:low]
+                if "\n" in text:
+                    text = text[:text.rfind("\n") + 1]
+                item = _file_item(page, text)
+            if _cost(item) > allocation:
+                raise ValueError("引用资料的路径元数据超过预算，请减少引用项。")
+            used = _cost(item)
+        remaining -= used + 1
         result.append(item)
     return result
 
