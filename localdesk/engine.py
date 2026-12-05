@@ -893,6 +893,25 @@ class Engine:
                 else:
                     warning = None
                 result = project_context.collect_context(listing, lambda name: _read_file(base, fd, name)[0])
+                result["agent_guide"] = None
+                for name in ("AGENTS.md", "CONTRIBUTING.md"):
+                    try:
+                        with _open_regular_file(base, fd, name) as (stream, st):
+                            raw = stream.read(3 * 1024 + 4)
+                        decoder = codecs.getincrementaldecoder("utf-8")("strict")
+                        text = decoder.decode(raw[:3 * 1024], final=st.st_size <= 3 * 1024)
+                        if "\x00" in text:
+                            raise ValueError("项目规范含二进制数据。")
+                        text, clipped = project_context._clip(text, 3 * 1024)
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, ValueError):
+                        result["warnings"].append("部分项目规范无法读取。")
+                        continue
+                    if text.strip():
+                        result["agent_guide"] = {"path": name, "text": text,
+                                                 "truncated": clipped or st.st_size > len(raw[:3 * 1024])}
+                        break
                 if warning:
                     result["warnings"].append(warning)
                 return result

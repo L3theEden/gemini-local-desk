@@ -68,6 +68,19 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(result["readme"]["text"], "一\n" * 32)
         self.assertTrue(result["readme"]["truncated"])
 
+    def test_project_guide_priority_budget_and_link_protection(self):
+        (self.root / "CONTRIBUTING.md").write_text("Fallback instructions", encoding="utf-8")
+        guide = self.root / "AGENTS.md"
+        guide.write_text("规范" * 5000, encoding="utf-8")
+        result = self.collect()["agent_guide"]
+        self.assertEqual(result["path"], "AGENTS.md")
+        self.assertLessEqual(len(result["text"].encode("utf-8")), 3072)
+        self.assertTrue(result["truncated"])
+        guide.unlink()
+        if os.name == "posix":
+            guide.symlink_to(self.root / "CONTRIBUTING.md")
+        self.assertEqual(self.collect()["agent_guide"]["path"], "CONTRIBUTING.md")
+
     def test_large_hidden_directory_scan_stops_at_lookahead(self):
         def names():
             for _ in range(context.MAX_SCAN + 1):
