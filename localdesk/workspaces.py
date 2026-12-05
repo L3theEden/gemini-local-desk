@@ -299,6 +299,10 @@ class WorkspaceStore:
                 if event.get("event") == "session":
                     meta["parent_id"] = event.get("parent_id") if _ID.fullmatch(str(event.get("parent_id", ""))) else None
                     meta["kind"] = event.get("kind") if event.get("kind") in {"mac", "web", "manual"} else "web"
+                elif event.get("event") == "renamed":
+                    title = event.get("title")
+                    if isinstance(title, str) and title.strip():
+                        meta["custom_title"] = _clip(title.replace("\n", " "), 120)
                 elif event.get("event") == "archived":
                     meta["archived"] = True
                 elif event.get("event") == "limit":
@@ -317,7 +321,7 @@ class WorkspaceStore:
                 continue
         messages = list(rows.values())
         first = next((row["text"] for row in messages if row["role"] == "user"), "项目对话")
-        meta["title"] = _clip(first.replace("\n", " "), 120)
+        meta["title"] = meta.pop("custom_title", None) or _clip(first.replace("\n", " "), 120)
         # Journals abandoned by a previous process are historical too. Loading
         # them is never a request to revive a bridge or an approval ticket.
         meta["archived"] = meta["archived"] or identifier not in self._active_ids
@@ -423,12 +427,74 @@ class WorkspaceStore:
             raise ValueError("无法更新最近项目列表。") from None
         return {"path": path, "removed_sessions": removed}
 
-    def history(self, identifier):
+    def history(self, identifier, before=None):
         try:
             meta, messages = self._load(identifier)
         except (ValueError, OSError) as exc:
             self.warning = _WARNING
             raise ValueError("无法读取这份本机会话，请选择其他记录。") from exc
-        return {"messages": messages, "session": meta, "read_only": True, "can_send": False,
-                "state": "archived", "bridge": None, "revision": 0, "draft": "", "truncated": meta["truncated"],
-                "warning": self.warning}
+        payload = {"messages": messages, "session": meta, "read_only": True, "can_send": False,
+                   "state": "archived", "bridge": None, "revision": 0, "draft": "", "truncated": meta["truncated"],
+                   "total": len(messages), "warning": self.warning}
+        if before is None:
+            return payload
+        if type(before) is not int or before < 0:
+            raise ValueError("分页参数无效。")
+        start = max(0, len(messages) - before - 80)
+        end = max(start, len(messages) - before)
+        payload["messages"] = messages[start:end]
+        payload["next_before"] = start if start > 0 else None
+        return payload
+
+    def _session_path(self, identifier):
+        if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
+            raise ValueError("会话标识无效。")
+        return self.sessions_dir / (identifier + ".jsonl")
+
+    def rename(self, identifier, title):
+        title = title.strip() if isinstance(title, str) else ""
+        if not title or len(title) > 120:
+            raise ValueError("会话标题应为 1 至 120 个字符。")
+        self._ensure()
+        path = self._session_path(identifier)
+        event = {"event": "renamed", "title": _clip(title.replace("\n", " "), 120), "updated_at": time.time()}
+        raw = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        try:
+            before = path.lstat()
+            if not _trusted(before):
+                raise ValueError("本机会话文件不安全。")
+        except FileNotFoundError:
+            raise ValueError("找不到这份会话记录。") from None
+        except OSError:
+            self.warning = _WARNING
+            raise ValueError("无法核对本机会话。") from None
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | _FLAGS)
+            with os.fdopen(fd, "ab") as stream:
+                current = os.fstat(stream.fileno())
+                if not _trusted(current) or not os.path.samestat(before, current):
+                    raise ValueError("本机会话文件已变化。")
+                stream.write(raw)
+        except OSError:
+            self.warning = _WARNING
+            raise ValueError("无法更新会话标题。") from None
+        self._meta_cache.pop(str(path), None)
+        return {"id": identifier}
+
+    def delete(self, identifier):
+        self._ensure()
+        path = self._session_path(identifier)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            raise ValueError("找不到这份会话记录。") from None
+        if not _trusted(info):
+            raise ValueError("本机会话文件不安全。")
+        try:
+            path.unlink()
+        except OSError:
+            self.warning = _WARNING
+            raise ValueError("无法删除这份会话。") from None
+        self._meta_cache.pop(str(path), None)
+        self._active_ids.discard(identifier)
+        return {"id": identifier}

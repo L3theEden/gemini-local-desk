@@ -19,7 +19,8 @@ from .workspaces import WorkspaceStore
 FEATURE_SHAPES = {
     "/api/workspaces": set(), "/api/workspace/switch": {"path"},
     "/api/workspaces/forget": {"path"},
-    "/api/sessions/history": {"id"}, "/api/workspace/suggest": {"query"},
+    "/api/sessions/history": {"id"}, "/api/sessions/rename": {"id", "title"},
+    "/api/sessions/delete": {"id"}, "/api/workspace/suggest": {"query"},
     "/api/handoff/preview": set(), "/api/handoff/prepare": set(),
     "/api/checkpoints": set(), "/api/checkpoints/undo": {"id"},
     "/api/checkpoints/undo_all": set(),
@@ -86,7 +87,28 @@ class WorkbenchFeatures:
             if route == "/api/sessions/history":
                 if not self.workspace_store:
                     raise RequestError(404, "当前工作台未启用会话保存。")
-                return self.workspace_store.history(body["id"])
+                return self.workspace_store.history(body["id"], body.get("before"))
+            if route == "/api/sessions/rename":
+                if not self.workspace_store:
+                    raise RequestError(404, "当前工作台未启用会话保存。")
+                try:
+                    self.workspace_store.rename(body["id"], body["title"])
+                except ValueError as exc:
+                    raise RequestError(400, str(exc)) from exc
+                return self._workspace_overview()
+            if route == "/api/sessions/delete":
+                if not self.workspace_store:
+                    raise RequestError(404, "当前工作台未启用会话保存。")
+                if self.journal and body["id"] == self.journal.id:
+                    raise RequestError(409, "不能删除当前会话。")
+                manual_journal = getattr(self.manual_bridge.chat, "journal", None) if self.manual_bridge else None
+                if manual_journal and body["id"] == manual_journal.id and self.manual_bridge.turn                         and self.manual_bridge.turn.reply is None:
+                    raise RequestError(409, "请先完成当前手动批量请求。")
+                try:
+                    self.workspace_store.delete(body["id"])
+                except ValueError as exc:
+                    raise RequestError(409, str(exc)) from exc
+                return self._workspace_overview()
             if route == "/api/workspace/suggest":
                 return attachments.suggest(self.engine, body["query"])
             if route == "/api/checkpoints":

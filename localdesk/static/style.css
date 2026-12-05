@@ -270,3 +270,5 @@ dialog.inspector-drawer {position:fixed;inset:var(--topbar-size) 0 0 auto;margin
 .rail-row {display:flex;align-items:center;gap:6px}
 .rail-row > button:first-child {flex:1;min-width:0}
 .rail-list button.rail-actions {flex:none;width:auto;display:inline-block;padding:4px 8px;font-size:var(--text-sm)}
+
+#session-filter {width:100%;margin:2px 0 6px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);font-size:var(--text-sm);color:inherit}

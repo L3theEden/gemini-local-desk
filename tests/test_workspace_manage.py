@@ -70,6 +70,50 @@ class WorkspaceManageTests(unittest.TestCase):
         self.assertRaisesRegex(RequestError, "不匹配", self.api, "workspaces/forget", path=str(self.base / "decoy"))
         self.assertTrue(decoy.is_dir())
 
+    def manual_session(self):
+        self.api("preview", text=batch(("list", {"path": "."}), ("list", {"path": "."})))
+        return next(item["id"] for item in self.api("workspaces")["sessions"] if item["kind"] == "manual")
+
+    def test_rename_updates_titles_and_rejects_bad_ones(self):
+        first = self.manual_session()
+        overview = self.api("sessions/rename", id=first, title="  手动核对记录  ")
+        self.assertEqual(next(item["title"] for item in overview["sessions"] if item["id"] == first), "手动核对记录")
+        # Renaming again keeps the newest name across a fresh load.
+        self.api("sessions/rename", id=first, title="第二次命名")
+        self.assertEqual(next(item["title"] for item in self.api("workspaces")["sessions"] if item["id"] == first),
+                         "第二次命名")
+        for bad in ("", "   ", "x" * 121, 5, None):
+            with self.subTest(bad=bad):
+                self.assertRaises(RequestError, self.api, "sessions/rename", id=first, title=bad)
+        self.assertRaises(RequestError, self.api, "sessions/rename", id="s-nonexistent", title="x")
+
+    def test_delete_removes_archived_sessions_but_never_the_live_one(self):
+        first = self.manual_session()
+        second = self.manual_session()
+        overview = self.api("sessions/delete", id=first)
+        self.assertNotIn(first, [item["id"] for item in overview["sessions"]])
+        self.assertIn(second, [item["id"] for item in overview["sessions"]])
+        self.assertRaises(RequestError, self.api, "sessions/delete", id=first)
+        # A live bridged journal refuses deletion.
+        key = self.api("bridge/start", kind="web")["id"]
+        live = self.desk.journal.id
+        self.assertRaisesRegex(RequestError, "当前会话", self.api, "sessions/delete", id=live)
+        self.assertIn(live, [item["id"] for item in self.api("workspaces")["sessions"]])
+
+    def test_history_pages_from_the_newest_window(self):
+        first = self.manual_session()
+        full = self.api("sessions/history", id=first)
+        newest = self.api("sessions/history", id=first, before=0)
+        self.assertEqual(newest["total"], len(full["messages"]))
+        self.assertEqual(len(newest["messages"]), min(80, newest["total"]))
+        self.assertEqual(newest["messages"], full["messages"][-len(newest["messages"]):])
+        if newest["next_before"] is None:
+            return
+        older = self.api("sessions/history", id=first, before=newest["next_before"])
+        self.assertEqual(older["messages"], full["messages"][:newest["next_before"]])
+        self.assertIsNone(older["next_before"])
+        self.assertRaises(RequestError, self.api, "sessions/history", id=first, before=-1)
+
 
 if __name__ == "__main__":
     unittest.main()

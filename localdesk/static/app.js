@@ -1437,6 +1437,78 @@ function railButton(label, subtitle, action) {
   if (subtitle) {const hint = document.createElement("small"); hint.textContent = subtitle; button.append(hint);}
   button.onclick = action; return button;
 }
+
+let sessionFilter = "", lastSessionList = [], lastCurrentSession = null, renameTarget = null;
+function renderSessions() {
+  const sessions = $("session-list"); sessions.replaceChildren();
+  const needle = sessionFilter.toLowerCase();
+  const listed = lastSessionList.filter(item => !needle || (item.title || "").toLowerCase().includes(needle));
+  for (const item of listed) {
+    const current = item.id === lastCurrentSession;
+    const origin = {mac:"Mac App",web:"网页扩展",manual:"手动传递"}[item.kind] || "本机会话";
+    const subtitle = origin + (current ? " · 当前会话" : " · 已保存在本机") + (item.parent_id ? " · 续接" : "");
+    const row = document.createElement("div"); row.className = "rail-row";
+    const button = railButton(item.title || "项目会话",subtitle,async () => {
+      if (current) {await $("return-live").onclick(); closeDrawer(); return;}
+      try {const history = await api("sessions/history",{id:item.id,before:0}); archivedSession = item.id; historyData = {...history,can_send:false,state:"archived"}; $("return-live").hidden = false; $("export-session").hidden = false; $("session-earlier").hidden = history.next_before == null; renderChat(); closeDrawer();}
+      catch (error) {feedback(error.message);}
+    });
+    button.setAttribute("aria-current",String(item.id === archivedSession));
+    const rename = document.createElement("button");
+    rename.type = "button"; rename.className = "quiet rail-actions"; rename.textContent = "重命名";
+    rename.setAttribute("aria-label","重命名会话 " + (item.title || ""));
+    rename.onclick = () => {renameTarget = item; $("rename-input").value = item.title || ""; $("rename-status").textContent = ""; openPanel("rename-dialog");};
+    row.append(button, rename);
+    if (!current) {
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "quiet rail-actions"; remove.textContent = "删除";
+      remove.setAttribute("aria-label","删除会话 " + (item.title || ""));
+      remove.onclick = async () => {
+        if (!await confirmLossDialog({title: "删除这份会话",
+          hint: "将删除「" + (item.title || "项目会话") + "」的本机记录，且不能恢复。",
+          proceed: "删除", stay: "取消", reopen: null})) return;
+        try {await api("sessions/delete",{id:item.id}); feedback("已删除会话"); await refreshWorkspaceViews(true);}
+        catch (error) {feedback(error.message);}
+      };
+      row.append(remove);
+    }
+    sessions.append(row);
+  }
+  if (!sessions.childElementCount) {
+    const hint = document.createElement("p"); hint.className = "side-hint";
+    hint.textContent = sessionFilter ? "没有匹配的会话" : "暂无历史会话";
+    sessions.append(hint);
+  }
+}
+$("session-filter").addEventListener("input",e => {sessionFilter = e.target.value.trim(); renderSessions();});
+async function submitRename() {
+  if (!renameTarget) return;
+  const title = $("rename-input").value.trim();
+  $("rename-status").textContent = "";
+  try {
+    await api("sessions/rename",{id:renameTarget.id,title});
+    feedback("已重命名会话"); renameTarget = null;
+    closeDialog($("rename-dialog")); await refreshWorkspaceViews(true);
+  } catch (error) {$("rename-status").textContent = error.message;}
+}
+$("rename-confirm").onclick = () => {void submitRename();};
+$("rename-cancel").onclick = () => {renameTarget = null; closeDialog($("rename-dialog"));};
+$("rename-input").addEventListener("keydown",e => {
+  if (e.key === "Enter" && !e.isComposing && !$("rename-confirm").disabled) {e.preventDefault(); void submitRename();}
+});
+$("export-session").onclick = async () => {
+  if (!archivedSession) return;
+  const lines = [];
+  for (const row of historyData.messages || []) {
+    if (row.role === "user") lines.push("### 我\n\n" + row.text);
+    else if (row.role === "assistant") lines.push("### Gemini\n\n" + row.text);
+    else if (row.role === "tool") lines.push("**工具 " + (row.tool || "") + (row.title ? " · " + row.title : "") + "**"
+      + (row.result ? "\n\n```json\n" + row.result + "\n```" : ""));
+    else if (row.role === "system") lines.push("> " + row.text);
+  }
+  await copyText("# " + (historyData.session?.title || "项目会话") + "\n\n" + lines.join("\n\n---\n\n"));
+};
+
 async function refreshWorkspaceViews(force = false) {
   if (!ready || workspaceRefreshing || !force && Date.now() < workspaceRefreshAt) return;
   workspaceRefreshing = true; workspaceRefreshAt = Date.now() + 4000;
@@ -1467,18 +1539,9 @@ async function refreshWorkspaceViews(force = false) {
           }), forget);
           workspaces.append(row);
         }
-        for (const item of info.sessions || []) {
-          const current = item.id === info.current_session;
-          const origin = {mac:"Mac App",web:"网页扩展",manual:"手动传递"}[item.kind] || "本机会话";
-          const subtitle = origin + (current ? " · 当前会话" : " · 已保存在本机") + (item.parent_id ? " · 续接" : "");
-          const button = railButton(item.title || "项目会话",subtitle,async () => {
-            if (current) {await $("return-live").onclick(); closeDrawer(); return;}
-            try {const history = await api("sessions/history",{id:item.id}); archivedSession = item.id; historyData = {...history,can_send:false,state:"archived"}; $("return-live").hidden = false; renderChat(); closeDrawer();}
-            catch (error) {feedback(error.message);}
-          });
-          button.setAttribute("aria-current",String(item.id === archivedSession)); sessions.append(button);
-        }
-        if (!sessions.childElementCount) {const hint = document.createElement("p"); hint.className = "side-hint"; hint.textContent = "暂无历史会话"; sessions.append(hint);}
+        lastSessionList = info.sessions || [];
+        lastCurrentSession = info.current_session;
+        renderSessions();
         if (info.warning) feedback(info.warning);
       }
     }
@@ -1536,7 +1599,17 @@ async function refreshWorkspaceViews(force = false) {
     }
   } finally {workspaceRefreshing = false; controls();}
 }
-$("return-live").onclick = async () => {archivedSession = null; $("return-live").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; await refresh();};
+$("return-live").onclick = async () => {archivedSession = null; $("return-live").hidden = true; $("export-session").hidden = true; $("session-earlier").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; await refresh();};
+$("session-earlier").onclick = async () => {
+  if (!archivedSession || historyData.next_before == null) return;
+  try {
+    const page = await api("sessions/history",{id:archivedSession,before:historyData.next_before});
+    historyData.messages = [...page.messages, ...historyData.messages];
+    historyData.next_before = page.next_before ?? null;
+    $("session-earlier").hidden = historyData.next_before == null;
+    renderChat();
+  } catch (error) {feedback(error.message);}
+};
 async function undoChange(id) {
   if (archivedSession) {feedback("请先返回当前对话，再撤销修改"); return false;}
   try {
