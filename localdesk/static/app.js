@@ -611,9 +611,6 @@ async function mutateAllowlist(action,body) {
       $("allowlist-entry").value = "";
       $("allowlist-cwd").value = "";
       feedback("已加入受信任命令");
-    } else if (action === "add-preset") {
-      const added = Number.isInteger(reply.added) ? `已添加 ${reply.added} 条命令` : "已更新命令白名单";
-      feedback(reply.skipped > 0 ? `${added}，跳过 ${reply.skipped} 条` : added);
     }
   } catch (err) {
     $("allowlist-status").textContent = err.message || "白名单更新失败，请稍后重试。";
@@ -707,7 +704,6 @@ async function connect() {
     $("version").textContent = "v" + data.version;
     if (typeof data.version === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(data.version)) workbenchVersion = data.version;
     $("desk-prompt").textContent = data.prompt; $("prompt-details").hidden = false;
-    renderAllowlistPresets(data.discovered_commands || []);
     ready = true; localOffline = false; uncertainStart = false; notice(); applyOverview(data);
     connection("ok","本机已连接"); controls(); await refresh();
     void availability();
@@ -1345,7 +1341,7 @@ $("new-session").onclick = async () => {
 $("guide-connect").onclick = openConnection;
 $("open-trusted").onclick = async () => {
   openPanel("trusted-dialog");
-  try {const reply = await api("trusted/discover"); renderAllowlistPresets(reply.commands || reply.discovered_commands || []);} catch (error) {$("allowlist-status").textContent = error.message;}
+  try {const reply = await api("trusted/discover"); renderAllowlistPresets(reply.discovered_commands || []);} catch (error) {$("allowlist-status").textContent = error.message;}
 };
 for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => closeDialog(button.closest("dialog"));
 $("reject-feedback").addEventListener("input",controls);

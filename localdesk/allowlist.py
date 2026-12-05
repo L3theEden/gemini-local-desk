@@ -266,15 +266,6 @@ class Allowlist:
 
         return self._update(upsert, expected)[1]
 
-    def add_missing(self, rules):
-        candidates = {_key(rule): rule for rule in map(_rule, rules)}
-
-        def append_new(entries):
-            existing = {_key(entry) for entry in entries}
-            return entries + [rule for key, rule in candidates.items() if key not in existing]
-
-        before, after = self._update(append_new)
-        return after, len(after) - len(before)
 
     def remove(self, command, cwd):
         return self._update(lambda entries: [entry for entry in entries if _key(entry) != (command, cwd)])[1]

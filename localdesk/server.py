@@ -213,7 +213,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                             "mac_available": self._mac_available(), "bridge_error": self.bridge_error,
                             "manual_batch": self._manual_batch_status()}
                 if route == "/api/session":
-                    return {**self.session_info, **overview, "discovered_commands": []}
+                    return {**self.session_info, **overview}
                 if live:
                     meta["status"] = live.status(self.mode)
                     meta["status"].pop("reply", None)
