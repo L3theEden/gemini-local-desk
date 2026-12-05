@@ -1297,9 +1297,31 @@ $("project-picker").onclick = () => {
   $("workspace-switch-status").textContent = "";
   void refreshWorkspaceViews(true);
 };
+let switchConfirmed = null;
+function confirmSwitchLoss() {
+  // Switching replaces the engine and every in-memory snapshot. Ask once
+  // when pending changes would be lost; a failed check never blocks switching.
+  return api("checkpoints").then(info => {
+    const pending = (info.changes || []).length;
+    if (!pending) return true;
+    $("switch-confirm-hint").textContent = "当前项目有 " + pending + " 处未撤销修改。切换后本会话的文件快照与变更记录会全部清空，且不能恢复。";
+    openPanel("switch-confirm-dialog");
+    return new Promise(resolve => {switchConfirmed = resolve;});
+  }).catch(() => true);
+}
+function settleSwitchConfirmed(proceed) {
+  const done = switchConfirmed; switchConfirmed = null;
+  closeDialog($("switch-confirm-dialog"));
+  done?.(proceed);
+  if (!proceed) openPanel("workspace-dialog");
+}
+$("switch-confirm-continue").onclick = () => settleSwitchConfirmed(true);
+$("switch-confirm-cancel").onclick = () => settleSwitchConfirmed(false);
+$("switch-confirm-dialog").addEventListener("close",() => {switchConfirmed?.(false); switchConfirmed = null;});
 $("workspace-switch").onclick = async () => {
   const path = $("workspace-entry").value.trim();
   if (!path || $("workspace-switch").disabled) return;
+  if (!await confirmSwitchLoss()) return;
   $("workspace-switch").disabled = true; $("workspace-switch-status").textContent = "正在切换项目…";
   try {
     await api("workspace/switch",{path});
@@ -1412,6 +1434,7 @@ async function refreshWorkspaceViews(force = false) {
         for (const item of info.workspaces || []) {
           if (item.current) continue;
           workspaces.append(railButton(item.name,item.path,async () => {
+            if (!await confirmSwitchLoss()) return;
             try {await api("workspace/switch",{path:item.path}); archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
             catch (error) {feedback(error.message);}
           }));
