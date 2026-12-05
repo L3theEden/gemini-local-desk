@@ -1630,7 +1630,7 @@ async function undoChange(id) {
     const result = await api(id ? "checkpoints/undo" : "checkpoints/undo_all",id ? {id} : {});
     if (result.status === "conflict") {
       undoPreview = result.preview_id; $("undo-title").textContent = result.title || "文件已有新改动";
-      ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = ""; openPanel("undo-dialog"); return false;
+      ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = ""; $("undo-apply-remaining").checked = false; openPanel("undo-dialog"); return false;
     }
     feedback("已撤销修改，下次提问会同步本机状态"); void refreshWorkspaceViews(true); return true;
   } catch (error) {feedback(error.message); return false;}
@@ -1638,9 +1638,14 @@ async function undoChange(id) {
 $("messages").addEventListener("click",event => {const button = event.target.closest("[data-undo-checkpoint]"); if (button && !button.disabled) void undoChange(button.dataset.undoCheckpoint);});
 $("undo-confirm").onclick = async () => {
   if (!undoPreview || $("undo-confirm").disabled) return; $("undo-confirm").disabled = $("undo-cancel").disabled = true;
-  try {const result = await api("execute",{id:undoPreview});
+  try {let result = await api("execute",{id:undoPreview});
+    // One explicit approval may settle the whole remaining chain on request;
+    // each step still goes through the same server-side review.
+    while (result.status === "conflict" && $("undo-apply-remaining").checked) {
+      result = await api("execute",{id:result.preview_id});
+    }
     if (result.status === "conflict") {undoPreview = result.preview_id; $("undo-title").textContent = result.title || "下一处文件已有新改动"; ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = "已撤销前面已确认的修改，请继续核对这一处。";}
-    else {if (result.result?.error) throw new Error(result.result.error); undoPreview = null; closeDialog($("undo-dialog")); feedback("已按预览回退文件"); void refreshWorkspaceViews(true);}}
+    else {if (result.result?.error) throw new Error(result.result.error); undoPreview = null; $("undo-apply-remaining").checked = false; closeDialog($("undo-dialog")); feedback("已按预览回退文件"); void refreshWorkspaceViews(true);}}
   catch (error) {$("undo-status").textContent = error.message; undoPreview = null;}
   finally {$("undo-confirm").disabled = $("undo-cancel").disabled = false;}
 };
@@ -1649,6 +1654,7 @@ async function cancelUndo() {
   $("undo-confirm").disabled = $("undo-cancel").disabled = true;
   try {
     if (undoPreview) {try {await api("cancel",{id:undoPreview});} catch {} undoPreview = null;}
+    $("undo-apply-remaining").checked = false;
     await closeDialog($("undo-dialog"));
   } finally {$("undo-confirm").disabled = $("undo-cancel").disabled = false;}
 }
