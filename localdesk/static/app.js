@@ -368,6 +368,7 @@ function controls() {
   const undoLocked = !!archivedSession || locked || busy || !!ticket || !!activeCommand || active && phase !== "ready";
   $("undo-all").disabled = undoLocked;
   for (const button of $("changed-files").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked;
+  for (const button of $("checkpoint-steps").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked || button.dataset.undone === "1";
   $("open-handoff").disabled = !!archivedSession;
   $("new-session").disabled = locked || busy || !!ticket || !!activeCommand || manualBatchActive || active && phase !== "ready";
   field.disabled = !ready;
@@ -1481,6 +1482,23 @@ async function refreshWorkspaceViews(force = false) {
         meter.hidden = !(info.usage.count || info.usage.used_bytes);
         meter.textContent = "快照用量 " + mib(info.usage.used_bytes) + " / " + mib(info.usage.budget_bytes)
           + " MiB · " + info.usage.count + " / " + info.usage.max_count + " 项，用完后本会话不能再修改文件。";
+      }
+      const steps = info.checkpoints || [], timeline = $("checkpoint-timeline");
+      timeline.hidden = !steps.length;
+      const stepBox = $("checkpoint-steps"), stepSignature = JSON.stringify(steps);
+      if (stepBox.dataset.signature !== stepSignature) {
+        stepBox.dataset.signature = stepSignature; stepBox.replaceChildren();
+        const labels = {write: "写入", edit: "编辑", move: "移动", remove: "删除"};
+        [...steps].reverse().forEach((step, at) => {
+          const number = steps.length - at;
+          const button = railButton("第 " + number + " 步 · " + (labels[step.tool] || step.tool),
+            (step.paths || []).join("、") + (step.undone ? " · 已撤销" : ""),
+            () => {void undoChange(step.id);});
+          button.dataset.undoCheckpoint = step.id;
+          button.dataset.undone = String(!!step.undone);
+          button.disabled = !!step.undone || !!archivedSession;
+          stepBox.append(button);
+        });
       }
       if (box.dataset.signature !== signature) {
         box.dataset.signature = signature; box.replaceChildren();
