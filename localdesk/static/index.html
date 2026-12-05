@@ -122,12 +122,8 @@
             <button type="button" id="workspace-chip" class="workspace-chip" data-icon="file" aria-label="引用文件或目录">@ 引用文件</button>
         <fieldset id="policy-options" disabled>
           <legend class="sr-only">本次会话的批准方式</legend>
-          <label><input type="radio" name="policy" value="ask" checked><span>询问</span></label>
-          <label><input type="radio" name="policy" value="read"><span>只读</span></label>
-          <label><input type="radio" name="policy" value="write"><span>读写</span></label>
-          <label><input type="radio" name="policy" value="all"><span>全自动</span></label>
         </fieldset>
-        <label class="sr-only" for="policy-mobile">工具权限</label><select id="policy-mobile"><option value="ask">询问</option><option value="read">只读</option><option value="write">读写</option><option value="all">全自动</option></select>
+        <label class="sr-only" for="policy-mobile">工具权限</label><select id="policy-mobile"></select>
         <p id="question-help" class="side-hint"></p>
 
             <span id="compose-status" role="status"></span>

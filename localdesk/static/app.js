@@ -338,6 +338,19 @@ $("connection-dialog").addEventListener("close",() => {newSessionRequested = fal
 $("workspace-chip").onclick = () => { field.focus(); const at = field.selectionStart; field.setRangeText((at && !/\s/.test(field.value[at-1]) ? " " : "") + "@",at,field.selectionEnd,"end"); field.dispatchEvent(new Event("input")); };
 $("chat-nav").onclick = () => { closeDrawer(); field.focus(); };
 media.addEventListener("change",() => updateDrawer(!media.matches));
+// Both policy controls are generated from one list so the mobile select can
+// never drift from the desktop radios when the mode changes elsewhere.
+const POLICY_MODES = [["ask","询问"],["read","只读"],["write","读写"],["all","全自动"]];
+for (const [value,label] of POLICY_MODES) {
+  const wrap = document.createElement("label");
+  const radio = document.createElement("input");
+  radio.type = "radio"; radio.name = "policy"; radio.value = value; radio.checked = value === "ask";
+  const text = document.createElement("span"); text.textContent = label;
+  wrap.append(radio,text); $("policy-options").append(wrap);
+  const option = document.createElement("option"); option.value = value; option.textContent = label;
+  $("policy-mobile").append(option);
+}
+
 document.addEventListener("keydown", e => {
   if (!document.body.classList.contains("drawer-open") || document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") {e.preventDefault(); closeDrawer(); return;}
@@ -437,6 +450,7 @@ function controls() {
   }[mode];
   if (!changingPolicy) {
     for (const radio of document.querySelectorAll("input[name=policy]")) radio.checked = mode === radio.value;
+    $("policy-mobile").value = mode;
   }
   request.disabled = locked || active || busy || !!ticket;
   $("desk-preview").disabled = request.disabled || !request.value.trim();
