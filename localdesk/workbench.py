@@ -115,6 +115,7 @@ class WorkbenchFeatures:
                     self._stop_bridge(bridge.id)
                 with self.work_lock:
                     self._archive_chat(bridge)
+                    self._archive_chat(self.manual_bridge)
                     self.engine = engine
                     self.bridge = self.bridge_error = self.pairing = None
                     self.manual_bridge = None
@@ -197,9 +198,14 @@ class WorkbenchFeatures:
     def _prepare_manual_batch(self, request):
         if self.manual_bridge and self.manual_bridge.turn and self.manual_bridge.turn.reply is None:
             raise RequestError(409, "已有手动批量请求，请先完成或拒绝当前审批。")
+        self._archive_chat(self.manual_bridge)
         bridge = self.manual_bridge = Bridge("manual")
         turn = bridge.turn = Turn("manual-" + secrets.token_urlsafe(18), b"", "batch", "批量工具请求")
         turn.entry = bridge.chat.begin_tool("batch")
+        # Manual batches keep their own history session; they never replace
+        # the workspace's current live session.
+        if self.workspace_store and getattr(bridge.chat, "journal", None) is None:
+            bridge.chat.bind_journal(self.workspace_store.begin_session("manual"))
         return self._prepare_batch(bridge, turn, request["items"])
 
     def _manual_batch_status(self):
