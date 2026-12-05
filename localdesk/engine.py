@@ -883,11 +883,17 @@ class Engine:
             try:
                 # Inverse of move restores the source before removing its destination.
                 for path, desired in cp.before.items():
-                    self._restore_state(path, desired, reviewed[path])
-                    restored.append(path)
+                    created = self._restore_state(path, desired, reviewed[path])
+                    published = (self._published_state(path, desired.data) if desired.data is not None
+                                 else FileState(None, None))
+                    restored.append((path, published, created))
             except BaseException:
-                for path in reversed(restored):
-                    self._restore_state(path, reviewed[path], self._state(path))
+                for path, published, created in reversed(restored):
+                    # An external editor may have touched an earlier restored
+                    # path while a later inverse step failed. Never erase it.
+                    if self._state(path) == published:
+                        self._restore_state(path, reviewed[path], published)
+                        self._cleanup_dirs(created)
                 raise
             actual = {path: self._state(path) for path in cp.before}
             self._checkpoints.reverted(cp, actual)

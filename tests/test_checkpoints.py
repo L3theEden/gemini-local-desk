@@ -121,6 +121,32 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"before")
         self.assertEqual(self.engine.checkpoint_overview(), [])
 
+    def test_failed_multi_path_undo_preserves_new_external_source_edit(self):
+        source = self.root / "source.txt"
+        source.write_text("original")
+        result = self.execute("move", src="source.txt", dst="destination.txt")
+        _, undo = self.engine.preview_undo(result["checkpoint_id"])
+        restore = self.engine._restore_state
+
+        def fail_later(path, desired, current):
+            if path == "destination.txt":
+                source.write_text("external edit during undo")
+                raise OSError("synthetic inverse failure")
+            return restore(path, desired, current)
+
+        with patch.object(self.engine, "_restore_state", side_effect=fail_later):
+            with self.assertRaises(OSError):
+                self.engine.execute(undo)
+        self.assertEqual(source.read_text(), "external edit during undo")
+        self.assertEqual((self.root / "destination.txt").read_text(), "original")
+
+    def test_empty_snapshots_count_toward_capacity(self):
+        self.engine._checkpoints.budget = 700
+        self.execute("write", path="a", content="")
+        with self.assertRaisesRegex(ValueError, "快照预算"):
+            self.execute("write", path="b", content="")
+        self.assertFalse((self.root / "b").exists())
+
     def test_diff_hunks_include_true_line_numbers(self):
         target = self.root / "many.txt"
         target.write_text("".join(f"line {i}\n" for i in range(1, 101)))

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 
 MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024
+MAX_CHECKPOINTS = 1024
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,10 @@ class Checkpoints:
 
     def require_space(self, before, after):
         cost = sum(len(state.data or b"") for states in (before, after) for state in states.values())
+        # Empty files still consume record, path and fingerprint memory.
+        cost += 256 + sum(256 + len(path.encode("utf-8")) for path in before)
+        if len(self.records) >= MAX_CHECKPOINTS:
+            raise ValueError("本会话已达到 1024 项文件快照上限，请新建会话后继续修改。")
         if self.used + cost > self.budget:
             raise ValueError("本会话的 32 MiB 撤销快照预算已用完，请新建会话后继续修改。")
         return cost
