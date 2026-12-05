@@ -396,7 +396,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     if package:
                         goals = package.get("context", {}).get("user_goals", [])
                         new.chat.first_goal = goals[0] if goals else None
-                        new.chat._append("system", package["summary"])
+                        new.chat._append("system", "已续接上一场项目会话。" + ("下一步：" + package["context"]["next_goal"] if package["context"].get("next_goal") else ""))
                     self.handoff_pending = None
                     self._archive_chat(old)
                     self.send_cache.clear()
@@ -465,7 +465,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     goals = handoff_package.get("context", {}).get("user_goals", [])
                     if goals and not bridge.chat.first_goal:
                         bridge.chat.first_goal = goals[0]
-                    bridge.chat._append("system", handoff_package["summary"])
+                    bridge.chat._append("system", "已续接上一场项目会话。" + ("下一步：" + handoff_package["context"]["next_goal"] if handoff_package["context"].get("next_goal") else ""))
                 opening = {"question_id": bridge.chat.question_id, "handshake": bridge.chat.handshake}
                 self.bridge_error = None
                 include_context = "context" in POLICIES[self.mode]
