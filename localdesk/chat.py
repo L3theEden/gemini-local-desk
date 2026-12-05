@@ -142,6 +142,14 @@ class Chat:
         self.answers = {}
         self.latest_full_answer = None
         self.error = None
+        self.journal = None
+        self.first_goal = None
+
+    def bind_journal(self, journal):
+        """Persist display rows only. Historical sessions never restore live state."""
+        self.journal = journal
+        for row in self.messages:
+            journal.record(row)
 
     def _size_row(self, row):
         key = row["id"]
@@ -155,6 +163,8 @@ class Chat:
             self.total -= self.sizes.pop(oldest["id"])
             self.truncated = True
         self.revision += 1
+        if self.journal:
+            self.journal.record(row)
 
     def _append(self, role, text, **fields):
         self.sequence += 1
@@ -164,6 +174,8 @@ class Chat:
         return row
 
     def start(self, question):
+        if question and self.first_goal is None:
+            self.first_goal = question
         self.question_id = "open-" + secrets.token_urlsafe(18)
         self.handshake = not bool(question)
         self.opening_pending = True
@@ -191,9 +203,11 @@ class Chat:
             return "generating"
         return "ready"
 
-    def send(self, bridge, key, text, after_message=None):
+    def send(self, bridge, key, text, after_message=None, *, wire_text=None):
         key = _id(key)
         digest = hashlib.sha256(_text(text, 32 * 1024)).digest()
+        if wire_text is not None:
+            _text(wire_text, 128 * 1024)
         if key in self.sent:
             if self.sent[key] != digest:
                 raise RequestError(409, "同一消息 ID 的内容已改变。")
@@ -208,8 +222,10 @@ class Chat:
         if len(self.sent) >= MAX_IDS or len(self.answers) >= MAX_IDS:
             raise RequestError(429, "会话已达到消息上限，请重新连接。")
         self.sent[key] = digest
+        if self.first_goal is None:
+            self.first_goal = text
         self.question_id = key
-        self.outbound = {"id": key, "text": text}
+        self.outbound = {"id": key, "text": text if wire_text is None else wire_text}
         self._append("user", text, state="queued")
         return {"ok": True, "id": key}
 

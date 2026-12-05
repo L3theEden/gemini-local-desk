@@ -1,0 +1,128 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from localdesk.chat import Chat
+from localdesk.workspaces import WorkspaceStore
+from localdesk import workspaces
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "project"
+        self.root.mkdir()
+        self.data = self.base / "private"
+        self.store = WorkspaceStore(self.root, self.data)
+
+    def test_restarted_transcript_preserves_messages_and_final_tool_status_without_tickets(self):
+        journal = self.store.begin_session("web")
+        chat = Chat()
+        chat.bind_journal(journal)
+        chat.start("总结项目")
+        row = chat.begin_tool("command")
+        chat.tool(row, "pending", preview_id="secret-approval")
+        result = {"tool": "command", "cwd": ".", "exit_code": 7, "timed_out": False, "output": "x" * 16000}
+        chat.finish_tool(row, "executed", "运行测试", result, json.dumps({"result": result}))
+        other = self.store.begin_session("web", parent_id=journal.id)
+        other.archive()
+        restarted = WorkspaceStore(self.root, self.data)
+        loaded = restarted.history(journal.id)
+        self.assertTrue(loaded["read_only"])
+        self.assertFalse(loaded["can_send"])
+        self.assertIsNone(loaded["bridge"])
+        command = loaded["messages"][-1]
+        self.assertEqual(json.loads(command["result"])["result"]["exit_code"], 7)
+        self.assertLessEqual(len(command["result"].encode()), 4096)
+        self.assertNotIn("secret-approval", journal.path.read_text())
+        self.assertNotIn("preview_id", command)
+        self.assertEqual(restarted.history(other.id)["session"]["parent_id"], journal.id)
+
+    def test_private_permissions_and_recent_ten_projects(self):
+        for index in range(12):
+            root = self.base / f"project{index}"
+            root.mkdir()
+            self.store.open_workspace(root, "all")
+        overview = self.store.overview()
+        self.assertEqual(len(overview["workspaces"]), 10)
+        self.assertTrue(overview["workspaces"][0]["current"])
+        meta = json.loads((self.store.workspace_dir / "meta.json").read_text())
+        self.assertNotIn("git_write", meta)
+        if os.name == "posix":
+            for directory in (self.data, self.data / "workspaces", self.store.workspace_dir, self.store.sessions_dir):
+                self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((self.data / "recent.json").stat().st_mode & 0o777, 0o600)
+
+    def test_corrupt_lines_are_skipped_and_pending_is_display_only(self):
+        journal = self.store.begin_session("web")
+        journal.record({"id": "m1", "role": "tool", "text": "read", "state": "pending", "preview_id": "bad"})
+        with journal.path.open("ab") as stream:
+            stream.write(b"not json\n{\"event\":\"message\",\"row\":null}\n")
+        journal.record({"id": "m2", "role": "assistant", "text": "完成"})
+        loaded = self.store.history(journal.id)
+        self.assertEqual([row["id"] for row in loaded["messages"]], ["m1", "m2"])
+        self.assertEqual(loaded["messages"][0]["state"], "interrupted")
+        self.assertTrue(loaded["warning"])
+
+    @unittest.skipIf(os.name == "nt", "symlink creation requires elevation on Windows")
+    def test_symlink_and_wrong_owner_storage_are_nonfatal(self):
+        journal = self.store.begin_session("web")
+        target = self.base / "outside"
+        target.write_text("untouched")
+        journal.path.unlink()
+        journal.path.symlink_to(target)
+        journal.record({"id": "m1", "role": "user", "text": "secret"})
+        self.assertEqual(target.read_text(), "untouched")
+        self.assertEqual(self.store.overview()["sessions"], [])
+        self.assertTrue(self.store.warning)
+        real_uid = os.getuid()
+        with patch.object(workspaces.os, "getuid", return_value=real_uid + 1):
+            other = WorkspaceStore(self.root, self.data)
+            self.assertTrue(other.warning)
+            self.assertEqual(other.overview()["sessions"], [])
+
+    def test_append_cap_and_oldest_archived_eviction(self):
+        with patch.object(workspaces, "MAX_SESSION_BYTES", 1200):
+            journal = self.store.begin_session("web")
+            for index in range(10):
+                journal.record({"id": f"m{index}", "role": "assistant", "text": "a" * 300})
+            self.assertLessEqual(journal.path.stat().st_size, 1200)
+            self.assertTrue(journal.exhausted)
+        journal.archive()
+        first = journal.id
+        for _ in range(24):
+            item = self.store.begin_session("web")
+            item.archive()
+        sessions = self.store.overview()["sessions"]
+        self.assertEqual(len(sessions), 20)
+        self.assertNotIn(first, [item["id"] for item in sessions])
+
+    def test_linked_session_directory_cannot_write_outside_private_store(self):
+        if os.name == "nt":
+            self.skipTest("symlinks require elevation on Windows")
+        outside = self.base / "outside-dir"
+        outside.mkdir()
+        self.store.sessions_dir.rmdir()
+        self.store.sessions_dir.symlink_to(outside, target_is_directory=True)
+        journal = self.store.begin_session("web")
+        journal.record({"id": "m1", "role": "user", "text": "secret"})
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(self.store.warning)
+
+    def test_reference_wire_text_does_not_replace_visible_user_message(self):
+        from localdesk.relay import Bridge
+        bridge = Bridge("web")
+        bridge.chat.handshake = False
+        bridge.chat.send(bridge, "q1", "用户原文", wire_text="本机资料\n用户原文")
+        self.assertEqual(bridge.chat.messages[-1]["text"], "用户原文")
+        self.assertEqual(bridge.chat.outbound["text"], "本机资料\n用户原文")
+        self.assertEqual(bridge.chat.send(bridge, "q1", "用户原文", wire_text="ignored-retry"), {"ok": True, "id": "q1"})
+
+
+if __name__ == "__main__":
+    unittest.main()
