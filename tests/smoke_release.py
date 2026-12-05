@@ -15,8 +15,9 @@ def main():
     with ZipFile(archive) as app:
         for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics", "allowlist"):
             assert f"localdesk/{module}.py" in app.namelist(), module
-        mark = app.read("localdesk/static/swallow.svg")
-        assert b"<svg" in mark and b"viewBox=" in mark
+        mark = app.read("localdesk/static/brand.png")
+        assert mark.startswith(b"\x89PNG\r\n\x1a\n")
+        assert int.from_bytes(mark[16:20], "big") >= 16 and int.from_bytes(mark[20:24], "big") >= 16
     with ZipFile(archive.with_name("gemini-local-desk-extension.zip")) as ext:
         manifest = json.loads(ext.read("manifest.json"))
         for asset in (manifest["background"]["service_worker"], "watcher.js", "pages.js"):
@@ -50,12 +51,12 @@ def main():
                 with urlopen(req, timeout=5) as response:
                     return json.load(response)
 
-            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/swallow.svg"):
+            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/brand.png"):
                 with urlopen(origin + resource, timeout=5) as response:
                     body = response.read()
                     assert body, resource
-                    if resource == "/swallow.svg":
-                        assert response.headers.get_content_type() == "image/svg+xml"
+                    if resource == "/brand.png":
+                        assert response.headers.get_content_type() == "image/png"
                         assert body == mark
             legacy, = api("session", {})["allowlist"]
             assert legacy["source"] == "legacy_task"

@@ -17,7 +17,7 @@ class DeskStartupBurstTests(unittest.TestCase):
         # Stage an entire first-page burst while no Python worker can accept
         # it. A small listen backlog loses later assets even on loopback.
         routes = ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/pairing.js",
-                  "/swallow.svg", "/swallow.svg", "/style.css", "/app.js", "/chat.js", "/swallow.svg")
+                  "/brand.png", "/brand.png", "/style.css", "/app.js", "/chat.js", "/brand.png")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             server = DeskServer(Engine(root), root)

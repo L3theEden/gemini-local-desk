@@ -33,7 +33,7 @@ async function main() {
       const result = await response.json(); assert(response.ok(),action+': '+JSON.stringify(result)); return result;
     };
     await page.goto(address); await page.locator('#opening-question:enabled').waitFor();
-    await page.locator('.brand img').evaluate(async img=>{await img.decode();if(!img.complete||img.naturalWidth<1)throw new Error('Brand SVG must render in Chrome');});
+    await page.locator('.brand img').evaluate(async img=>{await img.decode();if(!img.complete||img.naturalWidth<1)throw new Error('Brand image must render in Chrome');});
     assert.equal(await page.locator('#sidebar textarea').count(),0);
     assert.deepEqual(await page.evaluate(()=>{const pre=document.createElement('pre'); ChatView.detail(pre,'edit','',[{old_start:1,new_start:1,lines:[{kind:'remove',old_lineno:1,text:'icon=😀'},{kind:'add',new_lineno:1,text:'icon=😁'}]}]); return [...pre.querySelectorAll('mark')].map(el=>el.textContent);}),['😀','😁']);
     assert.equal(await page.locator('#task-settings').count(),0);

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <title>Gemini Local Desk · 项目对话</title>
-  <link rel="icon" href="./swallow.svg" type="image/svg+xml">
+  <link rel="icon" href="./brand.png" type="image/png">
   <link rel="stylesheet" href="./style.css">
   <script src="./chat.js" defer></script>
   <script src="./questions.js" defer></script>
@@ -19,7 +19,7 @@
   <header class="conversation-bar">
     <div class="bar-left">
       <button id="toggle-menu" class="icon-button" data-icon="panel" aria-label="展开或收起侧栏" aria-controls="sidebar" aria-expanded="true" title="切换侧栏 · ⌘\\ / Ctrl+\\"></button>
-      <div class="brand"><img class="brand-mark" src="./swallow.svg" width="29" height="28" alt=""><span>Gemini Local Desk</span></div>
+      <div class="brand"><img class="brand-mark" src="./brand.png" width="29" height="28" alt=""><span>Gemini Local Desk</span></div>
       <span class="bar-divider" aria-hidden="true"></span>
       <button type="button" id="project-picker" class="project-picker" aria-label="切换项目"><span data-icon="folder"></span><strong id="project-picker-label" dir="auto">正在读取…</strong><span data-icon="chevron"></span></button>
     </div>
@@ -63,7 +63,7 @@
           <button type="button" class="quiet" data-export-diagnostics>导出诊断信息</button>
         </div>
       <section id="welcome" class="page-width">
-        <div class="welcome-heading"><img src="./swallow.svg" width="40" height="38" alt=""><h1>将当前项目接入 Gemini 聊天</h1></div>
+        <div class="welcome-heading"><img src="./brand.png" width="40" height="38" alt=""><h1>将当前项目接入 Gemini 聊天</h1></div>
         <p>从普通聊天开始。在这里核对工具请求，查看本机结果。</p>
         <div id="connect-guide" class="connect-guide"><div><b>01</b><span>打开 Gemini 空白普通聊天</span></div><div><b>02</b><button type="button" class="secondary" id="guide-connect">选择连接方式</button><span>Mac App，或 Gemini 网页扩展</span></div></div>
         <div class="suggestions" aria-label="试试这些问题">

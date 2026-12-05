@@ -11,7 +11,7 @@ DIST = ROOT / "dist"
 
 def include_app(path):
     return (path.parts[0] == "localdesk" and "__pycache__" not in path.parts
-            and (path.suffix in {".py", ".html", ".css", ".js", ".svg"} or (ROOT / path).is_dir()))
+            and (path.suffix in {".py", ".html", ".css", ".js", ".svg", ".png"} or (ROOT / path).is_dir()))
 
 
 def main():

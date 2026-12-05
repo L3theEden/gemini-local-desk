@@ -127,9 +127,9 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                                   ("/chat.js", "chat.js", "text/javascript"),
                                   ("/pairing.js", "pairing.js", "text/javascript"),
                                   ("/questions.js", "questions.js", "text/javascript"),
-                                  ("/swallow.svg", "swallow.svg", "image/svg+xml"),
+                                  ("/brand.png", "brand.png", "image/png"),
                                   ("/style.css", "style.css", "text/css")):
-            self.assets[route] = (static.joinpath(name).read_bytes(), mime + "; charset=utf-8")
+            self.assets[route] = (static.joinpath(name).read_bytes(), mime if mime == "image/png" else mime + "; charset=utf-8")
         super().__init__(("127.0.0.1", port), DeskHandler)
         self.authority = f"127.0.0.1:{self.server_port}"
         self.origin = "http://" + self.authority
