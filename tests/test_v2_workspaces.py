@@ -211,6 +211,22 @@ class V2WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.api("sessions/history", id=new_id)["session"]["parent_id"], parent)
         self.assertFalse(self.api("workspaces")["handoff_pending"])
 
+    def test_handoff_can_start_from_archived_history_session_and_keeps_conclusion(self):
+        first = self.start("排查构建失败")
+        self.peer("answer", id=first["question_id"], text="已定位到 build.py 缺少路径校验，下一步准备补单测。")
+        saved_id = self.api("workspaces")["current_session"]
+        self.api("bridge/stop", bridge=self.bridge)
+        self.bridge = None
+        preview = self.api("handoff/preview", session_id=saved_id, next_goal="补写单元测试")
+        self.assertIn("已定位到 build.py 缺少路径校验", preview["context"]["last_conclusion"])
+        prepared = self.api("handoff/prepare", session_id=saved_id, next_goal="补写单元测试")
+        self.assertTrue(prepared["ok"])
+        opened = self.start()
+        self.assertIn("补写单元测试", opened["prompt"])
+        self.assertIn("已定位到 build.py 缺少路径校验", opened["prompt"])
+        resumed_id = self.api("workspaces")["current_session"]
+        self.assertEqual(self.api("sessions/history", id=resumed_id)["session"]["parent_id"], saved_id)
+
 
 if __name__ == "__main__":
     unittest.main()

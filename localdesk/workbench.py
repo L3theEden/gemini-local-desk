@@ -66,7 +66,7 @@ class WorkbenchFeatures:
         if route == "/api/workspace/switch":
             return self._switch_workspace(body["path"])
         if route == "/api/handoff/prepare":
-            return self._prepare_handoff(body.get("next_goal", ""))
+            return self._prepare_handoff(body.get("next_goal", ""), session_id=body.get("session_id"))
         if route in ("/api/checkpoints/undo", "/api/checkpoints/undo_all"):
             with self.lifecycle_lock:
                 with self.work_lock:
@@ -123,7 +123,7 @@ class WorkbenchFeatures:
                 return {"changes": self.engine.changed_files(), "checkpoints": self.engine.checkpoint_overview(),
                         "usage": self.engine.checkpoint_usage()}
             if route == "/api/handoff/preview":
-                return self._handoff_summary(body.get("next_goal", ""))
+                return self._handoff_summary(body.get("next_goal", ""), session_id=body.get("session_id"))
         raise RequestError(404, "未知接口。")
 
     def _idle_workspace(self):
@@ -215,23 +215,28 @@ class WorkbenchFeatures:
                 break
         return {"completions": completions}
 
-    def _handoff_summary(self, next_goal):
+    def _handoff_summary(self, next_goal, *, session_id=None):
+        if session_id is not None:
+            if not self.workspace_store:
+                raise RequestError(404, "当前工作台未启用会话保存。")
+            history = self.workspace_store.history(session_id)
+            return handoff.build({"messages": history["messages"]}, (), next_goal)
         if not self.bridge:
-            raise RequestError(409, "请先完成一场项目对话。")
+            raise RequestError(409, "请先完成一场项目对话，或在左侧选择一条历史会话续接。")
         return handoff.build(self.bridge.chat, self.engine.changed_files(), next_goal)
 
-    def _prepare_handoff(self, next_goal):
+    def _prepare_handoff(self, next_goal, *, session_id=None):
         with self.lifecycle_lock:
             with self.work_lock:
                 self._idle_workspace()
-                package = self._handoff_summary(next_goal)
+                package = self._handoff_summary(next_goal, session_id=session_id)
                 old = self.bridge
-                parent = getattr(old.chat, "journal", None)
-            if not old.stopped:
+                parent_id = session_id if session_id is not None else (getattr(old.chat, "journal", None).id if old and getattr(old.chat, "journal", None) else None)
+            if old and not old.stopped:
                 self._stop_bridge(old.id)
             with self.work_lock:
                 self._archive_chat(old)
-                self.handoff_pending = {**package, "parent_id": parent.id if parent else None}
+                self.handoff_pending = {**package, "parent_id": parent_id}
                 return {"ok": True, **package}
 
     def _send_user_message(self, bridge, body):

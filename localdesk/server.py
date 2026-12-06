@@ -158,7 +158,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     "/api/allowlist/add": {"cwd", "alias", "source"}, "/api/allowlist/remove": {"cwd"}, "/api/execute": {"remember"},
                     "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
                     "/api/chat/send": {"after_message", "refs"}, "/api/cancel": {"user_feedback"},
-                    "/api/handoff/preview": {"next_goal"}, "/api/handoff/prepare": {"next_goal"},
+                    "/api/handoff/preview": {"next_goal", "session_id"}, "/api/handoff/prepare": {"next_goal", "session_id"},
                     "/api/sessions/history": {"before"},
                     "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
         if not isinstance(body, dict) or set(body) - optional != shapes[route]:

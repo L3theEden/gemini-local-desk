@@ -558,6 +558,19 @@ const ChatView = (() => {
     (choices[id] ??= {})[key] = !details.open;
     try { sessionStorage.setItem(preferenceKey,JSON.stringify({bridge:scope,choices})); } catch { /* Memory still works. */ }
   });
+  function embeddedToolJson(text) {
+    const blocks = [...text.matchAll(/^[ \t]*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm)];
+    if (blocks.length !== 1) return null;
+    const raw = blocks[0][1].trim();
+    if (!raw || raw.length > 64 * 1024 || raw === text.trim()) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      const isCall = item => !!item && typeof item === "object" && !Array.isArray(item) &&
+        typeof item.tool === "string" && !!item.args && typeof item.args === "object" && !Array.isArray(item.args);
+      if (isCall(parsed) || (Array.isArray(parsed) && parsed.length >= 2 && parsed.length <= 8 && parsed.every(isCall))) return raw;
+    } catch {}
+    return null;
+  }
   function assistantRow(el, message, bridge, loadSource) {
     const text = typeof message.text === "string" ? message.text : "";
     const error = message.tool_error || message.command_error;
@@ -620,6 +633,13 @@ const ChatView = (() => {
     }
     if (message.text_truncated || error || /[|`]|^#{1,6}\s/m.test(text) || raw) actions.append(toggle);
     if (copyRaw) actions.append(copyRaw);
+    const embedded = !error && !message.text_truncated && bridge ? embeddedToolJson(text) : null;
+    if (embedded) {
+      const recover = node("button","quiet","按工具请求预览");
+      recover.type = "button";
+      recover.dataset.previewToolJson = embedded;
+      actions.append(recover);
+    }
     const copy = node("button","quiet","复制"), status = node("span","copy-answer-status");
     copy.type = "button"; copy.dataset.copyAnswer = ""; status.setAttribute("role","status");
     actions.prepend(copy); if (bridge) actions.append(save); else copy.disabled = true; actions.append(status); el.append(note,actions);

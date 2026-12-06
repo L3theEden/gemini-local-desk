@@ -385,7 +385,7 @@ function controls() {
   $("undo-all").disabled = undoLocked;
   for (const button of $("changed-files").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked;
   for (const button of $("checkpoint-steps").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked || button.dataset.undone === "true";
-  $("open-handoff").disabled = !!archivedSession;
+  $("open-handoff").disabled = locked || busy || !!ticket || !!activeCommand;
   $("new-session").disabled = locked || busy || !!ticket || !!activeCommand || manualBatchActive || active && phase !== "ready";
   field.disabled = !ready;
   field.setCustomValidity(!active && [...input].length > 2000 ? "第一个问题最多可写 2,000 个字符。"
@@ -935,6 +935,15 @@ $("messages").addEventListener("click",event => {
   if (copy && !copy.disabled && !copy.hidden) {
     const original = copy.closest("article").querySelector(".answer-raw");
     if (original) void copyText(original.textContent);
+  }
+  const previewTool = event.target.closest("[data-preview-tool-json]");
+  if (previewTool && !previewTool.disabled) {
+    if (!ready || localOffline || task || ticket || activeCommand || manualBatchActive || archivedSession || (bridge && historyData.state !== "ready")) {
+      feedback("请先完成当前操作后再预览工具请求"); return;
+    }
+    if (request.value.trim()) {feedback("手动传递输入框中已有草稿，请先清空后再预览"); return;}
+    request.value = previewTool.dataset.previewToolJson;
+    void preview(true);
   }
 });
 field.addEventListener("keydown",e => {
@@ -1842,14 +1851,18 @@ function outgoingReferences() {return [...new Set(selectedReferences)];}
 function clearReferences() {selectedReferences = []; renderReferences(); closeReferences();}
 async function previewHandoff() {
   $("handoff-status").textContent = "正在核对本机会话…";
-  try {const result = await api("handoff/preview",{next_goal:$("handoff-goal").value}); $("handoff-preview").textContent = typeof result.summary === "string" ? result.summary : JSON.stringify(result.summary || result,null,2); $("handoff-status").textContent = "";}
+  const body = {next_goal:$("handoff-goal").value};
+  if (archivedSession) body.session_id = archivedSession;
+  try {const result = await api("handoff/preview",body); $("handoff-preview").textContent = typeof result.summary === "string" ? result.summary : JSON.stringify(result.summary || result,null,2); $("handoff-status").textContent = "";}
   catch (error) {$("handoff-status").textContent = error.message;}
 }
 $("open-handoff").onclick = () => {void openPanel("handoff-dialog"); void previewHandoff();};
 $("handoff-refresh").onclick = previewHandoff;
 $("handoff-confirm").onclick = async () => {
   $("handoff-confirm").disabled = true;
-  try {await api("handoff/prepare",{next_goal:$("handoff-goal").value}); ++historyViewGeneration; archivedSession = null; closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
+  const body = {next_goal:$("handoff-goal").value};
+  if (archivedSession) body.session_id = archivedSession;
+  try {await api("handoff/prepare",body); ++historyViewGeneration; archivedSession = null; closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
   catch (error) {$("handoff-status").textContent = error.message;}
   finally {$("handoff-confirm").disabled = false;}
 };
