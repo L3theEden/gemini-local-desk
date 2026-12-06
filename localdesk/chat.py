@@ -389,6 +389,14 @@ class Chat:
                 "draft": "" if self.handshake and self.activity != "waiting_user" else self.draft,
                 "truncated": self.truncated, "error": self.error}
 
+    def continue_note(self, package):
+        """One system row when a new chat resumes a handoff package."""
+        goals = package.get("context", {}).get("user_goals", [])
+        if goals and not self.first_goal:
+            self.first_goal = goals[0]
+        next_goal = package["context"].get("next_goal")
+        self._append("system", "已续接上一场项目会话。" + ("下一步：" + next_goal if next_goal else ""))
+
     def resume(self, message="已接回 Gemini App 原聊天。工作台将从下一条新消息继续同步。"):
         # stop() has already closed pending deliveries and approvals. Message
         # rows and exportable text belong to the transcript across connections.
