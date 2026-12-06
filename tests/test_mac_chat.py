@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-from localdesk.mac_chat import MacChat, _check_composer, _signature, _turns
+from localdesk.mac_chat import MacChat, _check_composer, _quotes_posted_result, _response_actions, _signature, _turn_key, _turns
 from localdesk.mac_ax import _localized_labels
 from localdesk.protocol import instructions, parse_bridge_request
 from localdesk.desktop import DesktopBridge
@@ -1250,6 +1250,33 @@ class MacChatTests(unittest.TestCase):
         del window.rows.children[:2]
         with self.assertRaisesRegex(ValueError, "配对"):
             resumed.check_tool_turn()
+
+    def test_batch_envelopes_canonicalize_and_match_quoted_results(self):
+        batch_req = [{"tool": "list", "args": {"path": "."}}, {"tool": "read", "args": {"path": "README.md"}}]
+        compact_req = json.dumps(batch_req, separators=(",", ":"))
+        pretty_req = "```json\n" + json.dumps(batch_req, indent=2, sort_keys=True) + "\n```"
+        self.assertEqual(_turn_key(("assistant", compact_req)), _turn_key(("assistant", pretty_req)))
+
+        echoed = '{"tool":"read","args":{"path":"secret.txt"}}'
+        batch_res = {"results": [
+            {"result": {"tool": "list", "entries": [{"name": "README.md", "type": "file"}]}},
+            {"result": {"tool": "read", "path": "README.md", "text": echoed}},
+        ]}
+        compact_res = json.dumps(batch_res, separators=(",", ":"))
+        pretty_res = "\n" + json.dumps(batch_res, indent=2, sort_keys=True) + "\n"
+        self.assertEqual(_turn_key(("user", compact_res)), _turn_key(("user", pretty_res)))
+        self.assertTrue(_quotes_posted_result(compact_res, echoed))
+        self.assertTrue(_quotes_posted_result(pretty_res, echoed))
+        self.assertFalse(_quotes_posted_result(compact_res, '{"tool":"read","args":{"path":"other.txt"}}'))
+
+    def test_selected_feedback_button_still_recognizes_response_actions(self):
+        for ident in ("thumb-up-selected", "thumb-down-selected"):
+            with self.subTest(ident=ident):
+                children = [
+                    Node("AXButton", AXIdentifier=ident),
+                    Node("AXButton", AXIdentifier="copy-button", AXDescription="Localized copy"),
+                ]
+                self.assertTrue(_response_actions(children))
 
     def test_pair_requires_unique_exact_latest_completed_exchange(self):
         prompt, reply = "配对问题 478", "确认 478"

@@ -137,8 +137,10 @@ def _table_source(node):
 def _response_actions(children):
     """Table-copy and response-copy share an identifier in the native app."""
     buttons = [child for child in children if child.text("AXRole") == "AXButton"]
-    has_feedback = any(child.text("AXIdentifier") in {"thumb-up-unselected", "thumb-down-unselected"}
-                       for child in buttons)
+    has_feedback = any(child.text("AXIdentifier") in {
+        "thumb-up-unselected", "thumb-down-unselected",
+        "thumb-up-selected", "thumb-down-selected",
+    } for child in buttons)
     for child in buttons:
         if child.text("AXIdentifier") == "copy-button":
             label = (child.text("AXDescription") or child.text("AXTitle") or child.text("AXHelp")).casefold()
@@ -265,17 +267,28 @@ def _turns(pane, *, verify_first=None, require_idle=False, footer_labels=()):
     return turns
 
 
+def _is_result_envelope(obj):
+    if not isinstance(obj, dict):
+        return False
+    if set(obj) == {"result"} and isinstance(obj["result"], dict):
+        return True
+    if set(obj) == {"results"} and isinstance(obj["results"], list) and obj["results"]:
+        return all(isinstance(item, dict) and set(item) == {"result"} and isinstance(item["result"], dict)
+                   for item in obj["results"])
+    return False
+
+
 def _turn_key(turn):
     """Match the same structured exchange across Markdown and AX layout redraws."""
     role, raw = turn
-    if not raw.lstrip().startswith(("{", "```", COMMAND_MARKER)):
+    if not raw.lstrip().startswith(("{", "[", "```", COMMAND_MARKER)):
         return turn
     try:
         if role == "assistant":
             obj = parse_bridge_request(raw)
         else:
             obj = decode(_message_text(raw))
-            if not isinstance(obj, dict) or set(obj) != {"result"} or not isinstance(obj["result"], dict):
+            if not _is_result_envelope(obj):
                 return turn
         # Tool identifiers, sizes and offsets are integers. For floating-point
         # values retain the exact spelling: decoding can round distinct literals.
@@ -286,7 +299,7 @@ def _turn_key(turn):
                 return turn
             if isinstance(value, dict):
                 stack.extend(value.values())
-            elif isinstance(value, list):
+            elif isinstance(value, (list, tuple)):
                 stack.extend(value)
         text = json.dumps(obj, sort_keys=True, separators=(",", ":"))
     except (ValueError, RecursionError):
@@ -310,12 +323,13 @@ def _quotes_posted_result(user_text, reply):
     if not user_text.lstrip().startswith("{"):
         return False
     try:
-        envelope = decode(user_text)
+        envelope = decode(_message_text(user_text))
     except ValueError:
         return False
-    if not isinstance(envelope, dict) or set(envelope) != {"result"} or not isinstance(envelope["result"], dict):
+    if not _is_result_envelope(envelope):
         return False
-    return tool_fingerprint(reply) in result_tool_fingerprints(envelope["result"])
+    payload = envelope["result"] if "result" in envelope else envelope
+    return tool_fingerprint(reply) in result_tool_fingerprints(payload)
 
 
 def _stable_history(first, second):
