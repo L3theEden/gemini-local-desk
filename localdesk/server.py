@@ -105,6 +105,9 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         self.allowlist = Allowlist(allowlist_path)
         self.allowlist_revision = 0
         self.legacy_tasks = self._build_legacy_tasks(tasks)
+        # Kept per workspace so a switch away and back does not destroy the
+        # CLI-provided task mapping for the process lifetime.
+        self._workspace_legacy = {}
         self.bridge = None
         self.manual_bridge = None
         self.bridge_error = None

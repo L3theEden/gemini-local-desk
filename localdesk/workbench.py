@@ -146,6 +146,7 @@ class WorkbenchFeatures:
                 with self.work_lock:
                     self._archive_chat(bridge)
                     self._archive_chat(self.manual_bridge)
+                    self._workspace_legacy[str(self.engine.root)] = dict(self.legacy_tasks)
                     self.engine = engine
                     self.bridge = self.bridge_error = self.pairing = None
                     self.manual_bridge = None
@@ -157,7 +158,7 @@ class WorkbenchFeatures:
                     self.handoff_pending = None
                     self.last_manual_command = None
                     self.git_grant = None
-                    self.legacy_tasks = {}
+                    self.legacy_tasks = dict(self._workspace_legacy.get(str(root), {}))
                     allowlist_path = None
                     self.mode = "read"
                     if self.workspace_store:
@@ -167,7 +168,9 @@ class WorkbenchFeatures:
                         allowlist_path = self.state_dir / "allowlists" / (key + ".json")
                     self.allowlist = Allowlist(allowlist_path)
                     self.allowlist_revision += 1
-                    self.session_info.update(workspace=str(root), tasks=[], prompt=instructions([], manual=True))
+                    task_names = sorted({alias for alias, _ in self.legacy_tasks.values()})
+                    self.session_info.update(workspace=str(root), tasks=task_names,
+                                             prompt=instructions(task_names, manual=True))
                     return {"ok": True, "workspace": str(root), "mode": self.mode, **self._workspace_overview()}
             finally:
                 self.execution_lock.release()
