@@ -130,6 +130,7 @@ class Allowlist:
         self.warning = None
         self._entries = []
         self._lock = threading.Lock()
+        self._read_cache = None
 
     def _check_directories(self, *, create=False):
         parent = self.path.parent
@@ -150,6 +151,11 @@ class Allowlist:
             self._check_directories()
             before = self.path.lstat()
             _check_file(before)
+            signature = (before.st_dev, before.st_ino, before.st_mode, before.st_nlink,
+                         getattr(before, "st_uid", None), before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            cached = self._read_cache
+            if cached is not None and cached[0] == signature:
+                return [dict(item) for item in cached[1]]
             with os.fdopen(os.open(self.path, os.O_RDONLY | _FLAGS), "rb") as stream:
                 after = os.fstat(stream.fileno())
                 _check_file(after)
@@ -157,6 +163,7 @@ class Allowlist:
                     raise ValueError("受信任命令文件正在更新。")
                 raw = stream.read(MAX_ALLOWLIST_BYTES + 1)
         except FileNotFoundError:
+            self._read_cache = None
             return []
         if len(raw) > MAX_ALLOWLIST_BYTES:
             raise ValueError("受信任命令文件超过 64 KiB。")
@@ -170,12 +177,14 @@ class Allowlist:
         cleaned = [_rule(entry) for entry in entries]
         if len({_key(entry) for entry in cleaned}) != len(cleaned):
             raise ValueError("受信任命令含有重复条目。")
+        self._read_cache = (signature, tuple(dict(item) for item in cleaned))
         return cleaned
 
     def entries(self):
         try:
             entries = self._read()
         except (OSError, ValueError, RecursionError):
+            self._read_cache = None
             self.warning = _DAMAGED
             return []
         self.warning = None

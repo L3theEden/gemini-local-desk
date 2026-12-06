@@ -114,7 +114,7 @@
         <div id="undo-sync-banner" class="undo-sync-banner" role="status" hidden>下一条消息将附带本次文件回退记录。</div>
         <div id="policy-confirm" class="policy-banner policy-confirm" role="status" hidden><span id="policy-confirm-text">全自动将自动执行文件工具。命令仍须匹配已授权规则，否则逐条审批。</span><div><button type="button" class="quiet" id="policy-confirm-cancel">取消</button><button type="button" class="secondary" id="policy-confirm-accept">确认开启</button></div></div>
         <div id="policy-banner" class="policy-banner" role="status" hidden><span id="policy-banner-text"></span><button type="button" class="quiet" id="policy-reset">切回询问</button></div>
-        <section id="command-active" aria-label="临时命令进度" hidden><span data-icon="terminal"></span><span id="command-progress" role="status"></span><button type="button" id="command-stop" class="secondary">中止本次命令</button></section>
+        <section id="command-active" aria-label="临时命令进度" hidden><div class="command-active-head"><span data-icon="terminal"></span><span id="command-progress" role="status"></span><button type="button" id="command-stop" class="secondary">中止本次命令</button></div><pre id="command-live-output" class="output command-live-output" dir="auto" hidden></pre></section>
         <form id="composer" autocomplete="off"><div id="reference-chips" aria-label="本次引用文件"></div><div id="reference-suggestions" role="listbox" aria-label="文件与目录候选" hidden></div>
           <label class="sr-only" for="opening-question">发送给 Gemini 的消息</label>
           <textarea id="opening-question" rows="1" placeholder="询问这个项目，或描述想完成的任务…" disabled></textarea>

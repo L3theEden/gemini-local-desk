@@ -1428,15 +1428,18 @@ def _command_output(raw, truncated):
 
 
 def _run_process(argv, cwd, *, command=False, timeout_seconds=None, cancel_event=None, pass_fds=()):
+    started = time.monotonic()
+    on_output = getattr(cancel_event, "on_output", None)
     if cancel_event is not None and cancel_event.is_set():
         return {"exit_code": None, "timed_out": False, "cancelled": True,
-                "output_truncated": False, "output": ""}
+                "output_truncated": False, "output": "", "duration_ms": 0}
     proc = subprocess.Popen(argv, cwd=cwd, shell=False, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                             start_new_session=POSIX, pass_fds=pass_fds)
     output = bytearray()
     truncated = timed_out = cancelled = False
-    deadline = time.monotonic() + (TASK_TIMEOUT if timeout_seconds is None else timeout_seconds)
+    deadline = started + (TASK_TIMEOUT if timeout_seconds is None else timeout_seconds)
+    last_emit = 0.0
     job = None
     cleanup_warning = None
     try:
@@ -1468,6 +1471,14 @@ def _run_process(argv, cwd, *, command=False, timeout_seconds=None, cancel_event
                         # Continue draining builds and tests so their actual exit
                         # status and last diagnostic lines are available.
                         del output[:-MAX_OUTPUT]
+                    if on_output is not None:
+                        now = time.monotonic()
+                        if last_emit == 0.0 or now - last_emit >= 0.15:
+                            last_emit = now
+                            try:
+                                on_output(*_command_output(bytes(output), truncated))
+                            except Exception:
+                                pass
                     continue
                 elif chunk == b"":
                     # A process can close stdout and continue running. Keep
@@ -1495,7 +1506,8 @@ def _run_process(argv, cwd, *, command=False, timeout_seconds=None, cancel_event
     decoded, truncated = _command_output(bytes(output), truncated)
     result = {"exit_code": proc.returncode, "timed_out": timed_out,
               "output_truncated": truncated,
-              "output": decoded}
+              "output": decoded,
+              "duration_ms": max(0, int((time.monotonic() - started) * 1000))}
     if command:
         result["cancelled"] = cancelled
     if cleanup_warning:

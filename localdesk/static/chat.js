@@ -230,11 +230,13 @@ const ChatView = (() => {
   function commandStatus(result, state) {
     const interrupted = state === "interrupted" || (result?.cancelled && Object.hasOwn(result,"exit_code"));
     const exit = Number.isInteger(result?.exit_code) ? "退出码 " + result.exit_code : "";
+    const duration = Number.isInteger(result?.duration_ms) && result.duration_ms >= 0
+      ? (result.duration_ms < 1000 ? `${result.duration_ms}ms` : `${(result.duration_ms / 1000).toFixed(1)}s`) : "";
     const timeout = result?.timeout_seconds ? `执行超时（${result.timeout_seconds} 秒）` : "执行超时";
     const reason = interrupted ? "运行已中止" : result?.timed_out ? timeout : "";
     const authorization = result?.authorization === "git" ? "Git 自动执行"
       : result?.authorization === "allowlist" ? "白名单自动执行" : "";
-    return [reason,exit,authorization].filter(Boolean).join(" · ") || states[state] || state;
+    return [reason,exit,duration,authorization].filter(Boolean).join(" · ") || states[state] || state;
   }
   function commandView(result, historyClipped=false, requestDetail="") {
     const view = node("div","command-result");

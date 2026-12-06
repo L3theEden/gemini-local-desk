@@ -193,6 +193,19 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(expired["timed_out"])
         self.assertFalse(expired["cancelled"])
 
+    def test_live_output_streaming_and_real_duration(self):
+        command = self.script("import sys, time\nprint('stream-one', flush=True)\ntime.sleep(0.2)\nprint('stream-two', flush=True)\n")
+        _, plan = self.preview(command)
+        cancel = threading.Event()
+        snapshots = []
+        cancel.on_output = lambda text, trunc: snapshots.append((text, trunc))
+        result = self.engine.execute(plan, cancel_event=cancel)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIsInstance(result["duration_ms"], int)
+        self.assertGreaterEqual(result["duration_ms"], 100)
+        self.assertTrue(any("stream-one" in text for text, _ in snapshots))
+        self.assertIn("stream-two", result["output"])
+
 
 if __name__ == "__main__":
     unittest.main()

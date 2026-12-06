@@ -80,6 +80,7 @@ class Checkpoints:
         self.records = {}
         self.baseline = {}
         self.head = {}
+        self._stats_cache = {}
 
     def require_space(self, before, after):
         cost = sum(len(state.data or b"") for states in (before, after) for state in states.values())
@@ -130,6 +131,7 @@ class Checkpoints:
         self.records.clear()
         self.baseline.clear()
         self.head.clear()
+        self._stats_cache.clear()
 
     def overview(self):
         return [{"id": cp.id, "checkpoint_id": cp.id, "tool": cp.tool,
@@ -147,7 +149,12 @@ class Checkpoints:
             current = self.head[path]
             if first.data == current.data and first.mode == current.mode:
                 continue
+            cache_key = (path, first.revision, current.revision)
+            stats = self._stats_cache.get(cache_key)
+            if stats is None:
+                stats = line_stats(first.data, current.data)
+                self._stats_cache[cache_key] = stats
             ids = [cp.id for cp in self.records.values() if path in cp.before and not cp.undone]
-            result.append({"path": path, **line_stats(first.data, current.data),
+            result.append({"path": path, **stats,
                            "checkpoint_ids": ids, "checkpoint_id": ids[-1] if ids else None})
         return result

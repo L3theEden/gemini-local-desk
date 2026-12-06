@@ -67,6 +67,12 @@ class WorkbenchFeatures:
             return self._switch_workspace(body["path"])
         if route == "/api/handoff/prepare":
             return self._prepare_handoff(body.get("next_goal", ""), session_id=body.get("session_id"))
+        if route == "/api/workspace/suggest":
+            with self.work_lock:
+                engine = self.engine
+            return attachments.suggest(engine, body["query"])
+        if route == "/api/workspace/complete":
+            return self._complete_workspace_path(body["prefix"])
         if route in ("/api/checkpoints/undo", "/api/checkpoints/undo_all"):
             with self.lifecycle_lock:
                 with self.work_lock:
@@ -115,10 +121,6 @@ class WorkbenchFeatures:
                     # recreate the history file that the user just deleted.
                     manual_journal.archived = True
                 return self._workspace_overview()
-            if route == "/api/workspace/suggest":
-                return attachments.suggest(self.engine, body["query"])
-            if route == "/api/workspace/complete":
-                return self._complete_workspace_path(body["prefix"])
             if route == "/api/checkpoints":
                 return {"changes": self.engine.changed_files(), "checkpoints": self.engine.checkpoint_overview(),
                         "usage": self.engine.checkpoint_usage()}

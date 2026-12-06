@@ -183,6 +183,10 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
             if type(remember) is not bool:
                 raise RequestError(400, "remember 必须是布尔值。")
             return self._approve(body["id"], remember=remember)
+        if route == "/api/trusted/discover":
+            with self.work_lock:
+                engine = self.engine
+            return {"discovered_commands": engine.discover_commands()}
         with self.work_lock:
             self._expire_tickets()
             if route == "/api/chat/history":
@@ -205,6 +209,13 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     command = {"id": key, "stopping": op.cancel_event.is_set()}
                     if op.authorization:
                         command["authorization"] = op.authorization
+                    elapsed_ms = max(0, int((time.monotonic() - op.started_at) * 1000)) if op.started_at > 0 else 0
+                    if op.live_output:
+                        command["output"] = op.live_output[-8192:]
+                        command["output_truncated"] = op.live_truncated or len(op.live_output) > 8192
+                        command["elapsed_ms"] = elapsed_ms
+                    elif elapsed_ms >= 500:
+                        command["elapsed_ms"] = elapsed_ms
                 git_policy = self.git_grant.level if self.git_grant else "off"
                 overview = {"mode": self.mode, "git_auto": self.git_grant is not None, "git_policy": git_policy,
                             "pending_reverts": len(self.reverted_files),
@@ -234,8 +245,6 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                 return self._set_git_auto(body["enabled"])
             if route == "/api/git-policy":
                 return self._set_git_policy(body["level"])
-            if route == "/api/trusted/discover":
-                return {"discovered_commands": self.engine.discover_commands()}
             if route in ("/api/allowlist/add", "/api/allowlist/remove"):
                 return self._mutate_allowlist(
                     body["entry"],
@@ -1249,6 +1258,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     if op.authorization:
                         authorized = self._command_authorized(op)
             started = time.monotonic()
+            op.started_at = started
             bridge_kind = op.bridge.kind if op.bridge else "manual"
             try:
                 if not authorized:
@@ -1259,6 +1269,10 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     if op.cancel_event is None:
                         output = self.engine.execute(op.state)
                     else:
+                        def _record_live(text, trunc):
+                            op.live_output = text
+                            op.live_truncated = bool(trunc)
+                        op.cancel_event.on_output = _record_live
                         output = self.engine.execute(op.state, cancel_event=op.cancel_event)
                     result = {"tool": op.tool, **output}
                     if op.tool == "undo":

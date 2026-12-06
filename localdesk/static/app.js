@@ -491,10 +491,22 @@ function controls() {
   review.hidden = !!archivedSession || !ticket || (ticket.tool === "command" && activeCommand?.id === ticket.id);
   $("command-active").hidden = !activeCommand;
   const stopping = !!activeCommand && (activeCommand.stopping || stoppingId === activeCommand.id);
+  const elapsedLabel = Number.isInteger(activeCommand?.elapsed_ms) && activeCommand.elapsed_ms >= 500
+    ? ` · ${(activeCommand.elapsed_ms / 1000).toFixed(1)}s` : "";
   const commandLabel = activeCommand?.authorization === "git" ? "正在自动执行 Git 命令…"
     : activeCommand?.authorization === "allowlist" ? "正在按白名单执行临时命令…" : "临时命令已批准，等待执行结果…";
-  $("command-progress").textContent = stopping ? "正在中止临时命令…" : commandLabel;
+  $("command-progress").textContent = (stopping ? "正在中止临时命令…" : commandLabel) + elapsedLabel;
   $("command-stop").disabled = locked || !activeCommand || stopping;
+  const liveOutput = $("command-live-output");
+  if (liveOutput) {
+    const chunk = activeCommand?.output || "";
+    const stickBottom = liveOutput.hidden || (liveOutput.scrollHeight - liveOutput.scrollTop - liveOutput.clientHeight < 24);
+    liveOutput.hidden = !chunk;
+    if (chunk && liveOutput.textContent !== chunk) {
+      liveOutput.textContent = chunk;
+      if (stickBottom) liveOutput.scrollTop = liveOutput.scrollHeight;
+    } else if (!chunk) liveOutput.textContent = "";
+  }
 }
 function notifyApproval() {
   if (!document.hidden || !$("notify-pending").checked || !("Notification" in window) || Notification.permission !== "granted") return;
@@ -1875,5 +1887,15 @@ if (conversationBar) {
 }
 
 bindDialogDismissal();
-setInterval(refresh,1200);
+let pollTimer = null;
+function scheduleRefresh() {
+  clearTimeout(pollTimer);
+  const delay = activeCommand ? 450 : (document.hidden && !bridge ? 4000 : 1200);
+  pollTimer = setTimeout(async () => {
+    try {await refresh();}
+    finally {scheduleRefresh();}
+  }, delay);
+}
+document.addEventListener("visibilitychange",() => {if (!document.hidden) scheduleRefresh();});
+scheduleRefresh();
 void connect();

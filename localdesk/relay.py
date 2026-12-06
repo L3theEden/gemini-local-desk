@@ -196,6 +196,9 @@ class Operation:
     batch_index: int = -1
     engine: Optional[object] = None
     undo_remaining: Optional[tuple] = None
+    started_at: float = 0.0
+    live_output: str = ""
+    live_truncated: bool = False
 
 
 @dataclass
