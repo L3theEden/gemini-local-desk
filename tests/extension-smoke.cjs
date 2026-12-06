@@ -569,6 +569,9 @@ async function smoke() {
     await answers.filter({hasText:"example-only.txt"}).waitFor();
     assert.equal(toolRequests.length, beforeExamples, "Data and explicitly labeled code examples are not tool calls");
     await desk.locator('label:has(input[name="policy"][value="all"])').click();
+    await desk.locator("#policy-confirm").waitFor();
+    assert(!(await desk.locator('input[name="policy"][value="all"]').isChecked()), "Full auto waits for explicit confirmation");
+    await desk.locator("#policy-confirm-accept").click();
     await desk.locator("#question-help").filter({hasText:"自动"}).waitFor();
     await sendQuestion("查看示例文件");
     await answers.filter({hasText:"文件里的 tool 只是示例字段。"}).waitFor();

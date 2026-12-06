@@ -381,7 +381,7 @@ function controls() {
   const undoLocked = !!archivedSession || locked || busy || !!ticket || !!activeCommand || active && phase !== "ready";
   $("undo-all").disabled = undoLocked;
   for (const button of $("changed-files").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked;
-  for (const button of $("checkpoint-steps").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked || button.dataset.undone === "1";
+  for (const button of $("checkpoint-steps").querySelectorAll("[data-undo-checkpoint]")) button.disabled = undoLocked || button.dataset.undone === "true";
   $("open-handoff").disabled = !!archivedSession;
   $("new-session").disabled = locked || busy || !!ticket || !!activeCommand || manualBatchActive || active && phase !== "ready";
   field.disabled = !ready;
@@ -1140,11 +1140,11 @@ function showResult(response, focus=true) {
 }
 async function recoverManualCommand() {
   const id = manualCommandId;
-  if (!id || renderedManualId === id || recoveringManual || activeCommand?.id === id || task || bridge || ticket) return;
+  if (!id || renderedManualId === id || recoveringManual || activeCommand?.id === id || task || archivedSession || ticket) return;
   recoveringManual = true;
   try {
     const reply = await api("command/result",{id});
-    if (id === manualCommandId && !bridge && !ticket && !task && reply.state === "done") {
+    if (id === manualCommandId && !archivedSession && !ticket && !task && reply.state === "done") {
       renderedManualId = id;
       if (request.value === submittedManualDraft) request.value = "";
       submittedManualDraft = null;
@@ -1157,7 +1157,7 @@ async function recoverManualCommand() {
   } catch (err) {
     if (err.status === 409 && manualCommandId === id) {
       rememberManualCommand(null);
-      if (!bridge && !ticket && !task) notice("未能恢复这次手动命令的结果。请先核对工作区，再决定是否重新执行。");
+      if (!archivedSession && !ticket && !task) notice("未能恢复这次手动命令的结果。请先核对工作区，再决定是否重新执行。");
     }
   } finally {recoveringManual = false;}
 }
@@ -1217,8 +1217,10 @@ function handleManualBatch(response, focus = true) {
     setTicket(null); request.value = ""; showResult({results:response.results},focus); controls();
   }
 }
-async function preview() {
-  if (request.disabled || !request.value.trim()) return;
+async function preview(rerun = false) {
+  const localRerun = rerun === true && ready && !localOffline && !task && !ticket && !activeCommand && !manualBatchActive
+    && !archivedSession && (!bridge || historyData.state === "ready");
+  if ((request.disabled && !localRerun) || !request.value.trim()) return;
   task = "preview"; ++generation; controls(); notice(); rememberManualCommand(null); rememberManualQuestion(null); clearManualResult();
   try {
     const next = await api("preview",{text:request.value});
@@ -1237,9 +1239,12 @@ $("prepare-intro").onclick = () => {if (!request.disabled && !request.value) {re
 document.addEventListener("desk:rerun",e => {
   // A local re-run goes through the manual console so the normal review,
   // stop and receipt machinery all apply without a Gemini round trip.
-  if (!ready || task || archivedSession || localOffline) return;
+  if (!ready || task || archivedSession || localOffline || ticket || activeCommand || manualBatchActive || bridge && historyData.state !== "ready") {
+    feedback("请先完成当前操作，再重跑命令"); return;
+  }
+  if (request.value.trim()) {feedback("手动传递中已有草稿，请先处理后再重跑"); return;}
   request.value = e.detail.text;
-  void preview();
+  void preview(true);
 });
 async function resolveTicket(approve) {
   if (!ticket || task || ticket.tool === "ask_user") return;
@@ -1296,6 +1301,7 @@ if ("Notification" in window) {
 document.addEventListener("visibilitychange",() => {if (!document.hidden) void refresh();});
 // Local session controls never revive old transport IDs or approval tickets.
 let archivedSession = null, workspaceRefreshAt = 0, workspaceRefreshing = false;
+let historyViewGeneration = 0, historyPageLoading = false;
 let selectedReferences = [], referenceTimer, referenceMatches = [], referenceIndex = 0, referenceRange = null, referenceGeneration = 0;
 let undoPreview = null;
 function openRecovery(tab = "manual") {
@@ -1355,22 +1361,27 @@ $("workspace-switch").onclick = async () => {
   $("workspace-switch").disabled = true; $("workspace-switch-status").textContent = "正在切换项目…";
   try {
     await api("workspace/switch",{path});
-    archivedSession = null; newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
+    ++historyViewGeneration; archivedSession = null; newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
     clearReferences(); await connect(); closeDialog($("workspace-dialog"));
   } catch (error) {$("workspace-switch-status").textContent = error.message;}
   finally {$("workspace-switch").disabled = false;}
 };
 $("workspace-entry").addEventListener("keydown",event => {
-  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); $("workspace-suggestions").hidden = true; $("workspace-switch").click();}
+  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); clearWorkspaceCompletions(); $("workspace-switch").click();}
 });
 let workspaceCompleteTimer = null, workspaceCompleteGeneration = 0;
+function clearWorkspaceCompletions() {
+  clearTimeout(workspaceCompleteTimer); ++workspaceCompleteGeneration;
+  $("workspace-suggestions").hidden = true; $("workspace-suggestions").replaceChildren();
+}
+$("workspace-dialog").addEventListener("close",clearWorkspaceCompletions);
 $("workspace-entry").addEventListener("input",() => {
-  clearTimeout(workspaceCompleteTimer);
+  clearWorkspaceCompletions();
+  const gen = workspaceCompleteGeneration;
   const prefix = $("workspace-entry").value.trim(), box = $("workspace-suggestions");
-  if (!prefix.startsWith("/") && !prefix.startsWith("~")) {box.hidden = true; box.replaceChildren(); return;}
+  if (!prefix.startsWith("/") && !prefix.startsWith("~") && !/^[A-Za-z]:[\\/]/.test(prefix) && !prefix.startsWith("\\\\")) return;
   workspaceCompleteTimer = setTimeout(async () => {
-    const gen = ++workspaceCompleteGeneration;
     try {
       const reply = await api("workspace/complete",{prefix});
       if (gen !== workspaceCompleteGeneration) return;
@@ -1378,11 +1389,11 @@ $("workspace-entry").addEventListener("input",() => {
       for (const path of reply.completions || []) {
         const item = document.createElement("button");
         item.type = "button"; item.textContent = path; item.setAttribute("role","option");
-        item.onclick = () => {$("workspace-entry").value = path; box.hidden = true; $("workspace-switch").focus();};
+        item.onclick = () => {$("workspace-entry").value = path; clearWorkspaceCompletions(); $("workspace-switch").focus();};
         box.append(item);
       }
       box.hidden = !box.childElementCount;
-    } catch {box.hidden = true;}
+    } catch {if (gen === workspaceCompleteGeneration) box.hidden = true;}
   }, 140);
 },false);
 $("open-checkpoints").onclick = () => {openPanel("checkpoints-dialog"); void refreshWorkspaceViews(true);};
@@ -1390,7 +1401,7 @@ $("new-session").onclick = async () => {
   if ($("new-session").disabled) return;
   if (bridge) await stop();
   if (bridge) return;
-  archivedSession = null; $("return-live").hidden = true;
+  ++historyViewGeneration; archivedSession = null; $("return-live").hidden = true;
   newSessionRequested = true; controls(); openConnection();
 };
 $("guide-connect").onclick = openConnection;
@@ -1473,7 +1484,7 @@ function railButton(label, subtitle, action) {
   button.onclick = action; return button;
 }
 
-let sessionFilter = "", lastSessionList = [], lastCurrentSession = null, renameTarget = null;
+let sessionFilter = "", lastSessionList = [], lastCurrentSession = null, renameTarget = null, renaming = false;
 function renderSessions() {
   const sessions = $("session-list"); sessions.replaceChildren();
   const needle = sessionFilter.toLowerCase();
@@ -1485,7 +1496,13 @@ function renderSessions() {
     const row = document.createElement("div"); row.className = "rail-row";
     const button = railButton(item.title || "项目会话",subtitle,async () => {
       if (current) {await $("return-live").onclick(); closeDrawer(); return;}
-      try {const history = await api("sessions/history",{id:item.id,before:0}); archivedSession = item.id; historyData = {...history,can_send:false,state:"archived"}; $("return-live").hidden = false; $("export-session").hidden = false; $("session-earlier").hidden = history.next_before == null; renderChat(); closeDrawer();}
+      const view = ++historyViewGeneration;
+      try {
+        const history = await api("sessions/history",{id:item.id,before:0});
+        if (view !== historyViewGeneration) return;
+        archivedSession = item.id; historyPageLoading = false; $("session-earlier").disabled = false;
+        historyData = {...history,can_send:false,state:"archived"}; $("return-live").hidden = false; $("export-session").hidden = false; $("session-earlier").hidden = history.next_before == null; renderChat(); closeDrawer();
+      }
       catch (error) {feedback(error.message);}
     });
     button.setAttribute("aria-current",String(item.id === archivedSession));
@@ -1502,7 +1519,7 @@ function renderSessions() {
         if (!await confirmLossDialog({title: "删除这份会话",
           hint: "将删除「" + (item.title || "项目会话") + "」的本机记录，且不能恢复。",
           proceed: "删除", stay: "取消", reopen: null})) return;
-        try {await api("sessions/delete",{id:item.id}); feedback("已删除会话"); await refreshWorkspaceViews(true);}
+        try {await api("sessions/delete",{id:item.id}); if (archivedSession === item.id) await $("return-live").onclick(); feedback("已删除会话"); await refreshWorkspaceViews(true);}
         catch (error) {feedback(error.message);}
       };
       row.append(remove);
@@ -1517,31 +1534,44 @@ function renderSessions() {
 }
 $("session-filter").addEventListener("input",e => {sessionFilter = e.target.value.trim(); renderSessions();});
 async function submitRename() {
-  if (!renameTarget) return;
+  if (!renameTarget || renaming) return;
+  const target = renameTarget;
   const title = $("rename-input").value.trim();
   $("rename-status").textContent = "";
+  renaming = true; $("rename-confirm").disabled = $("rename-cancel").disabled = $("rename-input").disabled = true;
   try {
-    await api("sessions/rename",{id:renameTarget.id,title});
+    await api("sessions/rename",{id:target.id,title});
+    if (archivedSession === target.id && historyData.session) historyData.session.title = title;
     feedback("已重命名会话"); renameTarget = null;
-    closeDialog($("rename-dialog")); await refreshWorkspaceViews(true);
+    await closeDialog($("rename-dialog")); await refreshWorkspaceViews(true);
   } catch (error) {$("rename-status").textContent = error.message;}
+  finally {renaming = false; $("rename-confirm").disabled = $("rename-cancel").disabled = $("rename-input").disabled = false;}
 }
 $("rename-confirm").onclick = () => {void submitRename();};
 $("rename-cancel").onclick = () => {renameTarget = null; closeDialog($("rename-dialog"));};
+$("rename-dialog").addEventListener("cancel",event => {if (renaming) event.preventDefault(); else renameTarget = null;});
 $("rename-input").addEventListener("keydown",e => {
   if (e.key === "Enter" && !e.isComposing && !$("rename-confirm").disabled) {e.preventDefault(); void submitRename();}
 });
 $("export-session").onclick = async () => {
-  if (!archivedSession) return;
-  const lines = [];
-  for (const row of historyData.messages || []) {
-    if (row.role === "user") lines.push("### 我\n\n" + row.text);
-    else if (row.role === "assistant") lines.push("### Gemini\n\n" + row.text);
-    else if (row.role === "tool") lines.push("**工具 " + (row.tool || "") + (row.title ? " · " + row.title : "") + "**"
-      + (row.result ? "\n\n```json\n" + row.result + "\n```" : ""));
-    else if (row.role === "system") lines.push("> " + row.text);
-  }
-  await copyText("# " + (historyData.session?.title || "项目会话") + "\n\n" + lines.join("\n\n---\n\n"));
+  if (!archivedSession || $("export-session").disabled) return;
+  const id = archivedSession, view = historyViewGeneration;
+  $("export-session").disabled = true;
+  try {
+    const history = await api("sessions/history",{id});
+    if (archivedSession !== id || view !== historyViewGeneration) return;
+    const lines = [];
+    if (history.truncated) lines.push("> 本机记录已达到保存上限；以下为实际保留的内容。");
+    for (const row of history.messages || []) {
+      if (row.role === "user") lines.push("### 我\n\n" + row.text);
+      else if (row.role === "assistant") lines.push("### Gemini\n\n" + row.text);
+      else if (row.role === "tool") lines.push("**工具 " + (row.tool || "") + (row.title ? " · " + row.title : "") + "**"
+        + (row.result ? "\n\n```json\n" + row.result + "\n```" : ""));
+      else if (row.role === "system") lines.push("> " + row.text);
+    }
+    await copyText("# " + (history.session?.title || "项目会话") + "\n\n" + lines.join("\n\n---\n\n"));
+  } catch (error) {feedback(error.message);}
+  finally {$("export-session").disabled = false;}
 };
 
 async function refreshWorkspaceViews(force = false) {
@@ -1569,7 +1599,7 @@ async function refreshWorkspaceViews(force = false) {
           };
           row.append(railButton(item.name,item.path,async () => {
             if (!await confirmSwitchLoss()) return;
-            try {await api("workspace/switch",{path:item.path}); archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
+            try {await api("workspace/switch",{path:item.path}); ++historyViewGeneration; archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
             catch (error) {feedback(error.message);}
           }), forget);
           workspaces.append(row);
@@ -1634,16 +1664,20 @@ async function refreshWorkspaceViews(force = false) {
     }
   } finally {workspaceRefreshing = false; controls();}
 }
-$("return-live").onclick = async () => {archivedSession = null; $("return-live").hidden = true; $("export-session").hidden = true; $("session-earlier").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; await refresh();};
+$("return-live").onclick = async () => {++historyViewGeneration; archivedSession = null; historyPageLoading = false; $("session-earlier").disabled = false; $("return-live").hidden = true; $("export-session").hidden = true; $("session-earlier").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; renderChat(); await refresh();};
 $("session-earlier").onclick = async () => {
-  if (!archivedSession || historyData.next_before == null) return;
+  if (!archivedSession || historyData.next_before == null || historyPageLoading) return;
+  const id = archivedSession, view = historyViewGeneration;
+  historyPageLoading = true; $("session-earlier").disabled = true;
   try {
-    const page = await api("sessions/history",{id:archivedSession,before:historyData.next_before});
+    const page = await api("sessions/history",{id,before:historyData.next_before});
+    if (id !== archivedSession || view !== historyViewGeneration) return;
     historyData.messages = [...page.messages, ...historyData.messages];
     historyData.next_before = page.next_before ?? null;
     $("session-earlier").hidden = historyData.next_before == null;
     renderChat();
-  } catch (error) {feedback(error.message);}
+  } catch (error) {if (view === historyViewGeneration) feedback(error.message);}
+  finally {if (view === historyViewGeneration) {historyPageLoading = false; $("session-earlier").disabled = false;}}
 };
 async function undoChange(id) {
   if (archivedSession) {feedback("请先返回当前对话，再撤销修改"); return false;}
@@ -1729,7 +1763,7 @@ $("open-handoff").onclick = () => {void openPanel("handoff-dialog"); void previe
 $("handoff-refresh").onclick = previewHandoff;
 $("handoff-confirm").onclick = async () => {
   $("handoff-confirm").disabled = true;
-  try {await api("handoff/prepare",{next_goal:$("handoff-goal").value}); archivedSession = null; closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
+  try {await api("handoff/prepare",{next_goal:$("handoff-goal").value}); ++historyViewGeneration; archivedSession = null; closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
   catch (error) {$("handoff-status").textContent = error.message;}
   finally {$("handoff-confirm").disabled = false;}
 };

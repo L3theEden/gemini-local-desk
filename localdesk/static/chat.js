@@ -678,6 +678,14 @@ const ChatView = (() => {
       else container.append(el);
       cache.set(m.id,{signature,el});
     }
+    // Older history pages arrive before the cached rows. Insert only rows
+    // which are out of order, retaining existing disclosures and focus.
+    let cursor = container.firstElementChild;
+    for (const message of messages) {
+      const el = cache.get(message.id).el;
+      if (el === cursor) cursor = cursor.nextElementSibling;
+      else container.insertBefore(el,cursor);
+    }
     for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
     let run = [];
     function groupRows() {

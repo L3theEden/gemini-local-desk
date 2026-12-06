@@ -35,6 +35,35 @@ async function main() {
     await page.goto(address); await page.locator('#opening-question:enabled').waitFor();
     await page.locator('.brand img').evaluate(async img=>{await img.decode();if(!img.complete||img.naturalWidth<1)throw new Error('Brand image must render in Chrome');});
     assert.equal(await page.locator('#sidebar textarea').count(),0);
+    // Native path completion only fills the switch field. Windows drive and
+    // UNC paths must reach the server even when Chrome itself runs on Unix.
+    await page.locator('#project-picker').click(); await page.locator('#workspace-dialog').waitFor();
+    await page.locator('#workspace-entry').fill(temporary + path.sep + 'pro');
+    await page.locator('#workspace-suggestions button').filter({hasText:project}).waitFor();
+    await page.locator('#workspace-suggestions button').filter({hasText:project}).click();
+    assert.equal(await page.locator('#workspace-entry').inputValue(),project + path.sep);
+    assert.equal(await page.locator('#workspace').textContent(),'project');
+    let staleRelease, staleStarted;
+    const staleReady = new Promise(resolve=>{staleStarted=resolve;});
+    const staleWait = new Promise(resolve=>{staleRelease=resolve;});
+    await page.route('**/api/workspace/complete',async route=>{
+      const prefix=route.request().postDataJSON().prefix;
+      if (prefix==='/stale/') {staleStarted();await staleWait;}
+      else if (!['C:\\Desk\\pro','\\\\server\\share\\pro'].includes(prefix)) {await route.continue();return;}
+      await route.fulfill({json:{completions:[prefix+'ject'+(prefix.startsWith('/')?'/':'\\')]}});
+    });
+    for (const prefix of ['C:\\Desk\\pro','\\\\server\\share\\pro']) {
+      await page.locator('#workspace-entry').fill(prefix);
+      await page.locator('#workspace-suggestions button').filter({hasText:prefix+'ject'}).waitFor();
+    }
+    await page.locator('#workspace-entry').fill('/stale/');await staleReady;
+    await page.locator('#workspace-entry').fill('relative/path');
+    const staleResponse=page.waitForResponse(response=>response.url().endsWith('/api/workspace/complete'));
+    staleRelease();await staleResponse;await page.waitForTimeout(50);
+    assert(await page.locator('#workspace-suggestions').isHidden(),'An old response must not restore suggestions for a changed input');
+    assert.equal(await page.locator('#workspace-suggestions button').count(),0);
+    await page.unroute('**/api/workspace/complete');
+    await page.locator('#workspace-dialog [data-close-dialog]').click();await page.locator('#workspace-dialog').waitFor({state:'hidden'});
     assert.deepEqual(await page.evaluate(()=>{const pre=document.createElement('pre'); ChatView.detail(pre,'edit','',[{old_start:1,new_start:1,lines:[{kind:'remove',old_lineno:1,text:'icon=😀'},{kind:'add',new_lineno:1,text:'icon=😁'}]}]); return [...pre.querySelectorAll('mark')].map(el=>el.textContent);}),['😀','😁']);
     assert.equal(await page.locator('#task-settings').count(),0);
     await page.locator('#open-recovery').click();

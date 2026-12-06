@@ -109,6 +109,11 @@ class WorkbenchFeatures:
                     self.workspace_store.delete(body["id"])
                 except ValueError as exc:
                     raise RequestError(409, str(exc)) from exc
+                if manual_journal and body["id"] == manual_journal.id:
+                    # A completed manual bridge remains available for its local
+                    # receipt. Retire its writer so a later archive cannot
+                    # recreate the history file that the user just deleted.
+                    manual_journal.archived = True
                 return self._workspace_overview()
             if route == "/api/workspace/suggest":
                 return attachments.suggest(self.engine, body["query"])
@@ -179,29 +184,31 @@ class WorkbenchFeatures:
     def _complete_workspace_path(self, prefix):
         # Read-only directory-name completion for the switch dialog. The
         # switch itself still resolves and validates the final path.
-        if not isinstance(prefix, str) or len(prefix) > 4096 or "\x00" in prefix \
-                or not (prefix.startswith("/") or prefix.startswith("~")):
+        if not isinstance(prefix, str) or len(prefix) > 4096 or "\x00" in prefix:
             return {"completions": []}
-        # os.path.expanduser keeps a trailing slash; Path() would swallow it
-        # and misread "list this directory" as "complete this fragment".
+        # Keep native separators, including Windows drive/UNC paths and a
+        # trailing separator meaning "list this directory". Path() drops it.
         target = os.path.expanduser(prefix)
+        if not os.path.isabs(target):
+            return {"completions": []}
+        separators = tuple(separator for separator in (os.path.sep, os.path.altsep) if separator)
         partial = ""
-        if not target.endswith("/"):
-            target, _, partial = target.rpartition("/")
-            target = target or "/"
+        if not target.endswith(separators):
+            target, partial = os.path.split(target)
+        target = os.path.normpath(target)
         try:
-            entries = sorted(os.scandir(target), key=lambda entry: entry.name)
+            entries = sorted(os.scandir(target), key=lambda entry: (os.path.normcase(entry.name), entry.name))
         except OSError:
             return {"completions": []}
         completions = []
         for entry in entries:
-            if not entry.name.startswith(partial):
+            if not os.path.normcase(entry.name).startswith(os.path.normcase(partial)):
                 continue
             if entry.name.startswith(".") and not partial.startswith("."):
                 continue
             try:
                 if entry.is_dir():
-                    completions.append(entry.path + "/")
+                    completions.append(os.path.join(entry.path, ""))
             except OSError:
                 continue
             if len(completions) >= 8:

@@ -302,7 +302,8 @@ class WorkspaceStore:
                 elif event.get("event") == "renamed":
                     title = event.get("title")
                     if isinstance(title, str) and title.strip():
-                        meta["custom_title"] = _clip(title.replace("\n", " "), 120)
+                        meta["custom_title"] = (title.replace("\r", " ").replace("\n", " ")[:120]
+                                                .encode("utf-8", errors="replace").decode("utf-8"))
                 elif event.get("event") == "archived":
                     meta["archived"] = True
                 elif event.get("event") == "limit":
@@ -392,29 +393,52 @@ class WorkspaceStore:
         identifier = hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
         directory = self.workspace_dir.parent / identifier
         removed = 0
-        if directory.is_dir() and directory != self.workspace_dir:
-            meta = None
+        try:
+            directory_info = directory.lstat()
+        except FileNotFoundError:
+            directory_info = None
+        except OSError:
+            raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
+        if directory_info is not None:
             try:
+                if directory == self.workspace_dir or not _trusted(directory_info, directory=True):
+                    raise ValueError("本地记录目录不安全，已停止移除。")
                 meta = _json(directory / "meta.json")
-            except FileNotFoundError:
-                pass
             except (OSError, ValueError, RecursionError):
                 raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
             # The directory name already pins the exact path string; the stored
             # meta must agree before anything is deleted.
-            if isinstance(meta, dict) and meta.get("path") != path:
+            if not isinstance(meta, dict) or meta.get("path") != path:
                 raise ValueError("本地记录与该项目不匹配，已停止移除。")
             try:
                 sessions = directory / "sessions"
-                if sessions.is_dir() and not sessions.is_symlink():
-                    for entry in sessions.iterdir():
-                        if entry.is_file() and not entry.is_symlink():
-                            entry.unlink(missing_ok=True)
-                            removed += 1
-                    sessions.rmdir()
+                # Validate the complete deletion set before removing anything.
+                # Never follow linked directories or remove unknown contents.
+                planned = []
+                directories = [(directory, directory_info)]
                 for entry in directory.iterdir():
-                    if entry.is_file() and not entry.is_symlink():
-                        entry.unlink(missing_ok=True)
+                    info = entry.lstat()
+                    if entry.name == "sessions" and _trusted(info, directory=True):
+                        directories.append((entry, info))
+                        for record in entry.iterdir():
+                            record_info = record.lstat()
+                            if record.suffix != ".jsonl" or not _ID.fullmatch(record.stem) or not _trusted(record_info):
+                                raise ValueError("会话目录含有异常记录，已停止移除。")
+                            planned.append((record, record_info))
+                    elif entry.name == "meta.json" and _trusted(info):
+                        planned.append((entry, info))
+                    else:
+                        raise ValueError("本地记录目录含有未知或不安全的内容，已停止移除。")
+                for entry, before in directories + planned:
+                    current = entry.lstat()
+                    if (not _trusted(current, directory=stat.S_ISDIR(before.st_mode))
+                            or not os.path.samestat(before, current)):
+                        raise ValueError("本地记录已变化，已停止移除。")
+                for entry, _ in planned:
+                    entry.unlink()
+                    removed += entry.parent == sessions
+                if len(directories) > 1:
+                    sessions.rmdir()
                 directory.rmdir()
             except OSError:
                 self.warning = _WARNING
@@ -440,8 +464,10 @@ class WorkspaceStore:
             return payload
         if type(before) is not int or before < 0:
             raise ValueError("分页参数无效。")
-        start = max(0, len(messages) - before - 80)
-        end = max(start, len(messages) - before)
+        # Zero opens the newest window. Later cursors are exclusive message
+        # indices, so appending newer rows cannot shift an older page.
+        end = len(messages) if before == 0 else min(before, len(messages))
+        start = max(0, end - 80)
         payload["messages"] = messages[start:end]
         payload["next_before"] = start if start > 0 else None
         return payload
@@ -455,9 +481,10 @@ class WorkspaceStore:
         title = title.strip() if isinstance(title, str) else ""
         if not title or len(title) > 120:
             raise ValueError("会话标题应为 1 至 120 个字符。")
+        title = title.replace("\r", " ").replace("\n", " ").encode("utf-8", errors="replace").decode("utf-8")
         self._ensure()
         path = self._session_path(identifier)
-        event = {"event": "renamed", "title": _clip(title.replace("\n", " "), 120), "updated_at": time.time()}
+        event = {"event": "renamed", "title": title, "updated_at": time.time()}
         raw = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         try:
             before = path.lstat()
@@ -474,6 +501,8 @@ class WorkspaceStore:
                 current = os.fstat(stream.fileno())
                 if not _trusted(current) or not os.path.samestat(before, current):
                     raise ValueError("本机会话文件已变化。")
+                if current.st_size + len(raw) > MAX_SESSION_BYTES - _ARCHIVE_RESERVE:
+                    raise ValueError("会话记录已接近 2 MiB 上限，无法重命名；原记录已保留。")
                 stream.write(raw)
         except OSError:
             self.warning = _WARNING

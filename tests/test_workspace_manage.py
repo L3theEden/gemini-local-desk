@@ -1,6 +1,7 @@
 """Session, workspace-record and manual-batch journaling management."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,7 +65,7 @@ class WorkspaceManageTests(unittest.TestCase):
         # The live workspace refuses removal, and a mismatched record never deletes.
         self.assertRaisesRegex(RequestError, "当前项目", self.api, "workspaces/forget", path=str(self.root))
         decoy = self.state / "workspaces" / hashlib.sha256(os.fsencode(str(self.base / "decoy"))).hexdigest()[:24]
-        decoy.mkdir(parents=True)
+        decoy.mkdir(parents=True, mode=0o700)
         (decoy / "meta.json").write_bytes(b'{"path": "/somewhere/else"}')
         (decoy / "meta.json").chmod(0o600)
         self.assertRaisesRegex(RequestError, "不匹配", self.api, "workspaces/forget", path=str(self.base / "decoy"))
@@ -120,7 +121,7 @@ class WorkspaceManageTests(unittest.TestCase):
         names = [Path(item).name for item in listed]
         for expected in ("project", "gone", "state"):
             self.assertIn(expected, names)
-        self.assertTrue(all(item.endswith("/") and item.startswith(base) for item in listed))
+        self.assertTrue(all(item.endswith(os.sep) and item.startswith(base) for item in listed))
         (self.base / "plain.txt").write_text("x", encoding="utf-8")
         self.assertNotIn("plain.txt", [Path(item).name for item in
                                        self.api("workspace/complete", prefix=base + "/")["completions"]])
