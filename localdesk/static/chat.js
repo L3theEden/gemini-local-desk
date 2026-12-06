@@ -157,8 +157,11 @@ const ChatView = (() => {
         const block = node("div","code-block"), pre = node("pre"), body = [];
         const marker = fence[1] || fence[3], closing = new RegExp("^" + marker[0] + "{" + marker.length + ",}$");
         while (++i < lines.length && !closing.test(lines[i].trim())) body.push(lines[i]);
-        block.append(node("header","",(fence[2] || fence[4] || "").trim() || "代码"));
-        pre.append(node("code","",body.join("\n"))); block.append(pre); parent.append(block);
+        const codeText = body.join("\n");
+        const header = node("header");
+        header.append(node("span","",(fence[2] || fence[4] || "").trim() || "代码"), copyButton(codeText,"复制代码"));
+        block.append(header);
+        pre.append(node("code","",codeText)); block.append(pre); parent.append(block);
         continue;
       }
       const table = markdownTable(lines,i);
