@@ -450,8 +450,8 @@ function controls() {
   gitHelp.dataset.level = gitPolicy;
   gitHelp.textContent = {
     off:"关闭 Git 专项放行；已信任的精确命令仍按白名单处理。",
-    read:"仅自动放行只读检查（如 status、diff、log），写入与远端操作仍需审批；精确白名单另行生效。",
-    write:"允许修改仓库状态、提交与推送远端，请审慎使用。重启或切换项目后重置。"
+    read:"仅自动放行只读检查（如 status、diff、log），拦截越界读取与写入远端操作；精确白名单另行生效。",
+    write:"放开全部常用 Git 写入与远端操作（含提交、变基、推送及仓库钩子），请审慎使用。重启或切换项目后重置。"
   }[gitPolicy];
   const gitLock = $("git-policy-lock-hint");
   gitLock.hidden = automatic;

@@ -180,6 +180,10 @@ class DeskAllowlistTests(unittest.TestCase):
                 "git branch new-feature",
                 "git branch -D main",
                 "git diff --output=out.patch",
+                "git diff --no-index /dev/null .env",
+                "git grep --no-index secret .env",
+                "git config list --file /etc/passwd",
+                "git log --ext-diff -n 1",
             )):
                 key = f"git-write-blocked-{idx}"
                 with self.subTest(command=write_cmd):

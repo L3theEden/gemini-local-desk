@@ -72,6 +72,11 @@ def _segments(text, *, windows):
 
 def _config_lookup(args):
     if args and args[0] in {"get", "list"}:
+        for arg in args[1:]:
+            if arg == "--":
+                break
+            if arg.startswith("-") and arg.split("=", 1)[0] not in _CONFIG_READ_OPTIONS:
+                return False
         return True
     actions = 0
     for arg in args:
@@ -79,7 +84,7 @@ def _config_lookup(args):
             break
         if arg in _CONFIG_READ_ACTIONS:
             actions += 1
-        elif arg.startswith("-") and arg not in _CONFIG_READ_OPTIONS:
+        elif arg.startswith("-") and arg.split("=", 1)[0] not in _CONFIG_READ_OPTIONS:
             return False
     return actions == 1
 
@@ -135,10 +140,12 @@ def _check_subcommand(name, args, *, mode="write"):
             return
         if name not in _READ_SUBCOMMANDS:
             raise ValueError(_WRITE_REVIEW)
-        if name in {"diff", "log", "show", "shortlog"} and _has_exec_option(
-                args, "--output", "o" if name == "diff" else ""):
+        if name in {"diff", "log", "show", "shortlog"} and (
+                _has_exec_option(args, "--output", "o" if name == "diff" else "")
+                or _has_exec_option(args, "--ext-diff", "")
+                or _has_exec_option(args, "--textconv", "")):
             raise ValueError(_WRITE_REVIEW)
-        if name == "diff" and _has_exec_option(args, "--ext-diff", ""):
+        if name in {"diff", "grep"} and _has_exec_option(args, "--no-index", ""):
             raise ValueError(_WRITE_REVIEW)
         if name == "branch" and not _is_read_only_branch(args):
             raise ValueError(_WRITE_REVIEW)
