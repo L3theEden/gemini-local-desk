@@ -71,13 +71,15 @@ const ChatView = (() => {
   }
   // Parse a deliberately small Markdown subset; every fragment goes through textContent.
   function inline(parent, text) {
-    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]{1,200}\]\(https?:\/\/[^\s)<>]{1,2048}\))/g;
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]{1,200}\]\(https?:\/\/[^\s)<>]{1,2048}\))/g;
     let last = 0;
     for (const match of text.matchAll(re)) {
       parent.append(text.slice(last,match.index));
       const token = match[0];
       if (token[0] === "`") parent.append(node("code","",token.slice(1,-1)));
       else if (token.startsWith("**")) parent.append(node("strong","",token.slice(2,-2)));
+      else if (token.startsWith("~~")) parent.append(node("del","",token.slice(2,-2)));
+      else if (token[0] === "*") parent.append(node("em","",token.slice(1,-1)));
       else {
         const split = token.indexOf("](");
         const link = node("a","",token.slice(1,split));
@@ -178,6 +180,9 @@ const ChatView = (() => {
         flush();
         const el = node(heading ? "h" + Math.min(heading[1].length+1,4) : "blockquote");
         inline(el,heading ? heading[2] : line.slice(2)); parent.append(el);
+      } else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+        flush();
+        parent.append(node("hr"));
       } else if (line.trim()) paragraph.push(line);
       else flush();
     }

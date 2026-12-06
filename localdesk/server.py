@@ -132,6 +132,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                                   ("/chat.js", "chat.js", "text/javascript"),
                                   ("/pairing.js", "pairing.js", "text/javascript"),
                                   ("/questions.js", "questions.js", "text/javascript"),
+                                  ("/stream.js", "stream.js", "text/javascript"),
                                   ("/brand.png", "brand.png", "image/png"),
                                   ("/style.css", "style.css", "text/css")):
             self.assets[route] = (static.joinpath(name).read_bytes(), mime if mime == "image/png" else mime + "; charset=utf-8")

@@ -39,7 +39,7 @@ const apiOperations = new Set([
   "sessions/rename","sessions/delete","workspace/suggest","handoff/preview","handoff/prepare",
   "checkpoints","checkpoints/undo","checkpoints/undo_all"
 ]);
-const workbenchScripts = new Set(["/app.js","/chat.js","/pairing.js","/questions.js"]);
+const workbenchScripts = new Set(["/app.js","/chat.js","/pairing.js","/questions.js","/stream.js"]);
 let workbenchVersion = null, extensionReady = null;
 
 function browserEvent(code, operation, status, position) {
@@ -1887,9 +1887,15 @@ if (conversationBar) {
 }
 
 bindDialogDismissal();
-let pollTimer = null, sseConnected = false, sseController = null, sseRetryTimer = null, sseRefreshTimer = null;
+let pollTimer = null;
+const eventStream = createEventStream({
+  getToken: () => token,
+  onEvent: () => { if (ready) void refresh(); },
+  onStatusChange: () => { scheduleRefresh(); }
+});
 function scheduleRefresh() {
   clearTimeout(pollTimer);
+  const sseConnected = eventStream.isConnected();
   const delay = activeCommand ? (sseConnected ? 900 : 450)
     : (sseConnected ? (document.hidden && !bridge ? 12000 : 5000)
       : (document.hidden && !bridge ? 4000 : 1200));
@@ -1898,54 +1904,6 @@ function scheduleRefresh() {
     finally {scheduleRefresh();}
   }, delay);
 }
-function triggerSseRefresh() {
-  if (sseRefreshTimer) return;
-  sseRefreshTimer = setTimeout(() => {
-    sseRefreshTimer = null;
-    if (ready) void refresh();
-  }, 100);
-}
-async function startEventStream(backoff = 3000) {
-  if (!token || sseController) return;
-  const controller = sseController = new AbortController();
-  try {
-    const response = await fetch("/api/events", {
-      method: "GET",
-      headers: {"X-Desk-Token": token},
-      cache: "no-store",
-      signal: controller.signal
-    });
-    if (!response.ok || !response.body) throw new Error("SSE unavailable");
-    sseConnected = true;
-    backoff = 3000;
-    scheduleRefresh();
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, {stream: true});
-      if (buffer.includes("\n\n")) {
-        const chunks = buffer.split("\n\n");
-        buffer = chunks.pop() || "";
-        if (chunks.some(chunk => chunk.includes("data:"))) triggerSseRefresh();
-      }
-    }
-  } catch { /* Adaptive polling continues seamlessly while SSE reconnects. */ }
-  finally {
-    if (sseController === controller) sseController = null;
-    sseConnected = false;
-    scheduleRefresh();
-    if (token && !sseRetryTimer) {
-      sseRetryTimer = setTimeout(() => {
-        sseRetryTimer = null;
-        void startEventStream(Math.min(backoff * 2, 15000));
-      }, backoff);
-    }
-  }
-}
-window.addEventListener("pagehide", () => { sseController?.abort(); });
 document.addEventListener("visibilitychange",() => {if (!document.hidden) {scheduleRefresh(); if (ready) void refresh();}});
 scheduleRefresh();
-void connect().then(() => {if (ready) void startEventStream();});
+void connect().then(() => {if (ready) void eventStream.start();});

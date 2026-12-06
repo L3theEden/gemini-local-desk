@@ -15,7 +15,7 @@ from .routes import OPERATIONS
 MAX_EVENTS = 256
 MAX_BROWSER_EVENTS = 48
 MAX_DIAGNOSTICS_BODY = 16 * 1024
-_SCRIPTS = ("app.js", "chat.js", "pairing.js", "questions.js")
+_SCRIPTS = ("app.js", "chat.js", "pairing.js", "questions.js", "stream.js")
 _TOOLS = frozenset({"ask_user", "context", "list", "read", "search",
                     "mkdir", "edit", "write", "move", "remove", "undo", "command", "run", "tool_help", "batch"})
 _ERROR_CATEGORIES = ((FileNotFoundError, "not_found"), (PermissionError, "permission_denied"),
