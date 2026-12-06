@@ -142,10 +142,16 @@ class CheckpointTests(unittest.TestCase):
 
     def test_empty_snapshots_count_toward_capacity(self):
         self.engine._checkpoints.budget = 700
-        self.execute("write", path="a", content="")
+        first = self.execute("write", path="a", content="")
         with self.assertRaisesRegex(ValueError, "快照预算"):
             self.execute("write", path="b", content="")
         self.assertFalse((self.root / "b").exists())
+        # Undoing releases stored memory and active count so later edits can proceed.
+        self.undo(first)
+        self.assertEqual(self.engine.checkpoint_usage()["used_bytes"], 0)
+        self.assertEqual(self.engine.checkpoint_usage()["count"], 0)
+        self.execute("write", path="b", content="")
+        self.assertTrue((self.root / "b").exists())
 
     def test_diff_hunks_include_true_line_numbers(self):
         target = self.root / "many.txt"

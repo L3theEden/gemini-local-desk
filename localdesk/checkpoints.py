@@ -30,6 +30,7 @@ class Checkpoint:
     after: dict
     created_dirs: tuple = ()
     undone: bool = False
+    cost: int = 0
 
 
 def line_stats(before, after):
@@ -84,15 +85,16 @@ class Checkpoints:
         cost = sum(len(state.data or b"") for states in (before, after) for state in states.values())
         # Empty files still consume record, path and fingerprint memory.
         cost += 256 + sum(256 + len(path.encode("utf-8")) for path in before)
-        if len(self.records) >= MAX_CHECKPOINTS:
-            raise ValueError("本会话已达到 1024 项文件快照上限，请新建会话后继续修改。")
+        active = sum(1 for cp in self.records.values() if not cp.undone)
+        if active >= MAX_CHECKPOINTS:
+            raise ValueError("当前工作区已达到 1024 项活动文件快照上限，请撤销旧快照或重启工作台后继续修改。")
         if self.used + cost > self.budget:
-            raise ValueError("本会话的 32 MiB 撤销快照预算已用完，请新建会话后继续修改。")
+            raise ValueError("当前工作区的 32 MiB 撤销快照预算已用完，请撤销旧快照或重启工作台后继续修改。")
         return cost
 
     def record(self, tool, before, after, created_dirs=()):
         cost = self.require_space(before, after)
-        checkpoint = Checkpoint(secrets.token_urlsafe(18), tool, before, after, tuple(created_dirs))
+        checkpoint = Checkpoint(secrets.token_urlsafe(18), tool, before, after, tuple(created_dirs), cost=cost)
         self.records[checkpoint.id] = checkpoint
         self.used += cost
         for path, state in before.items():
@@ -107,6 +109,11 @@ class Checkpoints:
 
     def reverted(self, checkpoint, actual):
         checkpoint.undone = True
+        self.used = max(0, self.used - checkpoint.cost)
+        checkpoint.cost = 0
+        # Retain path keys for overview/timeline display while releasing stored file buffers.
+        checkpoint.before = {path: None for path in checkpoint.before}
+        checkpoint.after = {}
         self.head.update(actual)
         # Restoring bytes publishes a new inode. Earlier steps in a reverse
         # rollback chain must compare against that verified restored identity.
@@ -118,14 +125,21 @@ class Checkpoints:
                 if expected and expected.data == restored.data and expected.mode == restored.mode:
                     prior.after[path] = restored
 
+    def reset(self):
+        self.used = 0
+        self.records.clear()
+        self.baseline.clear()
+        self.head.clear()
+
     def overview(self):
         return [{"id": cp.id, "checkpoint_id": cp.id, "tool": cp.tool,
                  "paths": list(cp.before), "undone": cp.undone}
                 for cp in self.records.values()]
 
     def usage(self):
+        active = sum(1 for cp in self.records.values() if not cp.undone)
         return {"used_bytes": self.used, "budget_bytes": self.budget,
-                "count": len(self.records), "max_count": MAX_CHECKPOINTS}
+                "count": active, "max_count": MAX_CHECKPOINTS}
 
     def changed_files(self):
         result = []

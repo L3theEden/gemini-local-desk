@@ -35,7 +35,8 @@ const apiOperations = new Set([
   "bridge/classify","bridge/request","bridge/status","bridge/ack","bridge/delivered",
   "bridge/answer","bridge/activity","command/result","command/stop","questions/pending",
   "questions/submit","exports/source","exports/markdown","diagnostics/export","diagnostics/event",
-  "workspaces","workspace/switch","sessions/history","workspace/suggest","handoff/preview","handoff/prepare",
+  "workspaces","workspaces/forget","workspace/switch","workspace/complete","sessions/history",
+  "sessions/rename","sessions/delete","workspace/suggest","handoff/preview","handoff/prepare",
   "checkpoints","checkpoints/undo","checkpoints/undo_all"
 ]);
 const workbenchScripts = new Set(["/app.js","/chat.js","/pairing.js","/questions.js"]);
@@ -1659,9 +1660,11 @@ $("export-session").onclick = async () => {
 
 async function refreshWorkspaceViews(force = false) {
   if (!ready || workspaceRefreshing || !force && Date.now() < workspaceRefreshAt) return;
+  const workspaceRevision = allowlistWorkspaceRevision;
   workspaceRefreshing = true; workspaceRefreshAt = Date.now() + 4000;
   const results = await Promise.allSettled([api("workspaces"),api("checkpoints")]);
   try {
+    if (workspaceRevision !== allowlistWorkspaceRevision) return;
     if (results[0].status === "fulfilled") {
       const info = results[0].value, workspaces = $("recent-workspaces"), sessions = $("session-list");
       const signature = JSON.stringify(info);
@@ -1835,7 +1838,7 @@ field.addEventListener("keydown",event => {
   else if (["Enter","Tab"].includes(event.key)) {event.preventDefault(); event.stopImmediatePropagation(); chooseReference(referenceIndex);}
   else if (event.key === "Escape") {event.preventDefault(); closeReferences();}
 },true);
-function outgoingReferences(text) {return [...new Set([...selectedReferences,...[...text.matchAll(/(?:^|\s)@([^\s@]+)/g)].map(match => match[1])])];}
+function outgoingReferences() {return [...new Set(selectedReferences)];}
 function clearReferences() {selectedReferences = []; renderReferences(); closeReferences();}
 async function previewHandoff() {
   $("handoff-status").textContent = "正在核对本机会话…";

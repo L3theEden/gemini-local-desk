@@ -164,6 +164,20 @@ class V2ApprovalTests(unittest.TestCase):
         self.api("chat/send", bridge=self.bridge, id="followup-two", text=raw)
         self.assertEqual(self.peer("status")["outbound"]["text"], raw)
 
+    def test_undo_releases_checkpoint_budget_and_decorators_send_cleanly(self):
+        self.api("policy", mode="write")
+        changed = self.apply("write", path="note.txt", content="hello")
+        self.ready()
+        self.assertGreater(self.api("checkpoints")["usage"]["used_bytes"], 0)
+        # Code annotations like @dataclass or @Override must not be rejected as file mentions.
+        self.api("chat/send", bridge=self.bridge, id="decorator-msg", text="给 User 类加上 @dataclass 和 @Override 说明")
+        self.assertEqual(self.peer("status")["outbound"]["text"], "给 User 类加上 @dataclass 和 @Override 说明")
+        self.peer("delivered", id="decorator-msg")
+        self.peer("answer", id="decorator-msg", text="好的。")
+        self.api("checkpoints/undo", id=changed["checkpoint_id"])
+        self.assertEqual(self.api("checkpoints")["usage"]["used_bytes"], 0)
+        self.assertEqual(self.api("checkpoints")["usage"]["count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

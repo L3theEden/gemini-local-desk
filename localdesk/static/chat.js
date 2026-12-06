@@ -628,9 +628,10 @@ const ChatView = (() => {
     const container = document.getElementById("messages");
     if (scope !== bridge?.id) { cache.clear(); container.replaceChildren(); scope = bridge?.id; choices = loadChoices(scope); }
     const currentIds = new Set();
-    const groups = [...container.querySelectorAll(":scope > .readonly-group")];
-    const openGroups = new Set(groups.filter(group => group.open).map(group => group.dataset.groupKey));
-    for (const group of groups) {for (const row of [...group.querySelector(".readonly-items").children]) container.insertBefore(row,group); group.remove();}
+    const existingGroups = new Map();
+    for (const group of container.querySelectorAll(":scope > .readonly-group")) {
+      existingGroups.set(group.dataset.groupKey, group);
+    }
     for (const m of messages) {
       currentIds.add(m.id);
       const signature = JSON.stringify(m);
@@ -678,29 +679,61 @@ const ChatView = (() => {
       else container.append(el);
       cache.set(m.id,{signature,el});
     }
-    // Older history pages arrive before the cached rows. Insert only rows
-    // which are out of order, retaining existing disclosures and focus.
-    let cursor = container.firstElementChild;
-    for (const message of messages) {
-      const el = cache.get(message.id).el;
-      if (el === cursor) cursor = cursor.nextElementSibling;
-      else container.insertBefore(el,cursor);
-    }
     for (const [id,entry] of cache) if (!currentIds.has(id)) { entry.el.remove(); cache.delete(id); delete choices[id]; }
+    const isReadonlyRow = el => el.dataset.role === "tool" && el.dataset.state === "executed" &&
+      ["context","list","read","search","tool_help"].includes(el.dataset.tool) && !el.querySelector("[data-request-error=true]");
+    const slots = [];
     let run = [];
-    function groupRows() {
-      if (run.length >= 2) {
-        const group = node("details","readonly-group"), summary = node("summary"), items = node("div","readonly-items");
-        group.dataset.groupKey = run[0].dataset.messageId; group.open = choices[group.dataset.groupKey]?.group ?? openGroups.has(group.dataset.groupKey);
-        summary.append(icon("check"),`已探索 ${run.length} 项项目资料`); group.append(summary,items); container.insertBefore(group,run[0]); items.append(...run);
-      }
+    const flushRun = () => {
+      if (run.length >= 2) slots.push({type:"group",key:run[0].dataset.messageId,els:run});
+      else for (const el of run) slots.push({type:"row",el});
       run = [];
+    };
+    for (const m of messages) {
+      const el = cache.get(m.id).el;
+      if (isReadonlyRow(el)) run.push(el);
+      else { flushRun(); slots.push({type:"row",el}); }
     }
-    for (const row of [...container.children]) {
-      if (row.dataset.role === "tool" && row.dataset.state === "executed" && ["context","list","read","search","tool_help"].includes(row.dataset.tool) && !row.querySelector("[data-request-error=true]")) run.push(row);
-      else groupRows();
+    flushRun();
+    const activeGroupKeys = new Set();
+    const desiredTop = [];
+    for (const slot of slots) {
+      if (slot.type === "row") {
+        desiredTop.push(slot.el);
+      } else {
+        activeGroupKeys.add(slot.key);
+        let group = existingGroups.get(slot.key), items;
+        if (!group) {
+          group = node("details","readonly-group");
+          group.dataset.groupKey = slot.key;
+          group.open = choices[slot.key]?.group ?? false;
+          const summary = node("summary");
+          items = node("div","readonly-items");
+          group.append(summary,items);
+        } else {
+          items = group.querySelector(".readonly-items");
+          if (choices[slot.key]?.group !== undefined) group.open = choices[slot.key].group;
+        }
+        const label = `已探索 ${slot.els.length} 项项目资料`;
+        if (group.dataset.count !== String(slot.els.length)) {
+          group.dataset.count = String(slot.els.length);
+          const summary = group.querySelector(":scope > summary");
+          summary.replaceChildren(icon("check"),label);
+        }
+        let itemCursor = items.firstElementChild;
+        for (const el of slot.els) {
+          if (el === itemCursor) itemCursor = itemCursor.nextElementSibling;
+          else items.insertBefore(el,itemCursor);
+        }
+        desiredTop.push(group);
+      }
     }
-    groupRows();
+    let cursor = container.firstElementChild;
+    for (const top of desiredTop) {
+      if (top === cursor) cursor = cursor.nextElementSibling;
+      else container.insertBefore(top,cursor);
+    }
+    for (const [key,group] of existingGroups) if (!activeGroupKeys.has(key)) group.remove();
   }
   document.querySelectorAll("[data-icon]").forEach(el => el.prepend(icon(el.dataset.icon)));
   return {render, detail, reviewText, directoryView, discoveryView, commandStatus, commandView, clipboardContent};

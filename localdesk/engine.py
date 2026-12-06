@@ -841,6 +841,10 @@ class Engine:
         with self._write_lock:
             return self._checkpoints.usage()
 
+    def reset_checkpoints(self):
+        with self._write_lock:
+            self._checkpoints.reset()
+
     def preview_undo(self, checkpoint_id):
         with self._write_lock:
             cp = self._checkpoints.get(checkpoint_id)
