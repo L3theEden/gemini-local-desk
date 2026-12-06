@@ -80,6 +80,12 @@ class ExactEditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.preview("old", "new", "new.md")
         self.assertFalse((self.root / "new.md").exists())
+        # Diagnostic error includes occurrence count and line numbers for faster model recovery.
+        with self.assertRaisesRegex(ValueError, r"出现 2 次.*第 2、3 行"):
+            self.preview("spot", "here")
+        self.file.write_text("alpha\nbeta = 1\ngamma\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"第 2 行附近"):
+            self.preview("beta = 1\nmissing_line", "beta = 2\n")
 
     def test_input_and_result_byte_limits(self):
         self.file.write_bytes(b"a" * (MAX_FILE - 1) + b"!")

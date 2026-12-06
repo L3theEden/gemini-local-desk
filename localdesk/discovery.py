@@ -91,6 +91,29 @@ def _from_makefile(text):
     return candidates
 
 
+def _from_justfile(text):
+    candidates = []
+    for line in text.splitlines():
+        match = _MAKE_TARGET.match(line)
+        if not match:
+            continue
+        target = match.group(1)
+        if target.startswith((".", "_")):
+            continue
+        candidates.append((f"just {target}", _clean_alias(f"Just: {target}")))
+        if len(candidates) >= 8:
+            break
+    return candidates
+
+
+def _from_cargo_toml(_text):
+    return [("cargo test", "Cargo 测试"), ("cargo check", "Cargo 检查")]
+
+
+def _from_go_mod(_text):
+    return [("go test ./...", "Go 测试")]
+
+
 def discover_project_commands(engine):
     """Return safe, unbound candidate rules resolvable on the local host."""
     raw_candidates = []
@@ -122,6 +145,15 @@ def discover_project_commands(engine):
     makefile = read_optional("Makefile")
     if makefile:
         raw_candidates.extend(_from_makefile(makefile))
+    justfile = read_optional("justfile") or read_optional("Justfile")
+    if justfile:
+        raw_candidates.extend(_from_justfile(justfile))
+    cargo_toml = read_optional("Cargo.toml")
+    if cargo_toml:
+        raw_candidates.extend(_from_cargo_toml(cargo_toml))
+    go_mod = read_optional("go.mod")
+    if go_mod:
+        raw_candidates.extend(_from_go_mod(go_mod))
 
     seen = set()
     discovered = []

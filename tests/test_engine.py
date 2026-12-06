@@ -218,6 +218,13 @@ class EngineTests(unittest.TestCase):
         for name in (".env", "credentials.json", "token.key", "ok.md"):
             (self.root / name).touch()
         self.assertEqual(self.execute("list")["entries"], [{"name": "ok.md", "type": "file"}])
+        # Common engineering dotfiles/dotdirs are editable while secret names stay blocked everywhere.
+        self.execute("write", path=".github/workflows/ci.yml", content="name: CI\n")
+        self.execute("write", path=".gitignore", content="coverage/\n")
+        self.assertEqual(self.execute("read", path=".github/workflows/ci.yml")["text"], "name: CI\n")
+        for blocked in (".github/.env", ".vscode/secrets.json", ".ssh/config", ".git/HEAD"):
+            with self.subTest(blocked=blocked), self.assertRaises(ValueError):
+                self.preview("write", path=blocked, content="nope")
 
     def test_page_byte_budget_resumes_at_complete_line(self):
         text = "abcde\n" * 4

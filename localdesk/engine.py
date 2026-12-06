@@ -31,7 +31,7 @@ from .allowlist import literal_argv
 from .git_command import git_commands
 from .tool_contract import EDIT_ITEM, READ_BYTES, READ_LINES, TOOL_ARGS
 
-MAX_FILE = 128 * 1024
+MAX_FILE = 512 * 1024
 MAX_READ = 32 * 1024
 MAX_RANGE_FILE = 8 * 1024 * 1024
 MAX_OUTPUT = 32 * 1024
@@ -40,19 +40,33 @@ TASK_TIMEOUT = 30
 MAX_COMMAND_TIMEOUT = 600
 MAX_ENTRIES = 200
 MAX_SCAN = 4000
-# Dotfiles and these common key/credential names are excluded at every depth.
+# Dotfiles and these common key/credential names are excluded at every depth,
+# except an explicit allowlist of common non-secret engineering config entries.
 PRIVATE_NAMES = (
     "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*",
     "id_ed25519*", "id_ecdsa*", "id_dsa*", "credentials*", "secrets", "secrets.*",
     "service-account*.json", "service_account*.json",
 )
+SAFE_DOT_NAMES = frozenset({
+    ".github", ".gitignore", ".gitattributes", ".editorconfig", ".dockerignore",
+    ".nvmrc", ".node-version", ".python-version", ".ruby-version", ".tool-versions",
+    ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.mjs", ".eslintrc.json",
+    ".eslintrc.yml", ".eslintrc.yaml", ".eslintignore",
+    ".prettierrc", ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs",
+    ".prettierrc.json", ".prettierrc.yml", ".prettierrc.yaml", ".prettierignore",
+    ".stylelintrc", ".stylelintrc.json", ".babelrc", ".browserslistrc",
+    ".flake8", ".pylintrc", ".pre-commit-config.yaml", ".vscode",
+})
 DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\.|$)", re.I)
 DOS_ALIAS = re.compile(r"~[1-9][0-9]*(?:\.[^.]{0,3})?$")
 POSIX = os.name == "posix"
 
 
 def _private(name):
-    return name.startswith(".") or any(fnmatch.fnmatchcase(name.casefold(), p) for p in PRIVATE_NAMES)
+    folded = name.casefold()
+    if any(fnmatch.fnmatchcase(folded, p) for p in PRIVATE_NAMES):
+        return True
+    return name.startswith(".") and folded not in SAFE_DOT_NAMES
 
 
 def _invalid_name(name):
@@ -128,8 +142,6 @@ def _read_file(base, fd, name, *, max_bytes=MAX_FILE, revision=None):
     with _open_regular_file(base, fd, name, revision) as (stream, first):
         if first.st_size > max_bytes:
             raise ValueError(f"仅支持 {max_bytes // 1024} KiB 以内的 UTF-8 文本。")
-        if first.st_size > max_bytes:
-            raise ValueError("文件已变化，请重新预览。")
         data = stream.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError("文件已变化，请重新预览。")
@@ -153,15 +165,29 @@ def _integer(value, low, high, field):
 
 
 def _bounded_text(value, field):
+    limit_kib = MAX_FILE // 1024
     if not isinstance(value, str) or "\x00" in value or len(value) > MAX_FILE:
-        raise ValueError(f"{field} 必须是 128 KiB 以内的 UTF-8 文本。")
+        raise ValueError(f"{field} 必须是 {limit_kib} KiB 以内的 UTF-8 文本。")
     try:
         size = len(value.encode("utf-8"))
     except UnicodeEncodeError as exc:
         raise ValueError(f"{field} 含有无效的 Unicode 字符。") from exc
     if size > MAX_FILE:
-        raise ValueError(f"{field} 必须是 128 KiB 以内的 UTF-8 文本。")
+        raise ValueError(f"{field} 必须是 {limit_kib} KiB 以内的 UTF-8 文本。")
     return value
+
+
+def _match_lines(before, needle, limit=5):
+    lines = []
+    pos = before.find(needle)
+    count = 0
+    step = max(1, len(needle))
+    while pos >= 0:
+        count += 1
+        if len(lines) < limit:
+            lines.append(before.count("\n", 0, pos) + 1)
+        pos = before.find(needle, pos + step)
+    return count, lines
 
 
 def _edit_content(before, edits):
@@ -186,9 +212,19 @@ def _edit_content(before, edits):
             raise ValueError(f"第 {index} 处新旧片段相同，没有改动。")
         first = before.find(old)
         if first < 0:
-            raise ValueError(f"第 {index} 处找不到 old_text，请重新读取并核对原文。")
+            lead = next((line.strip() for line in old.splitlines() if len(line.strip()) >= 4), "")
+            hint = ""
+            if lead:
+                _, near = _match_lines(before, lead, limit=3)
+                if near:
+                    hint = f"（首行片段出现在第 {'、'.join(map(str, near))} 行附近）"
+            raise ValueError(f"第 {index} 处找不到 old_text{hint}，请重新读取并核对原文。")
         if before.find(old, first + 1) >= 0:
-            raise ValueError(f"第 {index} 处 old_text 出现多次，请补充可区分位置的上下文。")
+            count, lines = _match_lines(before, old, limit=5)
+            suffix = " 等" if count > len(lines) else ""
+            raise ValueError(
+                f"第 {index} 处 old_text 出现 {count} 次（第 {'、'.join(map(str, lines))}{suffix} 行），请补充可区分位置的上下文。"
+            )
         spans.append((first, first + len(old), new))
     parts, end = [], 0
     for start, stop, new in sorted(spans):
@@ -1168,7 +1204,7 @@ class Engine:
                     warning = None
                 result = project_context.collect_context(listing, lambda name: _read_file(base, fd, name)[0])
                 result["agent_guide"] = None
-                for name in ("AGENTS.md", "CONTRIBUTING.md"):
+                for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md"):
                     try:
                         with _open_regular_file(base, fd, name) as (stream, st):
                             raw = stream.read(3 * 1024 + 4)

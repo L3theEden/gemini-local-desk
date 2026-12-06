@@ -504,8 +504,8 @@ _TOOL_NOTES = {
             "续读保留 path。next_offset_bytes 非空时用作 offset_bytes 并带回执的 version。"
             "否则仅在 next_start 非空时用作 start。两个游标均为空或缺失时结束。"
             "版本变化时从 offset_bytes=0 重读，省略旧 version。",
-    "edit": "old_text 和 new_text 均为字符串，单处修改也用一个数组项。new_text 为空时删除原文。文件上限 128 KiB。",
-    "write": "文本上限 128 KiB。覆盖前先读全文，局部改动用 edit。",
+    "edit": "old_text 和 new_text 均为字符串，单处修改也用一个数组项。new_text 为空时删除原文。文件上限 512 KiB。",
+    "write": "文本上限 512 KiB。覆盖前先读全文，局部改动用 edit。",
     "ask_user": "id、question 和每个选项均为字符串，分别最多 64、500、160 字符。id 唯一，每题 2–5 个不同选项。"
                 "multiple 为布尔值，默认 false。结果见 answers[id] 的 selected 和 text。",
     "run": "仅当工作台设置了任务时可用，默认时限 30 秒。",

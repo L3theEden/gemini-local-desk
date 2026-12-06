@@ -17,7 +17,31 @@ def workspace_allowlist_path(root):
     return Path.home() / ".gemini-local-desk" / "allowlists" / (key + ".json")
 
 
+def _hydrate_macos_path():
+    """Ensure GUI/double-click macOS launches can locate Homebrew and user toolchains."""
+    if sys.platform != "darwin":
+        return
+    current = os.environ.get("PATH", "")
+    parts = [item for item in current.split(os.pathsep) if item]
+    seen = set(parts)
+    home = Path.home()
+    extras = (
+        Path("/opt/homebrew/bin"),
+        Path("/opt/homebrew/sbin"),
+        Path("/usr/local/bin"),
+        home / ".local" / "bin",
+        home / ".cargo" / "bin",
+    )
+    for directory in extras:
+        text = str(directory)
+        if text not in seen and directory.is_dir():
+            parts.append(text)
+            seen.add(text)
+    os.environ["PATH"] = os.pathsep.join(parts)
+
+
 def main():
+    _hydrate_macos_path()
     # Keep launch output readable by UTF-8 log readers and GUI launchers on Windows.
     if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")

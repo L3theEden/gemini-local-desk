@@ -21,11 +21,35 @@ NAME_MAX_ENTRIES = 65_536
 NAME_MAX_PER_DIRECTORY = 4_096
 NAME_MAX_DIRECTORIES = 16_384
 MAX_DEPTH = 24
-MAX_FILES = 256
-MAX_BYTES = 4 * 1024 * 1024
+MAX_FILES = 512
+MAX_BYTES = 8 * 1024 * 1024
 MAX_RESULT_BYTES = 24 * 1024
 MAX_EXCERPT_BYTES = 512
 GENERATED_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "dist", "vendor"})
+
+
+def _gitignore_dirs(engine):
+    """Extract simple directory-name patterns from root .gitignore when present."""
+    try:
+        info = os.lstat(engine.root / ".gitignore")
+    except OSError:
+        return frozenset()
+    if not stat.S_ISREG(info.st_mode):
+        return frozenset()
+    try:
+        text = engine.read_root_config(".gitignore", max_bytes=64 * 1024)
+    except (OSError, ValueError):
+        return frozenset()
+    dirs = set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")):
+            continue
+        cleaned = line.lstrip("/").rstrip("/")
+        if not cleaned or "/" in cleaned or any(ch in cleaned for ch in "*?[]"):
+            continue
+        dirs.add(cleaned.casefold())
+    return frozenset(dirs)
 
 
 @dataclass(frozen=True)
@@ -143,6 +167,7 @@ class _Walk:
         self.pattern = (plan.pattern.casefold() if self.fold_glob else plan.pattern).split("/")
         self.scanned = self.skipped = self.directories = self.files = self.bytes = 0
         self.ignored = 0
+        self.ignored_dirs = GENERATED_DIRS | (_gitignore_dirs(engine) if plan.mode == "content" else frozenset())
         self.limits = set()
 
     def entries(self):
@@ -191,7 +216,7 @@ class _Walk:
                     continue
                 yield child, parts, entry["type"], entry.get("size", 0)
                 if entry["type"] == "dir":
-                    if name.casefold() in GENERATED_DIRS:
+                    if name.casefold() in self.ignored_dirs:
                         self.ignored += 1
                     elif not _may_match_below(parts, self.pattern):
                         continue

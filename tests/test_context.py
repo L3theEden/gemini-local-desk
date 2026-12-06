@@ -77,6 +77,12 @@ class ContextTests(unittest.TestCase):
         self.assertLessEqual(len(result["text"].encode("utf-8")), 3072)
         self.assertTrue(result["truncated"])
         guide.unlink()
+        (self.root / "CLAUDE.md").write_text("Claude rules", encoding="utf-8")
+        self.assertEqual(self.collect()["agent_guide"]["path"], "CLAUDE.md")
+        (self.root / "CLAUDE.md").unlink()
+        (self.root / "GEMINI.md").write_text("Gemini rules", encoding="utf-8")
+        self.assertEqual(self.collect()["agent_guide"]["path"], "GEMINI.md")
+        (self.root / "GEMINI.md").unlink()
         if os.name == "posix":
             guide.symlink_to(self.root / "CONTRIBUTING.md")
         self.assertEqual(self.collect()["agent_guide"]["path"], "CONTRIBUTING.md")

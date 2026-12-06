@@ -116,11 +116,11 @@ class ReadRangeTests(unittest.TestCase):
 
     def test_line_and_byte_reads_can_share_a_batch_with_missing_files(self):
         heading = "第一行\n第二行\n第三行\n"
-        content = heading + "更多内容\n" * 35000
+        content = heading + "更多内容\n" * 45000
         self.file.write_bytes(content.encode())
         self.assertGreater(self.file.stat().st_size, engine.MAX_FILE)
         single = self.read(start=2, limit=1)
-        self.assertEqual((single["text"], single["total_lines"], single["next_start"]), ("第二行\n", 35003, 3))
+        self.assertEqual((single["text"], single["total_lines"], single["next_start"]), ("第二行\n", 45003, 3))
         with self.assertRaisesRegex(ValueError, "max_lines.*按行使用 path、start、limit"):
             self.preview(max_lines=2)
         with self.assertRaisesRegex(ValueError, "max_lines.*按行使用 path、start、limit"):
