@@ -91,4 +91,4 @@ py -3 .\gemini-local-desk.pyz "C:\work\project"
 
 - **使用指南**：[Mac App 接入与排错](docs/mac-app.md) · [网页扩展指南](extension/README.md) · [对话、问答卡与导出](docs/agent-chat.md)
 - **工具与协议**：[完整工具与运行参考](docs/reference.md) · [批量工具请求](docs/batch-tool-requests.md) · [提示词与工具协议设计](docs/prompt-design.md)
-- **设计与开发**：[验真工作台 UI 落地与快捷键](docs/ui-implementation.md) · [开发指南（AGENTS.md）](AGENTS.md) · [v2.3 macOS 体验增强路线](docs/v2.3-dev-guide.md) · [MIT 许可证](LICENSE)
+- **设计与开发**：[验真工作台 UI 落地与快捷键](docs/ui-implementation.md) · [开发指南（AGENTS.md）](AGENTS.md) · [v2.3 macOS 体验增强路线](docs/v2.3-dev-guide.md) · [下一代架构定义（v3.0）](docs/next-gen/README.md) · [MIT 许可证](LICENSE)
