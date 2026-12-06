@@ -199,7 +199,7 @@ class SessionJournal:
                 stream.flush()
                 return True
         except (OSError, ValueError):
-            self.store.warning = _WARNING
+            self.store._warn("journal_write")
             return False
 
     def record(self, row):
@@ -233,11 +233,15 @@ class SessionJournal:
 class WorkspaceStore:
     def __init__(self, root, data_dir=None):
         self.data_dir = Path(data_dir) if data_dir is not None else Path.home() / ".gemini-local-desk"
-        self.warning = None
+        self.warning = self.warning_code = None
         self._active_ids = set()
         self._meta_cache = {}
         self._lock = threading.RLock()
         self.open_workspace(root)
+
+    def _warn(self, code):
+        # One display string, but every storage failure keeps a stable code.
+        self.warning, self.warning_code = _WARNING, code
 
     def _ensure(self, workspace_dir=None):
         # The selected base's parent is outside our ownership. All app-owned
@@ -299,7 +303,7 @@ class WorkspaceStore:
                     except FileNotFoundError:
                         pass
                     except (OSError, ValueError, RecursionError):
-                        self.warning = _WARNING
+                        self._warn("workspace_open")
                 _atomic(self.workspace_dir / "meta.json", {"path": str(root), "name": root.name,
                                                           "updated_at": time.time(), "mode": self.mode})
                 recent = self._recent()
@@ -307,7 +311,7 @@ class WorkspaceStore:
                           *(item for item in recent if item["path"] != str(root))][:MAX_RECENT]
                 _atomic(self.data_dir / "recent.json", recent)
         except (OSError, ValueError, RecursionError):
-            self.warning = _WARNING
+            self._warn("workspace_open")
 
     def _recent(self):
         try:
@@ -315,15 +319,15 @@ class WorkspaceStore:
         except FileNotFoundError:
             return []
         except (OSError, ValueError, RecursionError):
-            self.warning = _WARNING
+            self._warn("recent_read")
             return []
         if not isinstance(data, list):
-            self.warning = _WARNING
+            self._warn("recent_read")
             return []
         valid = []
         for item in data[:MAX_RECENT]:
             if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-                self.warning = _WARNING
+                self._warn("recent_read")
                 continue
             path = Path(item["path"])
             if path.is_absolute() and path.is_dir():
@@ -345,7 +349,7 @@ class WorkspaceStore:
                 self._active_ids.add(identifier)
                 return SessionJournal(self, identifier, kind, parent_id)
         except OSError:
-            self.warning = _WARNING
+            self._warn("session_begin")
             identifier = f"s{time.time_ns()}_{secrets.token_hex(4)}"
             self._active_ids.add(identifier)
             return SessionJournal(self, identifier, kind, parent_id)
@@ -409,7 +413,7 @@ class WorkspaceStore:
                 else:
                     raise ValueError("未知的会话记录。")
             except (ValueError, UnicodeError, TypeError, RecursionError):
-                self.warning = _WARNING
+                self._warn("session_read")
                 continue
         messages = list(rows.values())
         first = next((row["text"] for row in messages if row["role"] == "user"), "项目对话")
@@ -443,9 +447,9 @@ class WorkspaceStore:
                         self._meta_cache[str(path)] = signature, dict(meta)
                     sessions.append(meta)
                 except (ValueError, OSError):
-                    self.warning = _WARNING
+                    self._warn("session_list")
         except (ValueError, OSError):
-            self.warning = _WARNING
+            self._warn("session_list")
         return sorted(sessions, key=lambda item: item["updated_at"], reverse=True)
 
     @staticmethod
@@ -477,19 +481,20 @@ class WorkspaceStore:
                     self._meta_cache.pop(str(path), None)
                     excess -= 1
             except OSError:
-                self.warning = _WARNING
+                self._warn("session_prune")
 
     def _prune(self, reserve=0):
         try:
             with self._store_lock():
                 self._prune_unlocked(reserve=reserve)
         except (OSError, ValueError):
-            self.warning = _WARNING
+            self._warn("session_prune")
 
     def overview(self):
         workspaces = [{**item, "current": item["path"] == str(self.root)} for item in self._recent()]
         sessions = self._list()
-        return {"workspaces": workspaces, "sessions": sessions, "warning": self.warning}
+        return {"workspaces": workspaces, "sessions": sessions,
+                "warning": self.warning, "warning_code": self.warning_code}
 
     def forget(self, path):
         """Remove one non-current workspace's local records and recent entry."""
@@ -551,25 +556,25 @@ class WorkspaceStore:
                             sessions.rmdir()
                         directory.rmdir()
                     except OSError:
-                        self.warning = _WARNING
+                        self._warn("workspace_forget")
                         raise ValueError("无法删除该项目的本地记录。") from None
                 try:
                     recent = [item for item in self._recent() if item["path"] != path]
                     _atomic(self.data_dir / "recent.json", recent)
                 except (OSError, ValueError):
-                    self.warning = _WARNING
+                    self._warn("workspace_forget")
                     raise ValueError("无法更新最近项目列表。") from None
                 self._meta_cache = {k: v for k, v in self._meta_cache.items() if not k.startswith(str(directory))}
                 return {"path": path, "removed_sessions": removed}
         except OSError:
-            self.warning = _WARNING
+            self._warn("workspace_forget")
             raise ValueError("无法访问本机记录目录。") from None
 
     def history(self, identifier, before=None):
         try:
             meta, messages = self._load(identifier)
         except (ValueError, OSError) as exc:
-            self.warning = _WARNING
+            self._warn("session_read")
             raise ValueError("无法读取这份本机会话，请选择其他记录。") from exc
         payload = {"messages": messages, "session": meta, "read_only": True, "can_send": False,
                    "state": "archived", "bridge": None, "revision": 0, "draft": "", "truncated": meta["truncated"],
@@ -607,7 +612,7 @@ class WorkspaceStore:
         except FileNotFoundError:
             raise ValueError("找不到这份会话记录。") from None
         except OSError:
-            self.warning = _WARNING
+            self._warn("session_rename")
             raise ValueError("无法核对本机会话。") from None
         try:
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | _FLAGS)
@@ -619,7 +624,7 @@ class WorkspaceStore:
                     raise ValueError("会话记录已接近 2 MiB 上限，无法重命名；原记录已保留。")
                 stream.write(raw)
         except OSError:
-            self.warning = _WARNING
+            self._warn("session_rename")
             raise ValueError("无法更新会话标题。") from None
         self._meta_cache.pop(str(path), None)
         return {"id": identifier}
@@ -636,7 +641,7 @@ class WorkspaceStore:
         try:
             path.unlink()
         except OSError:
-            self.warning = _WARNING
+            self._warn("session_delete")
             raise ValueError("无法删除这份会话。") from None
         self._meta_cache.pop(str(path), None)
         self._active_ids.discard(identifier)
