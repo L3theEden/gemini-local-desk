@@ -24,6 +24,7 @@ class WorkbenchFeatures:
         self.workspace_store = WorkspaceStore(self.engine.root, self.state_dir) if self.state_dir else None
         if self.workspace_store:
             self.mode = self.workspace_store.mode
+        self._attach_checkpoints()
         self.journal = None
         self.handoff_pending = None
         self.reverted_files = []
@@ -111,8 +112,10 @@ class WorkbenchFeatures:
                     manual_journal.archived = True
                 return self._workspace_overview()
             if route == "/api/checkpoints":
+                store = getattr(self.engine._checkpoints, "store", None)
                 return {"changes": self.engine.changed_files(), "checkpoints": self.engine.checkpoint_overview(),
-                        "usage": self.engine.checkpoint_usage()}
+                        "usage": self.engine.checkpoint_usage(),
+                        "storage_warning": store.warning if store else None}
             if route == "/api/handoff/preview":
                 return self._handoff_summary(body.get("next_goal", ""), session_id=body.get("session_id"))
         raise RequestError(404, "未知接口。")
@@ -167,6 +170,7 @@ class WorkbenchFeatures:
                         key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
                         allowlist_path = self.state_dir / "allowlists" / (key + ".json")
                     self.allowlist = Allowlist(allowlist_path)
+                    self._attach_checkpoints()
                     self.allowlist_revision += 1
                     task_names = sorted({alias for alias, _ in self.legacy_tasks.values()})
                     self.session_info.update(workspace=str(root), tasks=task_names,
@@ -208,6 +212,18 @@ class WorkbenchFeatures:
             if len(completions) >= 8:
                 break
         return {"completions": completions}
+
+    def _attach_checkpoints(self):
+        """Give the current engine's snapshots a private on-disk home."""
+        if self.state_dir is None:
+            return
+        from .checkpoint_store import CheckpointStore
+        key = hashlib.sha256(os.fsencode(os.path.normcase(str(self.engine.root)))).hexdigest()
+        try:
+            store = CheckpointStore(self.state_dir / "checkpoints" / key)
+            self.engine.attach_checkpoint_store(store)
+        except OSError:
+            pass  # Memory-only snapshots; the failure surfaces on first use.
 
     def _handoff_summary(self, next_goal, *, session_id=None):
         if session_id is not None:

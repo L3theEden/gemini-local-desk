@@ -81,6 +81,12 @@ class Checkpoints:
         self.baseline = {}
         self.head = {}
         self._stats_cache = {}
+        self.store = None
+
+    def attach_store(self, store):
+        """Persist records to disk and replay what a previous process left."""
+        from . import checkpoint_store
+        return checkpoint_store.attach(self, store)
 
     def require_space(self, before, after):
         cost = sum(len(state.data or b"") for states in (before, after) for state in states.values())
@@ -101,6 +107,9 @@ class Checkpoints:
         for path, state in before.items():
             self.baseline.setdefault(path, state)
         self.head.update(after)
+        if self.store is not None:
+            from . import checkpoint_store
+            checkpoint_store.persist_record(self, checkpoint)
         return checkpoint
 
     def get(self, key):
@@ -110,6 +119,9 @@ class Checkpoints:
 
     def reverted(self, checkpoint, actual):
         checkpoint.undone = True
+        if self.store is not None:
+            from . import checkpoint_store
+            checkpoint_store.persist_undo(self, checkpoint.id)
         self.used = max(0, self.used - checkpoint.cost)
         checkpoint.cost = 0
         # Retain path keys for overview/timeline display while releasing stored file buffers.

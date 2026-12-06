@@ -875,6 +875,10 @@ class Engine:
         return {"src": src, "dst": dst, "paths": [src, dst], "checkpoint_id": cp.id,
                 "moved": True, "bytes_moved": len(before[src].data)}
 
+    def attach_checkpoint_store(self, store):
+        with self._write_lock:
+            self._checkpoints.attach_store(store)
+
     def checkpoint_overview(self):
         with self._write_lock:
             return self._checkpoints.overview()
