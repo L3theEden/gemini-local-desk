@@ -374,10 +374,14 @@ def parse_bridge_request(text):
 
 
 def classify_bridge_message(text, *, fallback_command_v1=False):
+    """Classify a standalone reply; fallback_command_v1 marks the legacy-format hint."""
     try:
         parse_bridge_request(text)
     except CommandFormatError as error:
-        return {"kind": "command_error", "error": error.recovery(fallback_command_v1)}
+        verdict = {"kind": "command_error", "error": error.recovery(fallback_command_v1)}
+        if fallback_command_v1:
+            verdict["fallback_command_v1"] = True
+        return verdict
     except ToolFormatError as error:
         return {"kind": "tool_error", "tool": error.tool, "error": str(error)}
     except BatchFormatError as error:

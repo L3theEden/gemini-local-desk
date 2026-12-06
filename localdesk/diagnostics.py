@@ -25,7 +25,7 @@ _CODES = {
     "server": frozenset({"started", "browser_open_failed", "bridge_started", "bridge_resumed", "bridge_paired",
                          "bridge_stopped", "bridge_failed"}),
     "http": frozenset({"request_failed", "internal_error", "completed"}),
-    "tool": frozenset({"format_error", "preview_error", "approval_required", "expired", "cancelled",
+    "tool": frozenset({"format_error", "format_fallback", "preview_error", "approval_required", "expired", "cancelled",
                        "executed", "execution_error", "timed_out", "interrupted"}),
     "mac": frozenset({"connected", "paired", "resumed", "disconnected", "connect_failed", "accessibility_denied",
                       "app_unavailable", "window_unavailable", "window_changed", "composer_unavailable", "send_failed",

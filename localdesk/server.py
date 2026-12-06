@@ -340,8 +340,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     verdict = bridge.classify(body["text"]) if any(flags) else None
                     diagnostic = verdict if verdict and "error" in verdict else None
                     if diagnostic:
-                        self.diagnostics.record("tool", "format_error", tool=diagnostic.get("tool", "command"),
-                                                bridge=bridge.kind)
+                        self.diagnostics.record("tool", "format_fallback" if diagnostic.get("fallback_command_v1") else "format_error",
+                                                tool=diagnostic.get("tool", "command"), bridge=bridge.kind)
                     return bridge.chat.answer(bridge, body["id"], body["text"], diagnostic=diagnostic)
                 if route == "/api/bridge/activity":
                     return bridge.chat.set_activity(body["state"], body.get("id"), body.get("text"), bridge)
@@ -625,7 +625,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         turn.entry = bridge.chat.begin_tool(tool)
         bridge.seen.add(message_id)
         if request is None:
-            self.diagnostics.record("tool", "format_error", tool=tool, bridge=bridge.kind)
+            self.diagnostics.record("tool", "format_fallback" if diagnostic.get("fallback_command_v1") else "format_error",
+                                    tool=tool, bridge=bridge.kind)
             bridge.format_error_count = retries
             bridge.format_error_sequence = bridge.chat.sequence
             bridge.format_error_tool = tool
