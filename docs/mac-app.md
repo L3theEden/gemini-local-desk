@@ -1,6 +1,6 @@
 # 连接 Gemini Mac App
 
-> **macOS 首选接入方式**：配合 [Mac 启动包](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk-mac.zip) 的 `选择项目并启动.command`（支持双击选择或直接拖入项目文件夹，自动探测 Python 3.9+ 并定位上次项目目录）。工作台从顶栏管理连接、项目与明暗主题，审批与实时命令输出沿时间线显示；侧栏进入文件快照与命令规则。[工作台布局与快捷键](ui-implementation.md)
+> **macOS 首选接入方式**：配合 [Mac 启动包](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk-mac.zip) 的 `选择项目并启动.command`（双击选择项目，或在终端传入项目路径；自动探测 Python 3.9+，选择器默认定位上次项目的父目录）。工作台从顶栏管理连接、项目与明暗主题，审批与实时命令输出沿时间线显示；侧栏进入文件快照与命令规则。[工作台布局与快捷键](ui-implementation.md)
 
 1. 在 Mac 上打开官方 Gemini App。在主窗口新建一个空白的普通聊天，或从“文件”菜单新建临时聊天。保持输入框和附件区为空。
 2. 点击工作台顶栏连接状态，选择 **Mac App**。在底部输入「介绍下这个项目是做什么的？」并发送，也可以在连接弹窗先连接再提问。若系统提示权限，请在“系统设置 → 隐私与安全性 → 辅助功能”允许启动工作台的终端或应用，然后重试。

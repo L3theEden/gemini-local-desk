@@ -10,6 +10,8 @@ Gemini Local Desk 零 API Key、零第三方运行依赖，把你已经登录的
 
 **[下载稳定版](https://github.com/L3theEden/gemini-local-desk/releases/latest)** · [Mac App 接入指南](docs/mac-app.md) · [网页扩展指南](extension/README.md) · [完整工具与运行参考](docs/reference.md)
 
+2.3.0 提供命令实时输出、状态推送和聊天识别修复；网页版请同时更新至扩展 1.5.0。[本版变化与范围](docs/v2.3-release.md)
+
 ---
 
 ## 快速开始（macOS 推荐）
@@ -18,7 +20,7 @@ Gemini Local Desk 零 API Key、零第三方运行依赖，把你已经登录的
 
 ### 方式一：Mac 启动包 + Gemini Mac App（推荐）
 
-1. 下载并解压 [Mac 启动包](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command`（也支持把项目文件夹直接拖到脚本图标上）。启动器会自动探测 Homebrew / 系统 Python 3.9+，并默认定位到上次打开的项目所在目录。
+1. 下载并解压 [Mac 启动包](https://github.com/L3theEden/gemini-local-desk/releases/latest/download/gemini-local-desk-mac.zip)，双击 `选择项目并启动.command` 选择项目。启动器会自动探测 Homebrew / 系统 Python 3.9+，文件夹选择器默认定位到上次项目的父目录；在终端运行脚本时，也可直接传入项目路径。
 2. 浏览器自动打开本机工作台（使用 30 秒单次启动跳转，不把长期令牌留在进程参数中；也可随时从终端复制完整链接）。
 3. 在官方 **Gemini Mac App** 主窗口新建空白聊天。回到工作台，点击顶栏连接状态，选择 **Mac App**，在底部输入框发出第一问即可。
    - 首次连接若系统提示权限，前往「系统设置 → 隐私与安全性 → 辅助功能」允许启动工作台的终端或应用后重试；已有聊天可用 **配对码** 接入。[Mac App 接入与排错](docs/mac-app.md)
@@ -57,7 +59,7 @@ py -3 .\gemini-local-desk.pyz "C:\work\project"
 
 日常高频顺手功能：
 - **`@` 精准引用**：输入 `@` 模糊搜索并挂载最多 5 个项目文件或目录（不误伤正文里的 `@dataclass`、`@Override` 等代码注解）。
-- **实时命令流与耗时印章**：命令运行期间实时滚动展示 stdout/stderr 与运行秒数，随时可毫秒级中止；结束后落印真实退出码与耗时。失败命令支持一键填入追查提示发回 Gemini。
+- **实时命令流与耗时印章**：命令运行期间实时滚动展示 stdout/stderr 与运行秒数，支持请求中止；结束后落印真实退出码与耗时。失败命令支持一键填入追查提示发回 Gemini。
 - **一键回退与冲突核对**：每次写入、编辑、移动或删除自动保存内存快照（32 MiB 预算，撤销即释放配额），支持单步回退或整轮逆序撤销；外部编辑器改过的文件会先展示冲突差异再二次确认。
 - **长对话压缩续接（Handoff）**：支持从当前对话或**任意历史只读会话**发起续接，携带本机核实的读写路径、变更统计、最后命令退出码与上一场助手关键结论，无缝切入新的空白聊天。
 - **偏航回复一键救回**：长对话中若 Gemini 在工具 JSON 前后多写了说明文字，回复下方会自动出现 **按工具请求预览**，一键拉回审批流而不必打字催促重发。
