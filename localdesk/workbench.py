@@ -235,8 +235,10 @@ class WorkbenchFeatures:
         _text(text, 32 * 1024)
         attachments.validate_mentions(text)
         refs = body.get("refs", [])
-        if not isinstance(refs, list) or any(not isinstance(item, str) for item in refs) or len(refs) > 5:
-            raise RequestError(400, "每条消息最多引用 5 个项目内路径。")
+        try:
+            attachments.validate_refs(refs)
+        except ValueError as exc:
+            raise RequestError(400, str(exc)) from exc
         # A retry reuses the already read data and once-only rollback note.
         cache_key = (bridge.id, key) if isinstance(key, str) else None
         signature = hashlib.sha256(json.dumps({"text": text, "refs": refs}, ensure_ascii=False).encode("utf-8")).digest()

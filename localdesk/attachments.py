@@ -57,10 +57,15 @@ def suggest(engine, query):
             "truncated": result.get("next_offset") is not None or result.get("scan_truncated", False)}
 
 
+def validate_refs(refs):
+    """Shared shape check for the reference list on every entry point."""
+    if not isinstance(refs, list) or any(not isinstance(path, str) for path in refs) or len(refs) > MAX_REFERENCES:
+        raise ValueError("每条消息最多引用 5 个项目内路径。")
+
+
 def prepare(engine, refs):
     """Resolve all references before a send; a protected or stale path aborts it."""
-    if not isinstance(refs, list) or len(refs) > MAX_REFERENCES or any(not isinstance(path, str) for path in refs):
-        raise ValueError("每条消息最多引用 5 个项目内文件或目录。")
+    validate_refs(refs)
     if len(set(refs)) != len(refs):
         raise ValueError("同一路径只需引用一次。")
     remaining, result = MAX_TOTAL_BYTES - 2, []
