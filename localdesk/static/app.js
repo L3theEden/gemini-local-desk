@@ -1851,6 +1851,13 @@ $("handoff-confirm").onclick = async () => {
   finally {$("handoff-confirm").disabled = false;}
 };
 
+const conversationBar = document.querySelector(".conversation-bar");
+if (conversationBar) {
+  const syncHeaderScroll = () => conversationBar.classList.toggle("is-scrolled", scroller.scrollTop > 4);
+  scroller.addEventListener("scroll", syncHeaderScroll, {passive: true});
+  syncHeaderScroll();
+}
+
 bindDialogDismissal();
 setInterval(refresh,1200);
 void connect();
