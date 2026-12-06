@@ -254,8 +254,9 @@
   }
   // Preserve literal spaces and line endings in plain-text messages. innerText
   // folds whitespace in normal paragraphs; textContent alone drops BR breaks.
-  function plainMessage(node) {
+  function plainMessage(node, inCode = false) {
     let text = "", previousBlock = false, seen = false;
+    const allowed = inCode ? "div,p,span,br,a,wbr" : "div,p,span,br";
     for (const child of node.childNodes) {
       if (child.nodeType !== Node.TEXT_NODE && child.nodeType !== Node.ELEMENT_NODE) continue;
       let part, block = false;
@@ -264,9 +265,9 @@
       } else {
         const style = getComputedStyle(child);
         if (child.matches(excluded) || child.hidden || style.display === "none" || style.visibility === "hidden") continue;
-        if (!child.matches("div,p,span,br")) return null;
+        if (!child.matches(allowed)) return null;
         block = child.matches("p,div");
-        part = child.tagName === "BR" ? "\n" : plainMessage(child);
+        part = child.tagName === "BR" ? "\n" : plainMessage(child, inCode);
         if (part === null) return null;
       }
       if (seen && (block || previousBlock)) text += "\n";
@@ -310,7 +311,7 @@
         const language = code?.dataset.language || pre.dataset.language || pre.closest("code-block")?.dataset.language ||
           [pre.className, code?.className].join(" ").match(/(?:^|\s)language-([\w+-]+)/i)?.[1];
         if (language && !/^(json|text|plaintext|plain)$/i.test(language)) return null;
-        const value = plainMessage(code || pre);
+        const value = plainMessage(code || pre, true);
         if (value === null) return null;
         // Several independent blocks may only go to the server as a complete
         // malformed command reply, never as a set of executable requests.
@@ -347,11 +348,15 @@
     return null;
   }
 
+  function firstTurnRoute(base, pathname) {
+    return (/^\/(?:u\/\d+\/)?(?:app|gem(?:\/[\w-]+)?)$/.test(base) &&
+      pathname.startsWith(base + "/") && /^[\w-]+$/.test(pathname.slice(base.length + 1)));
+  }
+
   function checkRoute(s) {
     if (location.pathname === s.path) return true;
     const base = s.path.replace(/\/$/, "");
-    if (s.bootstrap && Date.now() < s.bootstrapUntil && /^\/(?:u\/\d+\/)?app$/.test(base) &&
-        location.pathname.startsWith(base + "/") && /^[\w-]+$/.test(location.pathname.slice(base.length + 1))) {
+    if (s.bootstrap && Date.now() < s.bootstrapUntil && firstTurnRoute(base, location.pathname)) {
       // Gemini assigns a permanent chat URL asynchronously. Its accessible label
       // may abbreviate a long prompt, so bind using the unique nonce in the new
       // user turn. An unrelated conversation cannot satisfy this handshake.
@@ -511,13 +516,21 @@
         // Only publish a transient preview of unambiguously plain prose.
         const partial = bodies.length && !bodies.some(body => body.querySelector("pre,code-block,code")) ? answerText(bodies) : "";
         const plain = /^[^{}`[\]]/.test(partial) && !partial.startsWith("LOCALDESK_COMMAND_V1") && !/"(?:tool|args|result)"\s*:/.test(partial) ? partial : "";
-        if (s.lastPartial !== plain) { s.progressAt = Date.now(); s.lastPartial = plain; }
+        // Track overall visible progress (including thinking panels and code blocks)
+        // so long Deep Research / Thinking / code generation is not falsely timed out.
+        const liveProgress = current ? (model.innerText || "").length + ":" + bodies.reduce((n, body) => n + (body.textContent || "").length, 0) : "";
+        if (s.lastPartial !== plain || s.lastLiveProgress !== liveProgress) {
+          s.progressAt = Date.now();
+          s.lastPartial = plain;
+          s.lastLiveProgress = liveProgress;
+        }
         if (s.answering && Date.now() - s.progressAt > 150000) throw failure("web_response_timeout", "长时间未收到 Gemini 答复，请检查原聊天的网络、错误提示或登录状态。");
         await activity(s, "generating", plain);
         return;
       }
       const wire = standaloneWireText(model);
-      const text = wire || answerText(bodies);
+      const hasMedia = bodies.some(body => findVisible("img,svg,canvas,video,audio", body).some(el => !el.closest(excluded)));
+      const text = wire || answerText(bodies) || (hasMedia ? "[非文本内容]" : "");
       if (!text || echoedToolResult(s, position, text)) {
         if (s.answering && Date.now() - s.progressAt > 150000) throw failure("web_response_unrecognized", "无法识别 Gemini 当前回复，请在原聊天查看。");
         await activity(s, "waiting_user", "工作台未识别这条回复，请在 Gemini 网页查看。", {code:"web_response_unrecognized"});
@@ -613,8 +626,7 @@
     if (!s) return;
     const dest = new URL(event.destination.url);
     const base = s.path.replace(/\/$/, "");
-    const possibleFirstTurn = s.bootstrap && /^\/(?:u\/\d+\/)?app$/.test(base) &&
-      dest.pathname.startsWith(base + "/") && /^[\w-]+$/.test(dest.pathname.slice(base.length + 1));
+    const possibleFirstTurn = s.bootstrap && firstTurnRoute(base, dest.pathname);
     if (dest.origin !== location.origin || (dest.pathname !== s.path && !possibleFirstTurn)) {
       end(s, "聊天已切换。", "web_route_changed");
     }

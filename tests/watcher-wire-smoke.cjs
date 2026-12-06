@@ -21,12 +21,13 @@ async function smoke() {
     assert(watcher.includes(listener));
     await page.addScriptTag({content:
       "globalThis.chrome = {runtime:{onMessage:{addListener(){}}}};\n" + watcher.replace(listener,
-        "  globalThis.inspectReply = standaloneWireText;\n" + listener)
+        "  globalThis.inspectReply = standaloneWireText;\n  globalThis.testFirstTurnRoute = firstTurnRoute;\n" + listener)
     });
     const cases = [
       {plain:batch, kind:"request"},
       {blocks:[{text:batch,language:"json"}], kind:"request"},
       {blocks:[{text:commandBatch,language:"json"}], kind:"request"},
+      {blocks:[{html:'{"tool":"write","args":{"path":"doc.md","content":"<a href=\\"https://example.com\\">https://example.com</a>"}}',language:"json"}], kind:"request"},
       {plain:commandBatch.slice(0, -1) + ",]", kind:"tool_error"},
       {blocks:[{text:'[{"result":"ordinary data"}]',language:"json"}], kind:null},
       {blocks:[textBlock(git),textBlock(git)], kind:"command_error"},
@@ -44,15 +45,25 @@ async function smoke() {
       if (prose) panel.append(prose);
       if (plain) panel.append(plain);
       const container = wrapper ? panel.appendChild(document.createElement(wrapper)) : panel;
-      for (const {text,language} of blocks || []) {
+      for (const {text,html,language} of blocks || []) {
         const pre = container.appendChild(document.createElement("pre"));
         const code = pre.appendChild(document.createElement("code"));
         code.dataset.language = language;
-        code.textContent = text;
+        if (html) code.innerHTML = html;
+        else code.textContent = text;
       }
       document.body.append(model);
       return globalThis.inspectReply(model);
     }), cases);
+    const routeChecks = await page.evaluate(() => ({
+      appOk: globalThis.testFirstTurnRoute("/app", "/app/chat-123"),
+      userAppOk: globalThis.testFirstTurnRoute("/u/0/app", "/u/0/app/chat_456"),
+      gemOk: globalThis.testFirstTurnRoute("/gem/coding-helper", "/gem/coding-helper/turn-789"),
+      userGemOk: globalThis.testFirstTurnRoute("/u/1/gem/abc", "/u/1/gem/abc/xyz"),
+      crossGemNo: globalThis.testFirstTurnRoute("/gem/abc", "/gem/other/xyz"),
+      nestedNo: globalThis.testFirstTurnRoute("/app", "/app/a/b"),
+    }));
+    assert.deepEqual(routeChecks, {appOk:true, userAppOk:true, gemOk:true, userGemOk:true, crossGemNo:false, nestedNo:false});
     const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
     const classified = spawnSync(python, ["-c", "import json,sys; from localdesk.protocol import classify_bridge_message as classify; print(json.dumps([classify(text)['kind'] if text is not None else None for text in json.load(sys.stdin)]))"],
       {cwd:repo, encoding:"utf8", input:JSON.stringify(wires)});
