@@ -136,11 +136,29 @@
   </main>
   <span id="bridge-last" class="sr-only"></span>
   <div id="feedback" role="status" class="toast" hidden></div>
-  <dialog id="workspace-dialog" class="inspector-drawer" aria-labelledby="workspace-title"><div class="dialog-heading"><h2 id="workspace-title">选择项目</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><details class="project-card" id="path-details" open><summary><span data-icon="folder"></span><strong id="workspace" dir="auto">正在读取…</strong><span class="disclose" data-icon="chevron"></span></summary><pre id="workspace-path" dir="auto"></pre></details><label for="workspace-entry">本机项目目录</label><input id="workspace-entry" type="text" autocomplete="off" spellcheck="false" placeholder="输入已有目录的绝对路径"><div id="workspace-suggestions" role="listbox" aria-label="目录候选" hidden></div><button type="button" id="workspace-switch" class="secondary">切换到此目录</button><p id="workspace-switch-status" role="status"></p><h3>最近的项目</h3><div id="recent-workspaces" class="rail-list"></div></dialog>
-  <dialog id="checkpoints-dialog" class="inspector-drawer" aria-labelledby="changes-label"><div class="dialog-heading"><h2 id="changes-label">文件快照与回退</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><p class="side-hint">文件写入前自动保存快照。回退前会核对磁盘当前内容。</p><p id="checkpoint-usage" class="side-hint" hidden></p><button id="undo-all" class="secondary" hidden>逆序撤销</button><details id="checkpoint-timeline" class="context-data" hidden><summary>操作时间线</summary><div id="checkpoint-steps" class="rail-list"></div></details><div id="changed-files" class="rail-list"><p class="side-hint">文件修改会显示在这里</p></div></dialog>
-  <dialog id="inspector-dialog" class="inspector-drawer" aria-labelledby="inspector-title"><div class="dialog-heading"><h2 id="inspector-title">完整内容</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><button type="button" id="inspector-copy" class="secondary">复制原文</button><pre id="inspector-content" class="output" dir="auto"></pre></dialog>
+  <dialog id="workspace-dialog" class="inspector-drawer" aria-labelledby="workspace-title">
+    <div class="dialog-heading drawer-head"><h2 id="workspace-title">选择项目</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+    <div class="drawer-body">
+      <details class="project-card" id="path-details" open><summary><span data-icon="folder"></span><strong id="workspace" dir="auto">正在读取…</strong><span class="disclose" data-icon="chevron"></span></summary><pre id="workspace-path" dir="auto"></pre></details>
+      <section class="drawer-section"><label for="workspace-entry">本机项目目录</label><input id="workspace-entry" type="text" autocomplete="off" spellcheck="false" placeholder="输入已有目录的绝对路径"><div id="workspace-suggestions" role="listbox" aria-label="目录候选" hidden></div><button type="button" id="workspace-switch" class="secondary">切换到此目录</button><p id="workspace-switch-status" class="drawer-status" role="status"></p></section>
+      <section class="drawer-section"><h3>最近的项目</h3><div id="recent-workspaces" class="rail-list"></div></section>
+    </div>
+  </dialog>
+  <dialog id="checkpoints-dialog" class="inspector-drawer" aria-labelledby="changes-label">
+    <div class="dialog-heading drawer-head"><h2 id="changes-label">文件快照与回退</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+    <div class="drawer-body">
+      <p class="side-hint">文件写入前自动保存快照。回退前会核对磁盘当前内容。</p><p id="checkpoint-usage" class="side-hint" hidden></p>
+      <section class="drawer-section"><div class="drawer-section-head"><h3>本轮文件变更</h3><button id="undo-all" class="secondary" hidden>逆序撤销</button></div><div id="changed-files" class="rail-list"><p class="side-hint">文件修改会显示在这里</p></div></section>
+      <details id="checkpoint-timeline" class="context-data drawer-section" hidden><summary>操作时间线</summary><div id="checkpoint-steps" class="rail-list"></div></details>
+    </div>
+  </dialog>
+  <dialog id="inspector-dialog" class="inspector-drawer" aria-labelledby="inspector-title">
+    <div class="dialog-heading drawer-head"><h2 id="inspector-title">完整内容</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+    <div class="drawer-body"><button type="button" id="inspector-copy" class="secondary">复制原文</button><pre id="inspector-content" class="output" dir="auto"></pre></div>
+  </dialog>
   <dialog id="quick-dialog" aria-labelledby="quick-title"><div class="dialog-heading"><h2 id="quick-title">快速操作</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><div class="quick-actions"><button type="button" data-quick-action="workspace" data-icon="folder">切换项目</button><button type="button" data-quick-action="session" data-icon="chat">新建会话</button><button type="button" data-quick-action="theme">切换明暗主题</button><button type="button" data-quick-action="connection" data-icon="monitor">连接 Gemini 聊天</button></div></dialog>
-  <dialog id="connection-dialog" class="inspector-drawer" aria-labelledby="connection-title"><div class="dialog-heading"><h2 id="connection-title">连接 Gemini 聊天</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+  <dialog id="connection-dialog" class="inspector-drawer" aria-labelledby="connection-title"><div class="dialog-heading drawer-head"><h2 id="connection-title">连接 Gemini 聊天</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+    <div class="drawer-body">
       <section class="side-section" aria-labelledby="source-label">
         <h2 class="side-label" id="source-label">模型连接 <span id="bridge-state">尚未连接</span></h2>
         <div id="source-options" class="source-tabs" role="group" aria-label="聊天来源">
@@ -164,31 +182,46 @@
           <button type="button" id="bridge-stop" class="secondary side-connect">断开连接</button>
         </div>
       </section>
+    </div>
   </dialog>
-  <dialog id="trusted-dialog" class="inspector-drawer" aria-labelledby="trusted-title"><div class="dialog-heading"><h2 id="trusted-title">命令白名单</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
-      <section id="allowlist-settings">
-        <p id="allowlist-help" class="side-hint">完整命令和工作目录匹配时，已连接的聊天可在「全自动」模式下自动执行。本机直接运行登记的程序，自动执行最长 30 秒。</p>
-        <p id="allowlist-warning" class="side-hint" role="status" hidden></p>
-        <div id="allowlist-presets" class="allowlist-presets" hidden>
-          <h3>项目推荐命令</h3>
-          <div id="allowlist-preset-list"></div>
-        </div>
-        <p id="allowlist-status" class="recovery-status" role="status"></p>
-        <div id="allowlist-list" class="task-list">尚未添加受信任命令</div>
-        <label for="git-policy">本次工作台的 Git 自动执行权限</label>
-        <select id="git-policy" aria-describedby="git-policy-help"><option value="off">关闭，逐条审批</option><option value="read">自动只读检查</option><option value="write">允许写入与远端操作</option></select>
-        <p id="git-policy-help" class="side-hint">仅在「全自动」模式生效，重启后关闭。写入权限可修改仓库和推送变更。</p>
-        <div class="allowlist-add">
-          <label for="allowlist-alias">显示名称（可选）</label><input id="allowlist-alias" maxlength="40" autocomplete="off">
-          <label for="allowlist-entry">完整命令</label>
-          <input id="allowlist-entry" type="text" maxlength="4096" autocomplete="off" spellcheck="false" dir="auto" placeholder="例如 git status --short" aria-describedby="allowlist-help">
-          <label for="allowlist-cwd">工作目录（项目相对路径）</label>
-          <input id="allowlist-cwd" type="text" maxlength="1024" autocomplete="off" spellcheck="false" dir="auto" placeholder="默认使用项目根目录 .">
-          <button type="button" id="allowlist-add" class="secondary">信任这条命令</button>
-        </div>
+  <dialog id="trusted-dialog" class="inspector-drawer" aria-labelledby="trusted-title">
+    <div class="dialog-heading drawer-head"><h2 id="trusted-title">命令白名单</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div>
+    <div class="drawer-body">
+      <section id="allowlist-settings" aria-label="项目命令规则">
+        <p id="allowlist-mode-bar" class="allowlist-mode-bar" data-active="false"></p>
+        <p id="allowlist-warning" class="allowlist-warning-box" role="status" hidden></p>
+        <section class="allowlist-section" aria-labelledby="allowlist-saved-title">
+          <div class="allowlist-section-head"><h3 id="allowlist-saved-title">已信任命令</h3><span id="allowlist-count" class="allowlist-count">0 / 64</span></div>
+          <div id="allowlist-list" class="task-list">尚未添加受信任命令</div>
+        </section>
+        <section class="allowlist-section" aria-labelledby="git-policy-title">
+          <div class="allowlist-section-head"><h3 id="git-policy-title">本次工作台的 Git 自动执行权限</h3><span class="allowlist-note">重启后重置</span></div>
+          <label for="git-policy" class="sr-only">本次工作台的 Git 自动执行权限</label>
+          <select id="git-policy" aria-describedby="git-policy-help git-policy-lock-hint"><option value="off">关闭 Git 专项放行</option><option value="read">自动只读检查</option><option value="write">允许写入与远端操作</option></select>
+          <p id="git-policy-help" class="git-help"></p><p id="git-policy-lock-hint" class="side-hint" hidden></p><p id="git-policy-status" class="drawer-status" role="status" hidden></p>
+        </section>
+        <section id="allowlist-presets" class="allowlist-section allowlist-presets" hidden>
+          <details id="allowlist-presets-disclosure" open>
+            <summary class="allowlist-section-head"><h3>项目推荐命令</h3><span class="allowlist-recommend-count"><span id="allowlist-preset-count" class="allowlist-count"></span><span class="disclose" data-icon="chevron"></span></span></summary>
+            <div id="allowlist-preset-list"></div><button type="button" id="allowlist-presets-more" class="quiet" aria-expanded="false" hidden>显示全部推荐</button>
+          </details>
+        </section>
+        <section class="allowlist-section" aria-labelledby="allowlist-add-title">
+          <div class="allowlist-section-head"><h3 id="allowlist-add-title">手动添加命令</h3></div>
+          <div class="allowlist-add">
+            <div class="allowlist-add-field"><label for="allowlist-entry">完整命令</label><input id="allowlist-entry" type="text" maxlength="4096" autocomplete="off" spellcheck="false" dir="auto" placeholder="例如 git status --short" aria-describedby="allowlist-help"><p id="allowlist-help" class="field-note">仅支持独立程序与字面参数，不支持引号、转义、管道、重定向或 &amp;&amp;。</p></div>
+            <div class="allowlist-add-meta">
+              <div class="allowlist-add-field"><label for="allowlist-cwd">工作目录（项目相对路径）</label><input id="allowlist-cwd" type="text" maxlength="1024" autocomplete="off" spellcheck="false" dir="auto" placeholder="默认 ."></div>
+              <div class="allowlist-add-field"><label for="allowlist-alias">显示名称（可选）</label><input id="allowlist-alias" maxlength="40" autocomplete="off" placeholder="最多 40 字"></div>
+            </div>
+            <div class="allowlist-add-actions"><button type="button" id="allowlist-add" class="secondary">信任这条命令</button><p id="allowlist-status" class="allowlist-status" role="status"></p></div>
+          </div>
+        </section>
       </section>
+    </div>
   </dialog>
-  <dialog id="recovery-dialog" class="inspector-drawer" aria-labelledby="recovery-title"><div class="dialog-heading"><h2 id="recovery-title">故障恢复与诊断</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><div class="recovery-tabs" role="tablist"><button id="recovery-manual-tab" role="tab" aria-selected="true" aria-controls="manual-panel">手动传递兜底</button><button id="recovery-diagnostics-tab" role="tab" aria-selected="false" aria-controls="diagnostics-panel">连接诊断与日志导出</button></div>
+  <dialog id="recovery-dialog" class="inspector-drawer" aria-labelledby="recovery-title"><div class="dialog-heading drawer-head"><h2 id="recovery-title">故障恢复与诊断</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><div class="recovery-tabs drawer-tabs" role="tablist"><button id="recovery-manual-tab" role="tab" aria-selected="true" aria-controls="manual-panel">手动传递兜底</button><button id="recovery-diagnostics-tab" role="tab" aria-selected="false" aria-controls="diagnostics-panel">连接诊断与日志导出</button></div>
+    <div class="drawer-body">
       <section id="manual-panel" role="tabpanel" aria-labelledby="recovery-manual-tab">
 
         <div class="manual-area">
@@ -209,11 +242,15 @@
           <button id="desk-preview" class="secondary" disabled>预览请求</button>
         </div>
       </section>
-<section id="diagnostics-panel" role="tabpanel" aria-labelledby="recovery-diagnostics-tab" hidden><p class="side-hint">诊断包含连接状态与固定事件，不包含聊天、文件或命令正文。本机服务离线时仍可导出浏览器记录。</p><button type="button" class="secondary" id="export-diagnostics" data-export-diagnostics>导出诊断信息</button></section></dialog>
+<section id="diagnostics-panel" role="tabpanel" aria-labelledby="recovery-diagnostics-tab" hidden><p class="side-hint">诊断包含连接状态与固定事件，不包含聊天、文件或命令正文。本机服务离线时仍可导出浏览器记录。</p><button type="button" class="secondary" id="export-diagnostics" data-export-diagnostics>导出诊断信息</button></section></div></dialog>
   <dialog id="handoff-dialog" aria-labelledby="handoff-title"><div class="dialog-heading"><h2 id="handoff-title">压缩并续接新聊天</h2><button type="button" class="quiet" data-close-dialog>关闭</button></div><p class="side-hint">核对下方本机事实，再打开新的空白 Gemini 聊天并连接。原会话会保留。</p><label for="handoff-goal">下一步目标（可选）</label><textarea id="handoff-goal" rows="2" maxlength="2000"></textarea><pre id="handoff-preview" class="output"></pre><p id="handoff-status" role="status"></p><div class="dialog-buttons"><button type="button" class="secondary" id="handoff-refresh">更新预览</button><button type="button" class="primary" id="handoff-confirm">准备续接</button></div></dialog>
   <dialog id="rename-dialog" aria-labelledby="rename-title"><h2 id="rename-title">重命名会话</h2><label for="rename-input">会话标题</label><input id="rename-input" type="text" maxlength="120" autocomplete="off"><p id="rename-status" role="status"></p><div class="dialog-buttons"><button type="button" id="rename-cancel" class="secondary">取消</button><button type="button" id="rename-confirm" class="primary">保存</button></div></dialog>
       <dialog id="switch-confirm-dialog" aria-labelledby="switch-confirm-title"><h2 id="switch-confirm-title">切换项目将清空撤销快照</h2><p id="switch-confirm-hint" class="side-hint">当前项目有未撤销修改。切换后本会话的文件快照与变更记录会全部清空，且不能恢复。</p><div class="dialog-buttons"><button type="button" id="switch-confirm-cancel" class="secondary">留在当前项目</button><button type="button" id="switch-confirm-continue" class="primary">仍然切换</button></div></dialog>
-      <dialog id="undo-dialog" class="inspector-drawer" aria-labelledby="undo-title"><h2 id="undo-title">文件已有新改动</h2><p id="undo-hint">请核对当前文件与回退目标，再确认覆盖。</p><pre id="undo-preview" class="output"></pre><p id="undo-status" role="status"></p><label class="command-allow" id="undo-apply-row"><input type="checkbox" id="undo-apply-remaining"> 剩余冲突文件也按此方式覆盖回退</label><div class="dialog-buttons"><button type="button" id="undo-cancel" class="secondary">保留磁盘版本</button><button type="button" id="undo-confirm" class="primary">确认覆盖回退</button></div></dialog>
+  <dialog id="undo-dialog" class="inspector-drawer" aria-labelledby="undo-title">
+    <div class="dialog-heading drawer-head"><h2 id="undo-title">文件已有新改动</h2><button type="button" class="quiet" id="undo-close">关闭</button></div>
+    <div class="drawer-body"><p id="undo-hint" class="side-hint">请核对当前文件与回退目标，再确认覆盖。</p><pre id="undo-preview" class="output"></pre><p id="undo-status" class="drawer-status" role="status"></p></div>
+    <div class="drawer-footer"><label class="command-allow" id="undo-apply-row"><input type="checkbox" id="undo-apply-remaining"> 剩余冲突文件也按此方式覆盖回退</label><div class="dialog-buttons"><button type="button" id="undo-cancel" class="secondary">保留磁盘版本</button><button type="button" id="undo-confirm" class="primary">确认覆盖回退</button></div></div>
+  </dialog>
   <dialog id="mac-pair-dialog" aria-labelledby="mac-pair-title">
     <h2 id="mac-pair-title">用配对码连接当前聊天</h2>
     <p>在 Gemini Mac App 中打开想接入的聊天，将下方整段消息手动发送一次。如果已经发送，请等 Gemini 回显配对码、生成结束后点“完成配对”。</p>

@@ -48,12 +48,14 @@
 | 验真工作台布局、主题与授权交互 | `node tests/proof-ui-smoke.cjs` |
 | 侧栏与弹层动效、点外关闭及焦点恢复 | `node tests/motion-ui-smoke.cjs` |
 | 历史分页、会话管理、完整复制与本机命令重跑 | `node tests/manage-ui-smoke.cjs` |
+| 右侧面板风格、白名单规则与项目推荐交互 | `node tests/drawer-ui-smoke.cjs` |
 | 网页扩展完整往返 | `node tests/extension-smoke.cjs` |
 | 网页回复识别与 Python 分类一致性 | `node tests/watcher-wire-smoke.cjs` |
 
 - 修改协议识别时，用同组样例验证 Mac、网页和手动预览。修改批量调度或授权时，覆盖单项失败、逐条审批、Git 自动执行后接普通命令审批和回执截断。[命令样例](tests/command-wire-cases.json) · [工具样例](tests/tool-wire-cases.json)
 - 修改页面或扩展时，在构建后运行对应的浏览器脚本。需要可加载 Playwright 的 Node.js 和桌面 Chrome，可用 `PYTHON` 指定工作台解释器。扩展测试在真实 Chrome 中使用合成聊天页面。Gemini Mac App 真机测试使用专门准备的空白临时聊天，报告中分别注明合成桥接、真实 Chrome 和 Mac 真机的实测情况。
 - UI 使用墨黑/校样白双主题、朱红强调、13/14/18px 三正文尺度和离线品牌 PNG。保持工具提案原文完整、批量命令逐条审批与全自动授权边界；不模拟后端未提供的流式输出、耗时或状态。重构需检查桌面与 390×844 窄屏、键盘/焦点、减少动态效果和对比度。[UI 落地](docs/ui-implementation.md)
+- 七个右侧检查面板共用 `.drawer-head` 与独立滚动 `.drawer-body`；冲突回退的标题关闭、点外及 Esc 都取消同一票据，忙时不可关闭。白名单按生效状态、已信任规则、Git 权限、推荐、手动登记排列；64 条计数不含启动任务。推荐缓存绑定项目并失效旧回包，普通轮询不得启用启动任务的移除按钮或覆盖手动草稿。Git 档位不覆盖精确白名单，非全自动仅暂停；帮助和错误必须在相应面板内可见。[白名单原型](docs/allowlist-drawer-preview.html)
 - GitHub Actions 在 macOS、Windows 和 Linux 上分别用 Python 3.9 和 3.14 运行单元测试、构建和发行包冒烟。用户用法发生变化时，同步更新 README 和受影响的指南。[README](README.md) · [工具参考](docs/reference.md) · [Mac 接入](docs/mac-app.md) · [网页扩展](extension/README.md)
 
 ## 合并与发布

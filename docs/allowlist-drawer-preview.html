@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>命令白名单右侧抽屉 · 交互原型与对照预览</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --font-sans: "IBM Plex Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      --text-heading: 18px;
+      --text-body: 14px;
+      --text-sm: 13px;
+      --text-brand: 16px;
+      --bg-canvas: #0D0E10;
+      --bg-surface: #15171B;
+      --bg-elevated: #1C1F25;
+      --bg-hover: #252830;
+      --border-hairline: #252830;
+      --border-strong: #343946;
+      --text-primary: #F2F2EE;
+      --text-secondary: #B4B8C0;
+      --text-muted: #9499A3;
+      --accent-vermilion: #E84A3A;
+      --accent-vermilion-hover: #F25B4C;
+      --accent-on-vermilion: #0D0E10;
+      --status-pass: #34C77B;
+      --status-pass-bg: #142A21;
+      --status-fail: #FF5A52;
+      --status-fail-bg: #301D20;
+      --status-pending: #F59E0B;
+      --status-pending-bg: #2B2419;
+      --drawer-size: 460px;
+      --topbar-size: 48px;
+      --ease-out: cubic-bezier(.22, 1, .36, 1);
+      --dur-fast: 160ms;
+      --dur-base: 210ms;
+      --shadow: 0 16px 48px #0005;
+      --canvas: var(--bg-canvas);
+      --paper: var(--bg-elevated);
+      --ink: var(--text-primary);
+      --secondary: var(--text-secondary);
+      --muted: var(--text-muted);
+      --line: var(--border-strong);
+      --soft-line: var(--border-hairline);
+      --accent: var(--accent-vermilion);
+      font: var(--text-body)/1.55 var(--font-sans);
+      color: var(--ink);
+      background: var(--canvas);
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg-canvas: #F6F6F4;
+      --bg-surface: #ECECE8;
+      --bg-elevated: #FFFFFF;
+      --bg-hover: #E3E3DE;
+      --border-hairline: #DCDCD6;
+      --border-strong: #C4C4BC;
+      --text-primary: #111214;
+      --text-secondary: #454951;
+      --text-muted: #575B63;
+      --accent-vermilion: #D93829;
+      --accent-vermilion-hover: #C22E20;
+      --accent-on-vermilion: #FFFFFF;
+      --status-pass: #16794B;
+      --status-pass-bg: #DEEBE2;
+      --status-fail: #C92A2A;
+      --status-fail-bg: #F5E2E0;
+      --status-pending: #B45309;
+      --status-pending-bg: #F1E6D2;
+      --shadow: 0 16px 48px #11121420;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }
+    button, input, select { font: inherit; color: inherit; }
+    button { border: 0; background: none; cursor: pointer; line-height: 1.4; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    h1, h2, h3, p { margin: 0; }
+    code { font-family: var(--font-mono); font-size: var(--text-sm); }
+
+    /* 预览控制器顶栏 */
+    .preview-bar {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      min-height: var(--topbar-size); padding: 8px 18px;
+      border-bottom: 1px solid var(--soft-line);
+      background: var(--canvas);
+    }
+    .preview-title {
+      display: flex; align-items: center; gap: 10px;
+      font-size: var(--text-brand); font-weight: 700; letter-spacing: -.02em;
+    }
+    .preview-title span { font-size: var(--text-sm); font-weight: 400; color: var(--muted); }
+    .preview-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .seg {
+      display: inline-flex; padding: 2px; border: 1px solid var(--soft-line);
+      border-radius: 5px; background: var(--bg-surface);
+    }
+    .seg button {
+      padding: 4px 10px; border-radius: 3px; font-size: var(--text-sm); color: var(--muted);
+    }
+    .seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); font-weight: 500; }
+    .chip-btn {
+      padding: 5px 10px; border: 1px solid var(--line); border-radius: 4px;
+      background: var(--paper); font-size: var(--text-sm); color: var(--secondary);
+    }
+    .chip-btn[aria-pressed="true"] {
+      border-color: var(--accent); color: var(--ink);
+    }
+
+    /* 模拟工作台画布与右侧抽屉 */
+    .stage {
+      flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) min(var(--drawer-size), 100vw);
+      min-height: calc(100dvh - var(--topbar-size));
+    }
+    .stage[data-compare="true"] {
+      grid-template-columns: repeat(2, minmax(0, var(--drawer-size)));
+      justify-content: center; gap: 28px; padding: 24px;
+      background: var(--canvas);
+    }
+    .canvas-mock {
+      padding: 36px 40px; max-width: 760px;
+    }
+    .stage[data-compare="true"] .canvas-mock { display: none; }
+    .canvas-mock h1 { font-size: var(--text-heading); margin-bottom: 12px; }
+    .canvas-mock p { color: var(--secondary); margin-bottom: 14px; max-width: 60ch; }
+    .issue-list { margin: 16px 0 0; padding-left: 18px; color: var(--secondary); display: grid; gap: 8px; }
+    .issue-list strong { color: var(--ink); }
+
+    /* 抽屉壳（复用工作台 inspector-drawer 尺寸与质感） */
+    .drawer-shell {
+      background: var(--paper);
+      border-left: 1px solid var(--line);
+      padding: 22px 22px 32px;
+      box-shadow: -16px 0 48px #0003;
+      overflow: auto;
+    }
+    .stage[data-compare="true"] .drawer-shell {
+      border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow);
+      max-height: calc(100dvh - 104px);
+    }
+    .compare-caption {
+      display: none; margin-bottom: 12px; font-size: var(--text-sm); font-weight: 600; color: var(--muted);
+    }
+    .stage[data-compare="true"] .compare-caption { display: block; }
+    .dialog-heading {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--soft-line);
+    }
+    .dialog-heading h2 { font-size: var(--text-heading); font-weight: 600; letter-spacing: -.02em; }
+
+    /* 通用按钮与表单（与 style.css 一致） */
+    .secondary, .quiet {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border-radius: 4px; font-weight: 500;
+      transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+    }
+    .secondary { padding: 7px 12px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: var(--text-body); }
+    .secondary:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--muted); }
+    .quiet { padding: 5px 6px; font-size: var(--text-sm); color: var(--muted); }
+    .quiet:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+    .drawer-shell label { display: block; color: var(--secondary); font-size: var(--text-sm); margin: 12px 0 5px; }
+    .drawer-shell input, .drawer-shell select {
+      width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 4px;
+      background: var(--canvas); padding: 9px 10px; color: var(--ink);
+      font: var(--text-body)/1.5 var(--font-sans);
+    }
+    .drawer-shell select:disabled { opacity: .55; cursor: not-allowed; }
+    .side-hint { color: var(--muted); font-size: var(--text-sm); line-height: 1.55; margin: 8px 0; }
+
+    /* =======================================================
+       新方案样式（可直接合入 localdesk/static/style.css）
+       ======================================================= */
+    .new-drawer .allowlist-mode-bar {
+      padding: 9px 12px;
+      margin-bottom: 14px;
+      border: 1px solid var(--soft-line);
+      border-left: 2px solid var(--status-pending);
+      border-radius: 4px;
+      background: var(--canvas);
+      color: var(--secondary);
+      font-size: var(--text-sm);
+      line-height: 1.5;
+    }
+    .new-drawer .allowlist-mode-bar[data-active="true"] {
+      border-left-color: var(--status-pass);
+    }
+    .new-drawer .allowlist-warning-box {
+      padding: 9px 12px;
+      margin: 0 0 14px;
+      border: 1px solid var(--soft-line);
+      border-left: 2px solid var(--status-fail);
+      border-radius: 4px;
+      background: var(--status-fail-bg);
+      color: var(--status-fail);
+      font-size: var(--text-sm);
+      line-height: 1.5;
+    }
+    .new-drawer .allowlist-section {
+      padding-top: 16px;
+      margin-top: 16px;
+      border-top: 1px solid var(--soft-line);
+    }
+    .new-drawer .allowlist-section:first-of-type {
+      padding-top: 0;
+      margin-top: 0;
+      border-top: 0;
+    }
+    .new-drawer .allowlist-section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .new-drawer .allowlist-section-head h3 {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .new-drawer .allowlist-count {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+    .new-drawer .allowlist-empty {
+      padding: 14px 12px;
+      border: 1px dashed var(--line);
+      border-radius: 4px;
+      color: var(--muted);
+      font-size: var(--text-sm);
+      line-height: 1.55;
+    }
+    .new-drawer .allowlist-empty strong {
+      display: block;
+      color: var(--secondary);
+      font-weight: 500;
+      margin-bottom: 2px;
+    }
+    .new-drawer .allowlist-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 0;
+      border-top: 1px solid var(--soft-line);
+    }
+    .new-drawer .allowlist-row:first-child { border-top: 0; padding-top: 4px; }
+    .new-drawer .allowlist-rule { flex: 1; min-width: 0; display: grid; gap: 4px; }
+    .new-drawer .allowlist-rule-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+    .new-drawer .allowlist-rule strong { font-size: var(--text-body); font-weight: 600; color: var(--ink); }
+    .new-drawer .allowlist-source { font-size: var(--text-sm); color: var(--muted); }
+    .new-drawer .allowlist-rule code {
+      display: block;
+      padding: 5px 8px;
+      border-radius: 4px;
+      background: var(--canvas);
+      border: 1px solid var(--soft-line);
+      color: var(--ink);
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+    }
+    .new-drawer .allowlist-meta {
+      display: block;
+      font-size: var(--text-sm);
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .new-drawer .allowlist-row .quiet { flex: none; margin-top: 2px; }
+    .new-drawer .allowlist-row .quiet:hover:not(:disabled) { color: var(--status-fail); }
+
+    /* Git 策略提示 */
+    .new-drawer .git-help {
+      margin-top: 8px;
+      font-size: var(--text-sm);
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .new-drawer .git-help[data-level="write"] {
+      padding: 7px 10px;
+      border-left: 2px solid var(--status-pending);
+      background: var(--status-pending-bg);
+      color: var(--ink);
+      border-radius: 0 4px 4px 0;
+    }
+
+    /* 项目推荐命令（修复后） */
+    .new-drawer .allowlist-preset {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 0;
+      border-top: 1px solid var(--soft-line);
+    }
+    .new-drawer .allowlist-preset:first-child { border-top: 0; padding-top: 4px; }
+    .new-drawer .allowlist-preset-info { flex: 1; min-width: 0; display: grid; gap: 3px; }
+    .new-drawer .allowlist-preset-info strong { font-size: var(--text-body); font-weight: 500; color: var(--ink); }
+    .new-drawer .allowlist-preset-info code {
+      display: block;
+      font-size: var(--text-sm);
+      color: var(--secondary);
+      overflow-wrap: anywhere;
+    }
+    .new-drawer .allowlist-preset .secondary {
+      flex: none;
+      width: auto;
+      white-space: nowrap;
+      padding: 5px 11px;
+      font-size: var(--text-sm);
+    }
+
+    /* 手动添加表单 */
+    .new-drawer .allowlist-add { display: grid; gap: 10px; }
+    .new-drawer .allowlist-add label { margin: 0 0 4px; }
+    .new-drawer .allowlist-add-field { display: grid; min-width: 0; }
+    .new-drawer .allowlist-add-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .new-drawer .mono-input { font-family: var(--font-mono) !important; font-size: var(--text-sm) !important; }
+    .new-drawer .field-note { margin-top: 4px; font-size: var(--text-sm); color: var(--muted); }
+    .new-drawer .allowlist-add-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .new-drawer .allowlist-status:not(:empty) { color: var(--status-fail); font-size: var(--text-sm); }
+
+    /* =======================================================
+       旧实现问题复现（照搬当前 style.css 第 194-196 行）
+       ======================================================= */
+    .legacy-drawer { display: none; }
+    .stage[data-compare="true"] .legacy-drawer { display: block; }
+    .legacy-drawer .allowlist-presets { margin: 20px 0; }
+    .legacy-drawer .allowlist-presets h3 { font-size: var(--text-body); margin: 20px 0 8px; }
+    .legacy-drawer .allowlist-preset { padding: 10px 0; border-top: 1px solid var(--soft-line); }
+    .legacy-drawer .allowlist-preset > button {
+      display: flex; align-items: center; justify-content: space-between;
+      width: 100%; padding: 6px 0; text-align: left;
+    }
+    .legacy-drawer .allowlist-preset > button::after {
+      content: ""; width: 6px; height: 6px; margin: 0 4px 3px 6px;
+      border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg);
+    }
+    .legacy-drawer .allowlist-row { display: flex; align-items: flex-start; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--soft-line); }
+    .legacy-drawer .allowlist-rule { flex: 1; min-width: 0; }
+    .legacy-drawer .allowlist-rule span { display: block; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+    .legacy-drawer .allowlist-rule code { display: block; overflow-wrap: anywhere; }
+    .legacy-drawer .allowlist-add { display: grid; gap: 5px; margin-top: 20px; }
+    .legacy-drawer .allowlist-add .secondary { justify-self: start; margin-top: 6px; }
+
+    .toast {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+      padding: 8px 14px; border: 1px solid var(--line); border-radius: 4px;
+      background: var(--paper); color: var(--ink); font-size: var(--text-sm); box-shadow: var(--shadow);
+    }
+
+    @media (max-width: 960px) {
+      .stage, .stage[data-compare="true"] { grid-template-columns: 1fr; padding: 0; }
+      .canvas-mock { display: none; }
+      .drawer-shell { border-left: 0; }
+    }
+    @media (max-width: 520px) {
+      .new-drawer .allowlist-add-meta { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="preview-bar">
+    <div class="preview-title">
+      命令白名单抽屉 · 设计原型
+      <span>配套 docs/allowlist-drawer-spec.md</span>
+    </div>
+    <div class="preview-controls">
+      <div class="seg" role="group" aria-label="执行模式模拟">
+        <button type="button" data-mode="ask" aria-pressed="false">询问</button>
+        <button type="button" data-mode="read" aria-pressed="false">只读</button>
+        <button type="button" data-mode="write" aria-pressed="false">读写</button>
+        <button type="button" data-mode="all" aria-pressed="true">全自动</button>
+      </div>
+      <button type="button" id="toggle-compare" class="chip-btn" aria-pressed="false">新旧并排对比</button>
+      <button type="button" id="toggle-warning" class="chip-btn" aria-pressed="false">模拟配置告警</button>
+      <button type="button" id="toggle-empty" class="chip-btn" aria-pressed="false">清空已信任</button>
+      <button type="button" id="toggle-theme" class="chip-btn" aria-pressed="false">切换浅色主题</button>
+    </div>
+  </header>
+
+  <main class="stage" id="stage" data-compare="false">
+    <section class="canvas-mock">
+      <h1>右侧抽屉改造要点</h1>
+      <p>点击顶部「新旧并排对比」可直接看到当前线上样式与新方案的差异；右侧抽屉支持真实添加、一键信任、移除、切换执行模式与校验报错演示。</p>
+      <ul class="issue-list">
+        <li><strong>修复推荐按钮样式错位</strong>：移除旧手风琴遗留的 <code>width: 100%</code> 与 <code>::after</code> 向下箭头；名称与命令分两行排版，无别名时不再重复输出命令。</li>
+        <li><strong>重构 4 段式信息层级</strong>：顶部模式生效状态条 → 已信任命令（含 <code>N / 64</code> 计数）→ 本次工作台 Git 策略 → 项目推荐与手动添加。</li>
+        <li><strong>补全防呆与就近反馈</strong>：非全自动模式明确提示生效前提；Git 写入档位高亮提醒；校验错误紧贴「信任这条命令」按钮，添加后同步清空显示名称。</li>
+        <li><strong>兼容全部既有测试契约</strong>：保留 <code>#allowlist-list</code>、<code>.allowlist-preset</code>、<code>#git-policy</code>、完整标签文案与 <code>aria-label</code>。</li>
+      </ul>
+    </section>
+
+    <!-- 旧实现复现（对比模式下可见） -->
+    <aside class="drawer-shell legacy-drawer" aria-label="当前问题复现">
+      <div class="compare-caption">改造前 · 当前线上实现（问题复现）</div>
+      <div class="dialog-heading">
+        <h2>命令白名单</h2>
+        <button type="button" class="quiet">关闭</button>
+      </div>
+      <p class="side-hint">完整命令和工作目录匹配时，已连接的聊天可在「全自动」模式下自动执行。本机直接运行登记的程序，自动执行最长 30 秒。</p>
+      <div class="allowlist-presets">
+        <h3>项目推荐命令</h3>
+        <div class="allowlist-preset">
+          <strong>Python 单元测试</strong><code>python3 -m unittest discover -s tests -v</code>
+          <button type="button" class="secondary">信任</button>
+        </div>
+        <div class="allowlist-preset">
+          <strong>git status --short</strong><code>git status --short</code>
+          <button type="button" class="secondary">信任</button>
+        </div>
+      </div>
+      <div class="task-list">
+        <div class="allowlist-row">
+          <div class="allowlist-rule">
+            <strong>测试套件</strong>
+            <code>python3 -m unittest tests/test_allowlist.py</code>
+            <span>工作目录 . · 程序 /opt/homebrew/bin/python3</span>
+          </div>
+          <button type="button" class="quiet">移除</button>
+        </div>
+      </div>
+      <label for="legacy-git">本次工作台的 Git 自动执行权限</label>
+      <select id="legacy-git"><option>关闭，逐条审批</option></select>
+      <p class="side-hint">仅在「全自动」模式生效，重启后关闭。写入权限可修改仓库和推送变更。</p>
+      <div class="allowlist-add">
+        <label>显示名称（可选）</label><input value="">
+        <label>完整命令</label><input placeholder="例如 git status --short">
+        <label>工作目录（项目相对路径）</label><input placeholder="默认使用项目根目录 .">
+        <button type="button" class="secondary">信任这条命令</button>
+      </div>
+    </aside>
+
+    <!-- 新设计方案（完整交互） -->
+    <aside class="drawer-shell new-drawer" id="trusted-dialog" aria-labelledby="trusted-title">
+      <div class="compare-caption">改造后 · 优化设计方案（可交互）</div>
+      <div class="dialog-heading">
+        <h2 id="trusted-title">命令白名单</h2>
+        <button type="button" class="quiet">关闭</button>
+      </div>
+
+      <section id="allowlist-settings">
+        <div id="allowlist-mode-bar" class="allowlist-mode-bar" data-active="true"></div>
+        <p id="allowlist-warning" class="allowlist-warning-box" role="status" hidden>无法读取当前项目的受信任命令配置。请检查本机配置。</p>
+
+        <!-- 区块 1：已信任命令 -->
+        <div class="allowlist-section">
+          <div class="allowlist-section-head">
+            <h3>已信任命令</h3>
+            <span id="allowlist-count" class="allowlist-count">0 / 64</span>
+          </div>
+          <div id="allowlist-list"></div>
+        </div>
+
+        <!-- 区块 2：Git 自动执行权限 -->
+        <div class="allowlist-section">
+          <div class="allowlist-section-head">
+            <h3>本次工作台的 Git 自动执行权限</h3>
+            <span class="allowlist-count">重启后重置</span>
+          </div>
+          <label for="git-policy" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">本次工作台的 Git 自动执行权限</label>
+          <select id="git-policy">
+            <option value="off">关闭，逐条审批</option>
+            <option value="read">自动只读检查</option>
+            <option value="write">允许写入与远端操作</option>
+          </select>
+          <p id="git-policy-help" class="git-help"></p>
+        </div>
+
+        <!-- 区块 3.1：项目推荐命令 -->
+        <div id="allowlist-presets" class="allowlist-section allowlist-presets">
+          <div class="allowlist-section-head">
+            <h3>项目推荐命令</h3>
+            <span id="preset-count" class="allowlist-count"></span>
+          </div>
+          <div id="allowlist-preset-list"></div>
+        </div>
+
+        <!-- 区块 3.2：手动添加命令 -->
+        <div class="allowlist-section">
+          <div class="allowlist-section-head">
+            <h3>手动添加命令</h3>
+          </div>
+          <div class="allowlist-add">
+            <div class="allowlist-add-field">
+              <label for="allowlist-entry">完整命令</label>
+              <input id="allowlist-entry" class="mono-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" dir="auto" placeholder="例如 git status --short">
+              <span class="field-note">仅支持独立程序与字面参数，不支持引号、管道或 &amp;&amp;。</span>
+            </div>
+            <div class="allowlist-add-meta">
+              <div class="allowlist-add-field">
+                <label for="allowlist-cwd">工作目录（项目相对路径）</label>
+                <input id="allowlist-cwd" class="mono-input" type="text" maxlength="1024" autocomplete="off" spellcheck="false" dir="auto" placeholder="默认 .">
+              </div>
+              <div class="allowlist-add-field">
+                <label for="allowlist-alias">显示名称（可选）</label>
+                <input id="allowlist-alias" type="text" maxlength="40" autocomplete="off" placeholder="最多 40 字">
+              </div>
+            </div>
+            <div class="allowlist-add-actions">
+              <button type="button" id="allowlist-add" class="secondary" disabled>信任这条命令</button>
+              <p id="allowlist-status" class="allowlist-status" role="status"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script>
+    const MODE_LABEL = { ask: "询问", read: "只读", write: "读写", all: "全自动" };
+    const SOURCE_LABEL = { discovered: "项目推荐", legacy_task: "启动任务", user: "" };
+    const LITERAL_PROG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+    const LITERAL_ARG = /^[A-Za-z0-9_./:=+@,-]+$/;
+
+    let state = {
+      mode: "all",
+      gitPolicy: "read",
+      warning: false,
+      allowlist: [
+        { command: "python3 -m unittest tests/test_allowlist.py", cwd: ".", program: "/opt/homebrew/bin/python3", alias: "白名单单元测试", source: "user" },
+        { command: "node tests/proof-ui-smoke.cjs", cwd: ".", program: "/opt/homebrew/bin/node", alias: "UI 冒烟测试", source: "discovered" },
+        { command: "python3 scripts/build.py", cwd: ".", program: "/opt/homebrew/bin/python3", alias: "构建工作台", source: "legacy_task" }
+      ],
+      presets: [
+        { command: "python3 -m unittest discover -s tests -v", cwd: ".", alias: "Python 单元测试" },
+        { command: "git status --short", cwd: ".", alias: "" },
+        { command: "node tests/chat-ui-smoke.cjs", cwd: ".", alias: "聊天流程冒烟" },
+        { command: "npm run lint", cwd: "extension", alias: "扩展代码检查" }
+      ]
+    };
+
+    const $ = id => document.getElementById(id);
+    let toastTimer = null;
+    function toast(msg) {
+      const el = $("toast");
+      el.textContent = msg; el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+    }
+
+    function renderModeBar() {
+      const bar = $("allowlist-mode-bar");
+      const active = state.mode === "all";
+      bar.dataset.active = String(active);
+      bar.textContent = active
+        ? "全自动模式已启用：下方规则匹配时自动执行，单次最长 30 秒。"
+        : `当前为「${MODE_LABEL[state.mode]}」模式，规则暂不自动放行；切至「全自动」后生效。`;
+
+      const sel = $("git-policy");
+      sel.value = state.gitPolicy;
+      sel.disabled = !active && state.gitPolicy === "off";
+      const help = $("git-policy-help");
+      help.dataset.level = state.gitPolicy;
+      if (!active && state.gitPolicy === "off") {
+        help.textContent = "需先在底部输入区切至「全自动」模式后才能开启。";
+      } else if (state.gitPolicy === "off") {
+        help.textContent = "所有 Git 命令均逐条确认后执行。";
+      } else if (state.gitPolicy === "read") {
+        help.textContent = "仅自动放行只读检查（如 status、diff、log），写入与远端操作仍需审批。";
+      } else {
+        help.textContent = "已允许自动修改仓库状态、提交与推送远端，请审慎使用；重启工作台后自动关闭。";
+      }
+    }
+
+    function renderAllowlist() {
+      const box = $("allowlist-list");
+      box.replaceChildren();
+      $("allowlist-count").textContent = `${state.allowlist.length} / 64`;
+      if (!state.allowlist.length) {
+        const empty = document.createElement("div");
+        empty.className = "allowlist-empty";
+        empty.innerHTML = "<strong>尚未添加受信任命令</strong>可从下方项目推荐中一键信任，或手动登记精确命令。";
+        box.append(empty);
+        return;
+      }
+      for (const item of state.allowlist) {
+        const row = document.createElement("div");
+        row.className = "allowlist-row";
+        const rule = document.createElement("div");
+        rule.className = "allowlist-rule";
+
+        const srcText = SOURCE_LABEL[item.source] || "";
+        if (item.alias || srcText) {
+          const head = document.createElement("div");
+          head.className = "allowlist-rule-head";
+          if (item.alias) {
+            const title = document.createElement("strong");
+            title.textContent = item.alias;
+            head.append(title);
+          }
+          if (srcText) {
+            const src = document.createElement("span");
+            src.className = "allowlist-source";
+            src.textContent = item.alias ? `· ${srcText}` : srcText;
+            head.append(src);
+          }
+          rule.append(head);
+        }
+
+        const code = document.createElement("code");
+        code.textContent = item.command;
+        const meta = document.createElement("span");
+        meta.className = "allowlist-meta";
+        meta.textContent = `工作目录 ${item.cwd} · 程序 ${item.program}`;
+        meta.title = meta.textContent;
+        rule.append(code, meta);
+        row.append(rule);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "quiet";
+        if (item.source === "legacy_task") {
+          btn.disabled = true;
+          btn.textContent = "启动任务";
+          btn.title = "会话级命令，重启时移除 --tasks 配置即可取消";
+        } else {
+          btn.textContent = "移除";
+          btn.setAttribute("aria-label", `移除白名单命令 ${item.command}，工作目录 ${item.cwd}`);
+          btn.onclick = () => {
+            state.allowlist = state.allowlist.filter(x => !(x.command === item.command && x.cwd === item.cwd));
+            renderAll();
+            toast("已移除受信任命令");
+          };
+        }
+        row.append(btn);
+        box.append(row);
+      }
+    }
+
+    function renderPresets() {
+      const box = $("allowlist-preset-list");
+      box.replaceChildren();
+      const remaining = state.presets.filter(p => !state.allowlist.some(a => a.command === p.command && a.cwd === p.cwd));
+      $("allowlist-presets").hidden = !remaining.length;
+      $("preset-count").textContent = `${remaining.length} 条可用`;
+      for (const p of remaining) {
+        const row = document.createElement("div");
+        row.className = "allowlist-preset";
+        const info = document.createElement("div");
+        info.className = "allowlist-preset-info";
+        if (p.alias && p.alias !== p.command) {
+          const title = document.createElement("strong");
+          title.textContent = p.alias;
+          info.append(title);
+        }
+        const code = document.createElement("code");
+        code.textContent = p.command;
+        info.append(code);
+        if (p.cwd && p.cwd !== ".") {
+          const cwd = document.createElement("span");
+          cwd.className = "allowlist-meta";
+          cwd.textContent = `工作目录 ${p.cwd}`;
+          info.append(cwd);
+        }
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "secondary";
+        add.textContent = "信任";
+        add.onclick = () => {
+          const prog = p.command.split(" ")[0];
+          state.allowlist.push({ command: p.command, cwd: p.cwd, program: `/usr/local/bin/${prog}`, alias: p.alias, source: "discovered" });
+          renderAll();
+          toast("已加入受信任命令");
+        };
+        row.append(info, add);
+        box.append(row);
+      }
+    }
+
+    function renderAll() {
+      $("allowlist-warning").hidden = !state.warning;
+      renderModeBar();
+      renderAllowlist();
+      renderPresets();
+      $("allowlist-add").disabled = !$("allowlist-entry").value.trim();
+    }
+
+    $("allowlist-entry").addEventListener("input", () => {
+      $("allowlist-status").textContent = "";
+      $("allowlist-add").disabled = !$("allowlist-entry").value.trim();
+    });
+
+    $("allowlist-add").onclick = () => {
+      const raw = $("allowlist-entry").value.trim();
+      const cwd = $("allowlist-cwd").value.trim() || ".";
+      const alias = $("allowlist-alias").value.trim();
+      const parts = raw.split(" ").filter(Boolean);
+      if (!parts.length || !LITERAL_PROG.test(parts[0]) || parts.slice(1).some(p => !LITERAL_ARG.test(p))) {
+        $("allowlist-status").textContent = "受信任命令仅支持独立程序名称和不含引号、转义或 Shell 控制符的字面参数。";
+        return;
+      }
+      if (cwd.startsWith("/") || cwd.includes("..")) {
+        $("allowlist-status").textContent = "工作目录必须是项目内的相对路径。";
+        return;
+      }
+      $("allowlist-status").textContent = "";
+      state.allowlist = state.allowlist.filter(x => !(x.command === raw && x.cwd === cwd));
+      state.allowlist.push({ command: raw, cwd, program: `/usr/bin/${parts[0]}`, alias, source: "user" });
+      $("allowlist-entry").value = "";
+      $("allowlist-cwd").value = "";
+      $("allowlist-alias").value = "";
+      renderAll();
+      toast("已加入受信任命令");
+    };
+
+    $("git-policy").addEventListener("change", e => {
+      state.gitPolicy = e.target.value;
+      renderModeBar();
+      toast("Git 权限已更新");
+    });
+
+    document.querySelectorAll("[data-mode]").forEach(btn => {
+      btn.onclick = () => {
+        state.mode = btn.dataset.mode;
+        if (state.mode !== "all") state.gitPolicy = "off";
+        document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+        renderModeBar();
+      };
+    });
+
+    $("toggle-compare").onclick = e => {
+      const stage = $("stage");
+      const next = stage.dataset.compare !== "true";
+      stage.dataset.compare = String(next);
+      e.currentTarget.setAttribute("aria-pressed", String(next));
+    };
+    $("toggle-warning").onclick = e => {
+      state.warning = !state.warning;
+      e.currentTarget.setAttribute("aria-pressed", String(state.warning));
+      renderAll();
+    };
+    $("toggle-empty").onclick = e => {
+      state.allowlist = [];
+      renderAll();
+    };
+    $("toggle-theme").onclick = e => {
+      const root = document.documentElement;
+      const isLight = root.getAttribute("data-theme") === "light";
+      root.setAttribute("data-theme", isLight ? "dark" : "light");
+      e.currentTarget.textContent = isLight ? "切换浅色主题" : "切换暗色主题";
+      e.currentTarget.setAttribute("aria-pressed", String(!isLight));
+    };
+
+    renderAll();
+  </script>
+</body>
+</html>

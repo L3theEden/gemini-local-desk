@@ -13,6 +13,8 @@ const media = matchMedia("(max-width:1023px)");
 let ready = false, task = "", changingPolicy = false, localOffline = false;
 let mode = "ask", source = null, macAvailable = false, paired = false, bridge = null;
 let allowlist = [], allowlistBusy = false;
+let allowlistLoaded = false, allowlistWorkspace = null, allowlistWorkspaceRevision = 0;
+let discoveredCommands = [], expandedPresets = false, discoverySerial = 0;
 let gitAuto = false, gitPolicy = "off", changingGitAuto = false;
 let resumableMac = null, uncertainResume = null;
 let historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
@@ -437,10 +439,27 @@ function controls() {
   const gitOption = $("git-policy");
   if (!changingGitAuto) gitOption.value = gitPolicy;
   gitOption.disabled = locked || changingGitAuto || changingPolicy || (mode !== "all" && gitPolicy === "off");
+  const automatic = mode === "all", policyName = {ask:"询问",read:"只读",write:"读写",all:"全自动"}[mode];
+  for (const option of gitOption.options) option.disabled = !automatic && option.value !== "off";
+  $("allowlist-mode-bar").dataset.active = String(automatic);
+  $("allowlist-mode-bar").textContent = automatic
+    ? "全自动模式已启用：已连接聊天的规则匹配时自动执行，单次最长 30 秒。"
+    : `当前为「${policyName}」模式，规则暂不自动放行；切至「全自动」后生效。`;
+  const gitHelp = $("git-policy-help");
+  gitHelp.dataset.level = gitPolicy;
+  gitHelp.textContent = {
+    off:"关闭 Git 专项放行；已信任的精确命令仍按白名单处理。",
+    read:"仅自动放行只读检查（如 status、diff、log），写入与远端操作仍需审批；精确白名单另行生效。",
+    write:"允许修改仓库状态、提交与推送远端，请审慎使用。重启或切换项目后重置。"
+  }[gitPolicy];
+  const gitLock = $("git-policy-lock-hint");
+  gitLock.hidden = automatic;
+  gitLock.textContent = gitPolicy === "off" ? "需先在底部输入区切至「全自动」模式后才能开启。"
+    : "当前模式暂停 Git 自动放行；已选权限保留，可在此关闭。切回「全自动」后生效。";
   const allowlistLocked = locked || allowlistBusy;
   $("allowlist-entry").disabled = $("allowlist-cwd").disabled = $("allowlist-alias").disabled = allowlistLocked;
   $("allowlist-add").disabled = allowlistLocked || !$("allowlist-entry").value.trim();
-  for (const button of $("allowlist-list").querySelectorAll("button")) button.disabled = allowlistLocked;
+  for (const button of $("allowlist-list").querySelectorAll("button")) button.disabled = allowlistLocked || button.dataset.legacyTask === "true";
   for (const button of $("allowlist-preset-list").querySelectorAll("[data-add-preset]")) button.disabled = allowlistLocked;
   $("question-help").textContent = {
     ask:"每次批准后才读取、修改项目或运行命令。",
@@ -562,8 +581,8 @@ function applyOverview(data) {
   if (!changingGitAuto) {gitAuto = data.git_auto === true; gitPolicy = data.git_policy || "off";}
   // Rebuild rows only when the list actually changed so the 1.2 s poll
   // never steals focus from the add form.
-  if (!allowlistBusy && Array.isArray(data.allowlist) && JSON.stringify(data.allowlist) !== JSON.stringify(allowlist)) {
-    allowlist = data.allowlist; renderAllowlist();
+  if (!allowlistBusy && Array.isArray(data.allowlist) && (!allowlistLoaded || JSON.stringify(data.allowlist) !== JSON.stringify(allowlist))) {
+    allowlistLoaded = true; allowlist = data.allowlist; renderAllowlist(); renderAllowlistPresets();
   }
   const allowlistWarning = $("allowlist-warning");
   allowlistWarning.textContent = data.allowlist_warning || "";
@@ -587,49 +606,97 @@ function applyOverview(data) {
 function renderAllowlist() {
   const box = $("allowlist-list");
   box.replaceChildren();
-  if (!allowlist.length) {box.textContent = "尚未添加受信任命令"; return;}
+  const legacyCount = allowlist.filter(item => item.source === "legacy_task").length;
+  const count = $("allowlist-count");
+  count.textContent = `${allowlist.length - legacyCount} / 64`;
+  count.title = "持久保存的精确规则最多 64 条；启动任务仅在本次工作台生效，不占该上限。";
+  if (legacyCount) {
+    const legacy = document.createElement("span"); legacy.className = "allowlist-source";
+    legacy.textContent = ` · ${legacyCount} 项启动任务`; count.append(legacy);
+  }
+  if (!allowlist.length) {
+    const empty = document.createElement("div"), title = document.createElement("strong"), hint = document.createElement("span");
+    empty.className = "allowlist-empty"; title.textContent = "尚未添加受信任命令";
+    hint.textContent = "可从下方项目推荐中一键信任，或手动登记精确命令。";
+    empty.append(title,hint); box.append(empty); return;
+  }
   for (const {command,cwd,program,alias,source} of allowlist) {
     const row = document.createElement("div"); row.className = "allowlist-row";
     const rule = document.createElement("div"); rule.className = "allowlist-rule";
-    const code = document.createElement("code"); code.textContent = command;
-    const metadata = document.createElement("span");
+    const code = document.createElement("code"); code.className = "allowlist-cmd"; code.textContent = command;
+    const metadata = document.createElement("span"); metadata.className = "allowlist-meta";
     metadata.textContent = "工作目录 " + cwd + " · 程序 " + program;
-    if (alias) {const title = document.createElement("strong"); title.textContent = alias; rule.append(title);}
+    metadata.title = metadata.textContent;
+    const sourceLabel = {user:"",discovered:"项目推荐",legacy_task:"启动任务"}[source] || "";
+    if (alias && alias !== command || sourceLabel) {
+      const head = document.createElement("div"); head.className = "allowlist-rule-head";
+      if (alias && alias !== command) {const title = document.createElement("strong"); title.textContent = alias; head.append(title);}
+      if (sourceLabel) {const label = document.createElement("span"); label.className = "allowlist-source"; label.textContent = sourceLabel; head.append(label);}
+      rule.append(head);
+    }
     rule.append(code,metadata); row.append(rule);
     const remove = document.createElement("button");
     remove.type = "button"; remove.className = "quiet"; remove.textContent = "移除";
     remove.setAttribute("aria-label","移除白名单命令 " + command + "，工作目录 " + cwd);
     remove.onclick = () => {void mutateAllowlist("remove",{entry:command,cwd});};
+    remove.dataset.legacyTask = String(source === "legacy_task");
     if (source === "legacy_task") {remove.disabled = true; remove.textContent = "启动任务"; remove.title = "会话级命令，重启时移除 --tasks 配置即可取消";}
     row.append(remove); box.append(row);
   }
 }
-function renderAllowlistPresets(commands) {
+function renderAllowlistPresets(commands = discoveredCommands) {
+  discoveredCommands = commands;
   const box = $("allowlist-preset-list"); box.replaceChildren();
-  for (const {command,cwd,alias,program} of commands) {
-    if (allowlist.some(item => item.command === command && item.cwd === cwd)) continue;
+  const candidates = discoveredCommands.filter(({command,cwd}) => !allowlist.some(item => item.command === command && item.cwd === cwd));
+  const visible = expandedPresets ? candidates : candidates.slice(0,4);
+  for (const {command,cwd,alias} of visible) {
     const row = document.createElement("div"); row.className = "allowlist-preset";
-    const title = document.createElement("strong"), code = document.createElement("code"), add = document.createElement("button");
-    title.textContent = alias || command; code.textContent = command;
+    const info = document.createElement("div"); info.className = "allowlist-preset-info";
+    if (alias && alias !== command) {const title = document.createElement("strong"); title.textContent = alias; info.append(title);}
+    const code = document.createElement("code"), add = document.createElement("button"); code.textContent = command; info.append(code);
+    if (cwd && cwd !== ".") {const location = document.createElement("span"); location.className = "allowlist-meta"; location.textContent = "工作目录 " + cwd; info.append(location);}
     add.type = "button"; add.className = "secondary"; add.dataset.addPreset = ""; add.textContent = "信任";
     add.onclick = () => void mutateAllowlist("add",{entry:command,cwd,alias,source:"discovered"});
-    row.append(title,code,add); box.append(row);
+    row.append(info,add); box.append(row);
   }
-  $("allowlist-presets").hidden = !box.childElementCount;
+  $("allowlist-preset-count").textContent = `${candidates.length} 条可添加`;
+  const more = $("allowlist-presets-more");
+  more.hidden = candidates.length <= 4;
+  more.textContent = expandedPresets ? "收起推荐" : `查看全部 ${candidates.length} 条推荐`;
+  more.setAttribute("aria-expanded",String(expandedPresets));
+  $("allowlist-presets").hidden = !candidates.length;
 }
+function resetAllowlistDiscovery() {
+  ++allowlistWorkspaceRevision; ++discoverySerial;
+  discoveredCommands = []; expandedPresets = false; renderAllowlistPresets();
+  $("allowlist-presets-disclosure").open = true;
+  setRuleStatus("allowlist-status",""); setRuleStatus("git-policy-status","");
+}
+function setRuleStatus(id,message,kind = "error") {
+  const status = $(id); status.textContent = message; status.dataset.kind = kind; status.hidden = !message;
+}
+$("allowlist-presets-more").onclick = () => {expandedPresets = !expandedPresets; renderAllowlistPresets(); controls();};
 async function mutateAllowlist(action,body) {
   if (allowlistBusy || !ready || localOffline) return;
-  allowlistBusy = true; ++generation; $("allowlist-status").textContent = ""; controls();
+  const workspace = allowlistWorkspaceRevision;
+  allowlistBusy = true; ++generation; setRuleStatus("allowlist-status",""); controls();
   try {
     const reply = await api("allowlist/" + action,body);
-    allowlist = reply.allowlist; renderAllowlist();
+    if (workspace !== allowlistWorkspaceRevision) return;
+    allowlist = reply.allowlist; allowlistLoaded = true; renderAllowlist(); renderAllowlistPresets();
     if (action === "add") {
-      $("allowlist-entry").value = "";
-      $("allowlist-cwd").value = "";
-      feedback("已加入受信任命令");
+      if (body.source !== "discovered") {
+        $("allowlist-entry").value = "";
+        $("allowlist-cwd").value = "";
+        $("allowlist-alias").value = "";
+      }
     }
+    const message = action === "add" ? "已加入受信任命令" : "已移除受信任命令";
+    setRuleStatus("allowlist-status",message,"success"); feedback(message);
   } catch (err) {
-    $("allowlist-status").textContent = err.message || "白名单更新失败，请稍后重试。";
+    if (workspace !== allowlistWorkspaceRevision) return;
+    setRuleStatus("allowlist-status",err.message || "白名单更新失败，请稍后重试。");
+    $("allowlist-status").scrollIntoView({block:"nearest"});
   } finally {allowlistBusy = false; ++generation; controls(); void refresh();}
 }
 $("allowlist-add").onclick = () => {
@@ -637,8 +704,8 @@ $("allowlist-add").onclick = () => {
     void mutateAllowlist("add",{entry:$("allowlist-entry").value,cwd:$("allowlist-cwd").value.trim() || ".",alias:$("allowlist-alias").value.trim()});
   }
 };
-$("allowlist-entry").addEventListener("input",controls);
-for (const input of [$("allowlist-entry"),$("allowlist-cwd")]) {
+for (const input of [$("allowlist-entry"),$("allowlist-cwd"),$("allowlist-alias")]) {
+  input.addEventListener("input",() => {setRuleStatus("allowlist-status",""); controls();});
   input.addEventListener("keydown",e => {
     if (e.key === "Enter" && !e.isComposing && !$("allowlist-add").disabled) {e.preventDefault(); $("allowlist-add").click();}
   });
@@ -712,6 +779,7 @@ async function connect() {
   if (!token) {connection("error","未连接"); notice("请从启动终端打开带令牌的完整工作台链接。"); return;}
   try {
     const data = await api("session");
+    if (allowlistWorkspace !== data.workspace) {allowlistWorkspace = data.workspace; resetAllowlistDiscovery();}
     const name = data.workspace.split(/[\\/]/).filter(Boolean).at(-1) || data.workspace;
     $("workspace").textContent = name;
     $("workspace-path").textContent = data.workspace;
@@ -907,9 +975,15 @@ $("policy-reset").onclick = () => void setPolicy("ask");
 $("policy-options").addEventListener("change",changePolicy); $("policy-mobile").addEventListener("change",changePolicy);
 $("git-policy").addEventListener("change",async e => {
   if (!ready || localOffline || changingGitAuto || changingPolicy) return;
-  changingGitAuto = true; ++generation; controls();
-  try {const result = await api("git-policy",{level:e.target.value}); gitPolicy = result.git_policy; gitAuto = gitPolicy !== "off"; feedback("Git 权限已更新");}
-  catch (err) {report(err);}
+  const workspace = allowlistWorkspaceRevision;
+  changingGitAuto = true; ++generation; setRuleStatus("git-policy-status",""); controls();
+  try {
+    const result = await api("git-policy",{level:e.target.value});
+    if (workspace !== allowlistWorkspaceRevision) return;
+    gitPolicy = result.git_policy; gitAuto = gitPolicy !== "off";
+    setRuleStatus("git-policy-status","Git 权限已更新","success"); feedback("Git 权限已更新");
+  }
+  catch (err) {if (workspace === allowlistWorkspaceRevision) setRuleStatus("git-policy-status",err.message);}
   finally {changingGitAuto = false; ++generation; controls(); await refresh();}
 });
 async function copyText(text) {
@@ -1360,6 +1434,7 @@ $("workspace-switch").onclick = async () => {
   if (!await confirmSwitchLoss()) return;
   $("workspace-switch").disabled = true; $("workspace-switch-status").textContent = "正在切换项目…";
   try {
+    resetAllowlistDiscovery();
     await api("workspace/switch",{path});
     ++historyViewGeneration; archivedSession = null; newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
@@ -1407,7 +1482,15 @@ $("new-session").onclick = async () => {
 $("guide-connect").onclick = openConnection;
 $("open-trusted").onclick = async () => {
   openPanel("trusted-dialog");
-  try {const reply = await api("trusted/discover"); renderAllowlistPresets(reply.discovered_commands || []);} catch (error) {$("allowlist-status").textContent = error.message;}
+  const serial = ++discoverySerial, workspace = allowlistWorkspaceRevision;
+  expandedPresets = false; renderAllowlistPresets();
+  try {
+    const reply = await api("trusted/discover");
+    if (serial !== discoverySerial || workspace !== allowlistWorkspaceRevision) return;
+    renderAllowlistPresets(reply.discovered_commands || []); controls();
+  } catch (error) {
+    if (serial === discoverySerial && workspace === allowlistWorkspaceRevision) setRuleStatus("allowlist-status",error.message);
+  }
 };
 for (const button of document.querySelectorAll("[data-close-dialog]")) button.onclick = () => closeDialog(button.closest("dialog"));
 $("reject-feedback").addEventListener("input",controls);
@@ -1599,7 +1682,7 @@ async function refreshWorkspaceViews(force = false) {
           };
           row.append(railButton(item.name,item.path,async () => {
             if (!await confirmSwitchLoss()) return;
-            try {await api("workspace/switch",{path:item.path}); ++historyViewGeneration; archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
+            try {resetAllowlistDiscovery(); await api("workspace/switch",{path:item.path}); ++historyViewGeneration; archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
             catch (error) {feedback(error.message);}
           }), forget);
           workspaces.append(row);
@@ -1692,7 +1775,7 @@ async function undoChange(id) {
 }
 $("messages").addEventListener("click",event => {const button = event.target.closest("[data-undo-checkpoint]"); if (button && !button.disabled) void undoChange(button.dataset.undoCheckpoint);});
 $("undo-confirm").onclick = async () => {
-  if (!undoPreview || $("undo-confirm").disabled) return; $("undo-confirm").disabled = $("undo-cancel").disabled = true;
+  if (!undoPreview || $("undo-confirm").disabled) return; $("undo-confirm").disabled = $("undo-cancel").disabled = $("undo-close").disabled = true;
   try {let result = await api("execute",{id:undoPreview});
     // One explicit approval may settle the whole remaining chain on request;
     // each step still goes through the same server-side review.
@@ -1702,18 +1785,18 @@ $("undo-confirm").onclick = async () => {
     if (result.status === "conflict") {undoPreview = result.preview_id; $("undo-title").textContent = result.title || "下一处文件已有新改动"; ChatView.detail($("undo-preview"),"edit",result.detail,result.hunks); $("undo-status").textContent = "已撤销前面已确认的修改，请继续核对这一处。";}
     else {if (result.result?.error) throw new Error(result.result.error); undoPreview = null; $("undo-apply-remaining").checked = false; closeDialog($("undo-dialog")); feedback("已按预览回退文件"); void refreshWorkspaceViews(true);}}
   catch (error) {$("undo-status").textContent = error.message; undoPreview = null;}
-  finally {$("undo-confirm").disabled = $("undo-cancel").disabled = false;}
+  finally {$("undo-confirm").disabled = $("undo-cancel").disabled = $("undo-close").disabled = false;}
 };
 async function cancelUndo() {
   if ($("undo-confirm").disabled) return;
-  $("undo-confirm").disabled = $("undo-cancel").disabled = true;
+  $("undo-confirm").disabled = $("undo-cancel").disabled = $("undo-close").disabled = true;
   try {
     if (undoPreview) {try {await api("cancel",{id:undoPreview});} catch {} undoPreview = null;}
     $("undo-apply-remaining").checked = false;
     await closeDialog($("undo-dialog"));
-  } finally {$("undo-confirm").disabled = $("undo-cancel").disabled = false;}
+  } finally {$("undo-confirm").disabled = $("undo-cancel").disabled = $("undo-close").disabled = false;}
 }
-$("undo-cancel").onclick = cancelUndo; $("undo-dialog").oncancel = event => {event.preventDefault(); void cancelUndo();};
+$("undo-cancel").onclick = $("undo-close").onclick = cancelUndo; $("undo-dialog").oncancel = event => {event.preventDefault(); void cancelUndo();};
 function renderReferences() {
   const box = $("reference-chips"); box.replaceChildren();
   for (const path of selectedReferences) {
