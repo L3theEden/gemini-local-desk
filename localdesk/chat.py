@@ -123,6 +123,12 @@ def _history_result(result, reply):
     return encode_preview(_preview_length(len(values), encode_preview)), True
 
 
+def estimate_tokens(text):
+    """CJK-aware token estimate; every consumer must label it as estimated."""
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff")
+    return cjk + (len(text) - cjk) // 4
+
+
 class Chat:
     def __init__(self):
         self.revision = 0
@@ -183,6 +189,17 @@ class Chat:
         if question:
             self._append("user", question, state="queued")
         self.revision += 1
+
+    def context_estimate(self):
+        """Estimated context pressure of this chat from its own rows."""
+        estimated = turns = 0
+        for row in self.messages:
+            if row["role"] == "user":
+                turns += 1
+            if row["role"] in ("user", "assistant", "tool"):
+                estimated += estimate_tokens(row.get("text", ""))
+        level = "high" if estimated >= 60000 or turns >= 18 else "medium" if estimated >= 30000 or turns >= 9 else "low"
+        return {"level": level, "estimated_tokens": estimated, "turns": turns}
 
     def phase(self, bridge):
         if bridge.stopped:

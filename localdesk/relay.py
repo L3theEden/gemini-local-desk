@@ -136,7 +136,8 @@ class Bridge:
         if self.last:
             status["last"] = dict(self.last)
         status.update(question_id=self.chat.question_id, handshake=self.chat.handshake,
-                      can_send=self.chat.phase(self) == "ready", chat_state=self.chat.phase(self))
+                      can_send=self.chat.phase(self) == "ready", chat_state=self.chat.phase(self),
+                      context_pressure=self.chat.context_estimate())
         if self.chat.outbound:
             status["outbound"] = dict(self.chat.outbound)
         return status
