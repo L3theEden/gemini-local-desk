@@ -79,7 +79,7 @@ def main():
         print(f"Gemini Local Desk {__version__}\n工作区  {root}\n{url}\n按 Ctrl+C 结束会话。", flush=True)
         if not args.no_browser:
             try:
-                if not webbrowser.open(url):
+                if not webbrowser.open(server.launch_url()):
                     server.diagnostics.record("server", "browser_open_failed")
             except webbrowser.Error:
                 server.diagnostics.record("server", "browser_open_failed")

@@ -188,3 +188,22 @@ class DeskIntegrationTests(unittest.TestCase):
         self.assertEqual((event["operation"], event["code"], event["status"], event["category"]),
                          ("preview", "internal_error", 500, "type_error"))
         self.assertNotIn("private object contents", json.dumps([report, result]))
+
+    def test_launch_url_redirects_once_without_exposing_token_in_query(self):
+        url = self.server.launch_url()
+        self.assertNotIn(self.server.token, url)
+        path = url.removeprefix(self.server.origin)
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        conn.request("GET", path, headers={"Host": self.server.authority})
+        first = conn.getresponse()
+        first.read()
+        self.assertEqual(first.status, 302)
+        self.assertEqual(first.getheader("Location"), f"/#{self.server.token}")
+        conn.close()
+        # Replaying the single-use launch code must fail.
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        conn.request("GET", path, headers={"Host": self.server.authority})
+        replay = conn.getresponse()
+        replay.read()
+        self.assertEqual(replay.status, 403)
+        conn.close()

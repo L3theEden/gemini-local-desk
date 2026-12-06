@@ -94,6 +94,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         self.engine = engine
         self.diagnostics = Diagnostics()
         self.token = secrets.token_urlsafe(32)
+        self._launch_code = None
+        self._launch_expires = 0.0
         self.session_info = {"workspace": str(root), "tasks": sorted(tasks),
                              "version": __version__, "prompt": instructions(tasks, manual=True)}
         self.pending = {}
@@ -134,6 +136,24 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), DeskHandler)
         self.authority = f"127.0.0.1:{self.server_port}"
         self.origin = "http://" + self.authority
+
+    def launch_url(self, ttl=30.0):
+        """Return a short-lived single-use redirect URL so browser launch args omit the bearer token."""
+        with self.work_lock:
+            self._launch_code = secrets.token_urlsafe(18)
+            self._launch_expires = time.monotonic() + ttl
+            return f"{self.origin}/?launch={self._launch_code}"
+
+    def consume_launch(self, code):
+        with self.work_lock:
+            expected, expires = self._launch_code, self._launch_expires
+            if not expected or time.monotonic() > expires:
+                self._launch_code = None
+                return False
+            if not isinstance(code, str) or not code.isascii() or not hmac.compare_digest(code, expected):
+                return False
+            self._launch_code = None
+            return True
 
     def dispatch(self, route, body):
         if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
@@ -1356,6 +1376,17 @@ class DeskHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") != self.server.authority:
             self.reply(403, {"error": "仅允许指定的本机地址。"})
+        elif self.path.startswith("/?launch="):
+            code = self.path[len("/?launch="):]
+            if self.server.consume_launch(code):
+                self.send_response(302)
+                self.send_header("Location", f"/#{self.server.token}")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+            else:
+                self.reply(403, {"error": "启动链接已失效，请从终端复制完整地址。"})
         elif self.path in self.server.assets:
             self.reply(200, *self.server.assets[self.path])
         else:

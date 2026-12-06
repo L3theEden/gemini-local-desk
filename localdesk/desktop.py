@@ -153,6 +153,7 @@ class DesktopBridge:
         waiting_for_draft = False
         waiting_since = None
         delay_reported = False
+        transient_window_errors = 0
         failure_code = "transport_failed"
         try:
             # Wait for the verified connection to be published before the first RPC.
@@ -208,7 +209,14 @@ class DesktopBridge:
                     self._record("send_delivered", duration_ms=min(3600000, int((time.monotonic() - started) * 1000)))
                 elif state["state"] == "idle":
                     failure_code = "reply_read_failed"
-                    text = chat.poll()
+                    try:
+                        text = chat.poll()
+                    except MacBridgeError as error:
+                        if error.code in {"window_unavailable", "window_changed"} and transient_window_errors < 2:
+                            transient_window_errors += 1
+                            continue
+                        raise
+                    transient_window_errors = 0
                     failure_code = "transport_failed"
                     if stopped.is_set():
                         return

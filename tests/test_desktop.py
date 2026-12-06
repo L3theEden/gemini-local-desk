@@ -499,6 +499,23 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(self.server.dispatch("/api/execute", {"id": fresh_ticket})["result"]["bytes_written"], 3)
         self.assertEqual((self.root / "note.txt").read_text(), "new")
 
+    def test_idle_poll_tolerates_two_transient_window_glitches_before_disconnecting(self):
+        self.chat.messages.put("已连接")
+        self.wait_for(lambda: self.server.dispatch("/api/chat/history", {})["can_send"])
+        attempts = {"n": 0}
+        original_poll = self.chat.poll
+        def flaky_poll():
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise MacBridgeError("window_unavailable", "窗口暂时最小化")
+            return original_poll()
+        with patch.object(self.chat, "poll", side_effect=flaky_poll):
+            self.chat.messages.put("恢复后的回答")
+            self.wait_for(lambda: any(m["role"] == "assistant" and "恢复后的回答" in m["text"]
+                                      for m in self.server.dispatch("/api/chat/history", {})["messages"]))
+            self.assertEqual(self.status()["state"], "idle")
+            self.assertGreaterEqual(attempts["n"], 3)
+
     def test_questionnaire_waits_for_one_complete_answer_in_the_bound_mac_chat(self):
         self.server.dispatch("/api/policy", {"mode": "all"})
         questions = [{"id": "format", "question": "用哪种格式？", "options": ["正文", "表格"]},
