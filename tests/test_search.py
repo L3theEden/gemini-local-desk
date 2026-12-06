@@ -294,12 +294,16 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["skipped"], 1)
 
     def test_content_search_skips_simple_gitignore_directories(self):
-        self.file(".gitignore", "# comment\ncoverage/\n.venv/\n")
+        self.file(".gitignore", "# comment\ncoverage/\n/out/\napp\nlogs/\n!logs/\n.venv/\n")
         self.file("coverage/report.txt", "needle_value")
-        self.file("src/app.py", "needle_value")
+        self.file("out/generated.txt", "needle_value")
+        self.file("src/out/real.py", "needle_value")
+        self.file("src/app/main.py", "needle_value")
+        self.file("logs/kept.txt", "needle_value")
         result = self.search(mode="content", query="needle_value")
-        self.assertEqual([item["path"] for item in result["matches"]], ["src/app.py"])
-        self.assertGreaterEqual(result["ignored_directories"], 1)
+        self.assertEqual(sorted(item["path"] for item in result["matches"]),
+                         ["logs/kept.txt", "src/app/main.py", "src/out/real.py"])
+        self.assertGreaterEqual(result["ignored_directories"], 2)
 
     def test_search_preview_and_argument_validation(self):
         with patch.object(self.engine, "_directory", side_effect=AssertionError):

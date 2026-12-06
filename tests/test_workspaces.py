@@ -233,6 +233,35 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(loaded), 1)
         self.assertEqual((loaded[0]["state"], loaded[0]["delivery"]), ("executed", "delivered"))
         self.assertEqual(json.loads(loaded[0]["result"])["result"]["exit_code"], 0)
+        # Removing an optional field emits an unset patch and replays cleanly.
+        row.pop("delivery", None)
+        journal.record(row)
+        self.assertNotIn("delivery", self.store.history(journal.id)["messages"][0])
+
+    def test_failed_append_does_not_poison_patch_state_and_exhausted_session_still_archives(self):
+        journal = self.store.begin_session("web")
+        row = {"id": "t1", "role": "tool", "tool": "command", "text": "测试", "state": "pending"}
+        with patch.object(journal, "_append", return_value=False):
+            journal.record(row)
+        self.assertNotIn("t1", journal._written)
+        row["state"] = "executed"
+        journal.record(row)
+        loaded = self.store.history(journal.id)["messages"]
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0]["state"], "executed")
+        # Reaching the 2 MiB budget still allows archiving into _ARCHIVE_RESERVE.
+        with patch.object(workspaces, "MAX_SESSION_BYTES", 1200):
+            capped = self.store.begin_session("web")
+            for idx in range(10):
+                capped.record({"id": f"m{idx}", "role": "assistant", "text": "x" * 280})
+            self.assertTrue(capped.exhausted)
+            capped.archive()
+            meta, _ = self.store._load(capped.id)
+            self.assertTrue(meta["explicit_archived"])
+        # Compacted command summary preserves duration_ms.
+        big = {"result": {"tool": "command", "exit_code": 0, "duration_ms": 432, "output": "z" * 16000}}
+        summary = workspaces._summary_result(json.dumps(big))
+        self.assertEqual(json.loads(summary)["result"]["duration_ms"], 432)
 
 
 if __name__ == "__main__":

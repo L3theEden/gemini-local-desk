@@ -1264,9 +1264,11 @@ class MacChatTests(unittest.TestCase):
         ]}
         compact_res = json.dumps(batch_res, separators=(",", ":"))
         pretty_res = "\n" + json.dumps(batch_res, indent=2, sort_keys=True) + "\n"
+        nbsp_res = compact_res + "&nbsp;"
         self.assertEqual(_turn_key(("user", compact_res)), _turn_key(("user", pretty_res)))
         self.assertTrue(_quotes_posted_result(compact_res, echoed))
         self.assertTrue(_quotes_posted_result(pretty_res, echoed))
+        self.assertTrue(_quotes_posted_result(nbsp_res, echoed))
         self.assertFalse(_quotes_posted_result(compact_res, '{"tool":"read","args":{"path":"other.txt"}}'))
 
     def test_selected_feedback_button_still_recognizes_response_actions(self):

@@ -146,10 +146,13 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "快照预算"):
             self.execute("write", path="b", content="")
         self.assertFalse((self.root / "b").exists())
-        # Undoing releases stored memory and active count so later edits can proceed.
+        # Undoing releases stored memory, active count, and baseline/head buffers so later edits can proceed.
         self.undo(first)
         self.assertEqual(self.engine.checkpoint_usage()["used_bytes"], 0)
         self.assertEqual(self.engine.checkpoint_usage()["count"], 0)
+        self.assertEqual(self.engine._checkpoints.baseline, {})
+        self.assertEqual(self.engine._checkpoints.head, {})
+        self.assertEqual(self.engine._checkpoints._stats_cache, {})
         self.execute("write", path="b", content="")
         self.assertTrue((self.root / "b").exists())
 

@@ -126,6 +126,22 @@ def _is_read_only_branch(args):
     return operands == 0 or has_list_flag
 
 
+def _has_external_path_operand(args):
+    after_double_dash = False
+    for arg in args:
+        if not after_double_dash and arg == "--":
+            after_double_dash = True
+            continue
+        if not after_double_dash and arg.startswith("-"):
+            continue
+        normalized = arg.replace("\\", "/")
+        if (normalized.startswith(("/", "~"))
+                or (len(normalized) >= 2 and normalized[1] == ":" and normalized[0].isalpha())
+                or ".." in normalized.split("/")):
+            return True
+    return False
+
+
 def _check_subcommand(name, args, *, mode="write"):
     first_operand = next((arg for arg in args if not arg.startswith("-")), "")
     if (name in _COMMAND_HELPERS
@@ -146,6 +162,13 @@ def _check_subcommand(name, args, *, mode="write"):
                 or _has_exec_option(args, "--textconv", "")):
             raise ValueError(_WRITE_REVIEW)
         if name in {"diff", "grep"} and _has_exec_option(args, "--no-index", ""):
+            raise ValueError(_WRITE_REVIEW)
+        if name == "diff" and _has_external_path_operand(args):
+            raise ValueError(_WRITE_REVIEW)
+        if name == "grep" and (
+                _has_exec_option(args, "--untracked", "")
+                or _has_exec_option(args, "--no-exclude-standard", "")
+                or _has_exec_option(args, "--file", "f")):
             raise ValueError(_WRITE_REVIEW)
         if name == "branch" and not _is_read_only_branch(args):
             raise ValueError(_WRITE_REVIEW)

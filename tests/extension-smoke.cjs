@@ -157,6 +157,15 @@ send.addEventListener("click", () => {
     const error = document.createElement("response-error"); error.textContent = "服务暂不可用，请稍后重试";
     model.append(error); historyEl.append(model);
   }
+  if (text === "展示纯图片回复") {
+    window.answer("");
+    const body = historyEl.lastElementChild.querySelector("message-content");
+    body.replaceChildren();
+    const img = document.createElement("img");
+    img.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    img.width = 16; img.height = 16;
+    body.append(img);
+  }
   try {
     const packet = JSON.parse(text);
     if (Array.isArray(packet.results)) {
@@ -766,6 +775,8 @@ async function smoke() {
     await form.getByRole("button",{name:"确认提交",exact:true}).click();
     await answers.filter({hasText:"按已提交的选择使用表格，同时列出版本号"}).waitFor();
     assert.equal(await countReceipts(),1);
+    await sendQuestion("展示纯图片回复");
+    await answers.filter({hasText:"[非文本内容]"}).waitFor();
     const failureEvent = desk.waitForResponse(response => response.url().endsWith("/api/diagnostics/event") &&
       response.request().postDataJSON().code === "web_response_error");
     await sendQuestion("模拟服务错误");

@@ -492,7 +492,9 @@
       const prior = olderModel(s, previousPosition);
       if (!prior || !complete(prior)) throw failure("web_turn_changed", "本地问题等待答复时，Gemini 网页已进入其他轮次。");
       const wire = standaloneWireText(prior);
-      const original = answerText(finalBodies(prior));
+      const priorBodies = finalBodies(prior);
+      const priorHasMedia = priorBodies.some(body => findVisible("img,svg,canvas,video,audio", body).some(el => !el.closest(excluded)));
+      const original = answerText(priorBodies) || (priorHasMedia ? "[非文本内容]" : "");
       if (!original || echoedToolResult(s, previousPosition, original)) throw failure("web_turn_changed", "本地问题等待答复时，Gemini 网页已进入其他轮次。");
       const {kind} = wire ? await classify(s, wire) : {kind:"answer"};
       if (session !== s || !checkRoute(s)) return;
@@ -559,7 +561,7 @@
         await rpc(s, "request", {id,text});
       } else {
         await acceptAnswer(s, s.answering?.id || (s.id + ":reply:" + position),
-          formatError(kind) ? text : answerText(bodies), position, kind);
+          formatError(kind) ? text : (answerText(bodies) || text), position, kind);
       }
       return;
     }

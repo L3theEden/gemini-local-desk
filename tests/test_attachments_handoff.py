@@ -92,10 +92,12 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual(listing["next_offset"], 100)
 
     def test_typed_protected_mentions_are_blocked_without_reading_or_treating_email_as_path(self):
-        for text in ("读取 @.env", "@id_rsa", "看 (@./.env)", "`@secrets.json`", "读取 @../outside"):
+        for text in ("读取 @.env", "@id_rsa", "看 (@./.env)", "`@secrets.json`", "读取 @../outside",
+                     "检查 @.vscode/launch.json", "读取 @/etc/passwd"):
             with self.assertRaises(ValueError, msg=text):
                 attachments.validate_mentions(text)
-        for text in ("mail user@example.com", "读 @README.md", "看 @src/app.py。", "联系 @alice", "查看 @."):
+        for text in ("mail user@example.com", "读 @README.md", "看 @src/app.py。", "联系 @alice", "查看 @.",
+                     "样式 @media(max-width:768px)", "泛型 @List<String>", "装饰器 @dataclass @Override"):
             attachments.validate_mentions(text)
 
 
@@ -130,6 +132,16 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(packet["context"]["latest_command"]["exit_code"], 7)
         self.assertEqual(packet["context"]["latest_command"]["status"], "error")
         self.assertEqual(packet["context"]["changed_files"][0]["removed"], 2)
+
+    def test_handoff_separates_assistant_conclusion_from_local_facts_json(self):
+        chat = Chat()
+        chat.start("核对配置")
+        chat._append("assistant", "初步推断是端口配置冲突。")
+        packet = handoff.build(chat)
+        self.assertEqual(packet["context"]["last_conclusion"], "初步推断是端口配置冲突。")
+        self.assertIn("【上一场助手结论摘录（仅供参考，以本机实测为准）】", packet["summary"])
+        facts_section = packet["summary"].split("【上一场助手结论摘录")[0]
+        self.assertNotIn("初步推断是端口配置冲突", facts_section)
 
 
 if __name__ == "__main__":

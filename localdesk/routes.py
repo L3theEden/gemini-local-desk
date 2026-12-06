@@ -53,6 +53,7 @@ FEATURE_SHAPES = {
 API_SHAPES = {**CORE_SHAPES, **FEATURE_SHAPES}
 
 API_OPTIONAL = {
+    "/api/preview": {"always_review"},
     "/api/bridge/start": {"question", "refs"},
     "/api/bridge/stop": {"reason"},
     "/api/bridge/pair/begin": {"replace"},

@@ -16,7 +16,7 @@ class DeskStartupBurstTests(unittest.TestCase):
     def test_initial_browser_connections_survive_before_accept_loop_starts(self):
         # Stage an entire first-page burst while no Python worker can accept
         # it. A small listen backlog loses later assets even on loopback.
-        routes = ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/pairing.js",
+        routes = ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/pairing.js", "/stream.js",
                   "/brand.png", "/brand.png", "/style.css", "/app.js", "/chat.js", "/brand.png")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -231,4 +231,49 @@ class DeskIntegrationTests(unittest.TestCase):
         stream.readline()
         self.assertTrue(second.startswith("data: "))
         self.assertGreater(json.loads(second[6:])["seq"], first_seq)
+        # fail_bridge also pushes an SSE update even though it bypasses dispatch().
+        opened = self.post("bridge/start", {"kind": "web"})[1]
+        stream.readline()
+        stream.readline()
+        self.server.fail_bridge(opened["id"], "合成中断")
+        third = stream.readline().decode("utf-8")
+        stream.readline()
+        self.assertTrue(third.startswith("data: "))
+        conn.close()
+        # Cross-origin SSE requests are rejected.
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        conn.request("GET", "/api/events", headers={
+            "Host": self.server.authority, "Origin": "https://evil.example", "X-Desk-Token": self.server.token
+        })
+        cross = conn.getresponse()
+        cross.read()
+        self.assertEqual(cross.status, 403)
+        conn.close()
+
+    def test_preview_always_review_blocks_silent_mutation_and_routes_match_frontend(self):
+        self.post("policy", {"mode": "write"})
+        status, ticket = self.post("preview", {
+            "text": json.dumps({"tool": "write", "args": {"path": "guarded.txt", "content": "x"}}),
+            "always_review": True,
+        })
+        self.assertEqual(status, 200, ticket)
+        self.assertIn("id", ticket)
+        self.assertFalse((self.root / "guarded.txt").exists())
+        self.assertEqual(self.post("preview", {"text": "{}", "always_review": "yes"})[0], 400)
+        # Single-source parity: frontend apiOperations must stay aligned with routes.OPERATIONS.
+        import re
+        from localdesk.routes import OPERATIONS
+        app_js = (Path(__file__).resolve().parents[1] / "localdesk" / "static" / "app.js").read_text(encoding="utf-8")
+        block = re.search(r"const apiOperations = new Set\(\[(.*?)\]\);", app_js, re.S)
+        self.assertIsNotNone(block)
+        frontend_ops = set(re.findall(r'"([^"]+)"', block.group(1)))
+        self.assertEqual(frontend_ops, set(OPERATIONS))
+        # Expired launch URL cannot be redeemed.
+        expired_url = self.server.launch_url(ttl=-1)
+        path = expired_url.removeprefix(self.server.origin)
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        conn.request("GET", path, headers={"Host": self.server.authority})
+        res = conn.getresponse()
+        res.read()
+        self.assertEqual(res.status, 403)
         conn.close()

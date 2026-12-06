@@ -32,12 +32,14 @@ def _hydrate_macos_path():
         home / ".local" / "bin",
         home / ".cargo" / "bin",
     )
+    prefix = []
     for directory in extras:
         text = str(directory)
         if text not in seen and directory.is_dir():
-            parts.append(text)
+            prefix.append(text)
             seen.add(text)
-    os.environ["PATH"] = os.pathsep.join(parts)
+    if prefix:
+        os.environ["PATH"] = os.pathsep.join(prefix + parts)
 
 
 def main():

@@ -181,7 +181,13 @@ class DeskAllowlistTests(unittest.TestCase):
                 "git branch -D main",
                 "git diff --output=out.patch",
                 "git diff --no-index /dev/null .env",
+                "git diff /dev/null /etc/hosts",
+                "git diff /dev/null .env",
+                "git diff -- ../outside",
                 "git grep --no-index secret .env",
+                "git grep --untracked secret",
+                "git grep --no-exclude-standard secret",
+                "git grep -f /etc/hosts",
                 "git config list --file /etc/passwd",
                 "git log --ext-diff -n 1",
             )):
@@ -293,6 +299,33 @@ class DeskAllowlistTests(unittest.TestCase):
             execute.assert_not_called()
             self.call("cancel", id=mixed["preview"]["id"])
             self.acknowledge("batch-command")
+
+    def test_discovery_reads_cargo_go_and_justfile_commands(self):
+        from localdesk.discovery import discover_project_commands, _from_cargo_toml, _from_go_mod, _from_justfile
+        cargo_text = '[package]\nname = "demo"\n'
+        go_text = "module example.com/demo\n"
+        just_text = "test:\n\techo ok\nlint:\n\techo lint\n"
+        (self.root / "Cargo.toml").write_text(cargo_text, encoding="utf-8")
+        (self.root / "go.mod").write_text(go_text, encoding="utf-8")
+        (self.root / "justfile").write_text(just_text, encoding="utf-8")
+        found = discover_project_commands(self.server.engine)
+        commands = {item["command"] for item in found}
+        if shutil.which("cargo"):
+            self.assertIn("cargo test", commands)
+            self.assertIn("cargo check", commands)
+        if shutil.which("go"):
+            self.assertIn("go test ./...", commands)
+        if shutil.which("just"):
+            self.assertIn("just test", commands)
+        # Direct parser helpers independent of host binaries.
+        self.assertEqual([cmd for cmd, _ in _from_cargo_toml(cargo_text)], ["cargo test", "cargo check"])
+        self.assertEqual([cmd for cmd, _ in _from_go_mod(go_text)], ["go test ./..."])
+        self.assertEqual([cmd for cmd, _ in _from_justfile(just_text)], ["just test", "just lint"])
+        # Uppercase Justfile fallback when lowercase justfile is absent.
+        (self.root / "justfile").unlink()
+        (self.root / "Justfile").write_text("build:\n\techo build\n", encoding="utf-8")
+        if shutil.which("just"):
+            self.assertIn("just build", {item["command"] for item in discover_project_commands(self.server.engine)})
 
     def test_explicit_rule_checks_exact_arguments_directory_and_mode(self):
         rule, = self.call("allowlist/add", entry="git --version", cwd="src")["allowlist"]

@@ -121,6 +121,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         self.lifecycle_lock = threading.RLock()
         self._event_cond = threading.Condition()
         self._event_seq = 0
+        self._sse_clients = 0
+        self._max_sse_clients = 16
         self.active_command = None
         self.last_manual_command = None
         self.closing = False
@@ -172,10 +174,11 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
             self._event_cond.notify_all()
 
     def dispatch(self, route, body):
-        result = self._dispatch_route(route, body)
-        if route not in self._READ_ONLY_ROUTES:
-            self._notify_event()
-        return result
+        try:
+            return self._dispatch_route(route, body)
+        finally:
+            if route not in self._READ_ONLY_ROUTES:
+                self._notify_event()
 
     def _dispatch_route(self, route, body):
         if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
@@ -302,15 +305,18 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                 response = self._prepare({"tool": "write", "args": {"path": path, "content": content}},
                                          always_review=True)
             elif route == "/api/preview":
+                always_review = body.get("always_review", False)
+                if type(always_review) is not bool:
+                    raise RequestError(400, "always_review 必须是布尔值。")
                 request = parse_request(body["text"])
                 if request["tool"] == "tool_help":
                     return {"result": self._tool_help(request["args"])}
                 if request["tool"] == "batch":
-                    response = self._prepare_manual_batch(request)
+                    response = self._prepare_manual_batch(request, always_review=always_review)
                 else:
                     if self.manual_bridge and self.manual_bridge.turn and self.manual_bridge.turn.reply is None:
                         raise RequestError(409, "请先完成当前手动批量请求。")
-                    response = self._prepare(request)
+                    response = self._prepare(request, always_review=always_review)
             elif route == "/api/cancel":
                 key = body["id"]
                 ticket = self.pending.get(key) if isinstance(key, str) else None
@@ -569,7 +575,9 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                         self.bridge_error = reason[:2000]
                         bridge.chat.error = self.bridge_error
                         bridge.chat.revision += 1
+                    self._notify_event()
                     raise RequestError(400, reason) from exc
+            self._notify_event()
             return response
 
     def fail_bridge(self, bridge_id, reason):
@@ -581,12 +589,15 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
 
     def _expire_tickets(self):
         now = time.monotonic()
+        expired_any = False
         for key, receipt in list(self.question_receipts.items()):
             if receipt.expires <= now:
                 del self.question_receipts[key]
+                expired_any = True
         for key, ticket in list(self.pending.items()):
             if ticket.expires <= now:
                 del self.pending[key]
+                expired_any = True
                 bridge = ticket.operation.bridge
                 self.diagnostics.record("tool", "expired", tool=ticket.operation.tool,
                                         bridge=bridge.kind if bridge else "manual")
@@ -595,6 +606,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                         self._expire_batch(bridge, ticket.operation)
                     else:
                         bridge.finish({"tool": ticket.operation.tool, "error": "本机预览已过期。"}, "expired")
+        if expired_any:
+            self._notify_event()
 
     def _accept(self, bridge, message_id, text):
         previous, fingerprint = bridge.start_turn(message_id, text)
@@ -712,7 +725,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                         turn.preview = {**prepared, "index": index + 1, "total": len(turn.items)}
                         bridge.chat.tool(turn.entries[index], "pending", preview_id=prepared["id"])
                         return turn.snapshot()
-                elif item["tool"] != "tool_help" and item["tool"] not in POLICIES[self.mode]:
+                elif item["tool"] != "tool_help" and (getattr(turn, "always_review", False) or item["tool"] not in POLICIES[self.mode]):
                     snapshot = self._mint_batch_ticket(turn, bridge, index, item)
                     if snapshot is not None:
                         return snapshot
@@ -1280,7 +1293,10 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                     if op.authorization:
                         authorized = self._command_authorized(op)
             started = time.monotonic()
-            op.started_at = started
+            with self.work_lock:
+                op.started_at = started
+            if op.cancel_event is not None:
+                self._notify_event()
             bridge_kind = op.bridge.kind if op.bridge else "manual"
             try:
                 if not authorized:
@@ -1292,8 +1308,9 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                         output = self.engine.execute(op.state)
                     else:
                         def _record_live(text, trunc):
-                            op.live_output = text
-                            op.live_truncated = bool(trunc)
+                            with self.work_lock:
+                                op.live_output = text
+                                op.live_truncated = bool(trunc)
                             self._notify_event()
                         op.cancel_event.on_output = _record_live
                         output = self.engine.execute(op.state, cancel_event=op.cancel_event)
@@ -1412,6 +1429,11 @@ class DeskHandler(BaseHTTPRequestHandler):
         if not token.isascii() or not hmac.compare_digest(token, self.server.token):
             self.reply(403, {"error": "连接已失效，请从终端重新打开完整地址。"})
             return
+        with self.server._event_cond:
+            if self.server.closing or self.server._sse_clients >= self.server._max_sse_clients:
+                self.reply(503, {"error": "事件流连接过多或工作台正在关闭。"})
+                return
+            self.server._sse_clients += 1
         self.connection.settimeout(25)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1440,6 +1462,9 @@ class DeskHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             pass
+        finally:
+            with self.server._event_cond:
+                self.server._sse_clients = max(0, self.server._sse_clients - 1)
 
     def do_GET(self):
         if self.headers.get("Host") != self.server.authority:

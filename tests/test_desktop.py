@@ -515,6 +515,10 @@ class DesktopBridgeTests(unittest.TestCase):
                                       for m in self.server.dispatch("/api/chat/history", {})["messages"]))
             self.assertEqual(self.status()["state"], "idle")
             self.assertGreaterEqual(attempts["n"], 3)
+        # Three consecutive window glitches disconnect cleanly.
+        with patch.object(self.chat, "poll", side_effect=MacBridgeError("window_unavailable", "窗口已关闭")):
+            self.wait_for(lambda: self.server.dispatch("/api/overview", {})["bridge"] is None)
+            self.assertIn("窗口已关闭", self.server.dispatch("/api/overview", {})["bridge_error"])
 
     def test_questionnaire_waits_for_one_complete_answer_in_the_bound_mac_chat(self):
         self.server.dispatch("/api/policy", {"mode": "all"})

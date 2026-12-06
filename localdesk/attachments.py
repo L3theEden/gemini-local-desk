@@ -11,18 +11,20 @@ _MENTION = re.compile(r"(?:^|[\s(\[{\"'`])@([^\s)\]}\"'`,;!?，。；！？]+)")
 
 
 def validate_mentions(text):
-    """Reject protected typed paths without opening or implicitly reading them."""
-    from .engine import _relative
+    """Reject protected typed paths without blocking code annotations like @dataclass or @media(max-width:768px)."""
+    from pathlib import PurePosixPath
+    from .engine import _private_parts
     if not isinstance(text, str):
         raise ValueError("请输入有效消息。")
     for match in _MENTION.finditer(text):
         path = match.group(1).rstrip(".:：")
         if not path:
             continue
-        try:
-            _relative(path, allow_root=True)
-        except ValueError as exc:
-            raise ValueError(f"输入中的 @{path} 是受保护或无效的项目路径，请移除后重试。") from exc
+        normalized = path.replace("\\", "/")
+        parts = PurePosixPath(normalized).parts
+        is_drive = len(normalized) >= 3 and normalized[1] == ":" and normalized[0].isalpha() and normalized[2] == "/"
+        if (normalized.startswith(("/", "~")) or is_drive or ".." in parts or _private_parts(parts)):
+            raise ValueError(f"输入中的 @{path} 是受保护或无效的项目路径，请移除后重试。")
 
 
 def _cost(item):

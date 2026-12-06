@@ -88,7 +88,7 @@ def _history_result(result, reply):
         field, values = "output", result["output"]
         summary = {key: result[key] for key in ("tool", "task", "shell", "cwd", "timeout_seconds", "cancelled",
                                                 "exit_code", "timed_out", "output_truncated", "cleanup_warning",
-                                                "authorization")
+                                                "authorization", "duration_ms")
                    if key in result}
     elif result.get("tool") == "read" and isinstance(result.get("text"), str):
         field, values = "text", result["text"]

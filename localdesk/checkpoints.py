@@ -125,13 +125,17 @@ class Checkpoints:
                 expected = prior.after.get(path)
                 if expected and expected.data == restored.data and expected.mode == restored.mode:
                     prior.after[path] = restored
-
-    def reset(self):
-        self.used = 0
-        self.records.clear()
-        self.baseline.clear()
-        self.head.clear()
-        self._stats_cache.clear()
+        active_paths = {path for cp in self.records.values() if not cp.undone for path in cp.before}
+        for path in list(actual):
+            if path in active_paths:
+                continue
+            first = self.baseline.get(path)
+            current = self.head.get(path)
+            if first is not None and current is not None and first.data == current.data and first.mode == current.mode:
+                self.baseline.pop(path, None)
+                self.head.pop(path, None)
+                for key in [k for k in self._stats_cache if k[0] == path]:
+                    self._stats_cache.pop(key, None)
 
     def overview(self):
         return [{"id": cp.id, "checkpoint_id": cp.id, "tool": cp.tool,

@@ -29,27 +29,45 @@ GENERATED_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "d
 
 
 def _gitignore_dirs(engine):
-    """Extract simple directory-name patterns from root .gitignore when present."""
+    """Extract directory-name ignore rules from root .gitignore when present.
+
+    Returns (recursive_dirs, root_only_dirs) in casefolded form. Only entries
+    explicitly ending with '/' are treated as directory ignores so root binary
+    names (e.g. 'app' or 'server') never hide source subdirectories.
+    """
     try:
         info = os.lstat(engine.root / ".gitignore")
     except OSError:
-        return frozenset()
+        return frozenset(), frozenset()
     if not stat.S_ISREG(info.st_mode):
-        return frozenset()
+        return frozenset(), frozenset()
     try:
         text = engine.read_root_config(".gitignore", max_bytes=64 * 1024)
     except (OSError, ValueError):
-        return frozenset()
-    dirs = set()
+        return frozenset(), frozenset()
+    recursive, root_only = set(), set()
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith(("#", "!")):
+        if not line or line.startswith("#"):
             continue
+        negated = line.startswith("!")
+        if negated:
+            line = line[1:].strip()
+        if not line.endswith("/"):
+            continue
+        anchored = line.startswith("/")
         cleaned = line.lstrip("/").rstrip("/")
         if not cleaned or "/" in cleaned or any(ch in cleaned for ch in "*?[]"):
             continue
-        dirs.add(cleaned.casefold())
-    return frozenset(dirs)
+        key = cleaned.casefold()
+        if negated:
+            recursive.discard(key)
+            root_only.discard(key)
+        elif anchored:
+            root_only.add(key)
+        else:
+            recursive.add(key)
+    return frozenset(recursive), frozenset(root_only)
 
 
 @dataclass(frozen=True)
@@ -167,7 +185,9 @@ class _Walk:
         self.pattern = (plan.pattern.casefold() if self.fold_glob else plan.pattern).split("/")
         self.scanned = self.skipped = self.directories = self.files = self.bytes = 0
         self.ignored = 0
-        self.ignored_dirs = GENERATED_DIRS | (_gitignore_dirs(engine) if plan.mode == "content" else frozenset())
+        gi_recursive, gi_root = _gitignore_dirs(engine) if plan.mode == "content" else (frozenset(), frozenset())
+        self.ignored_dirs = GENERATED_DIRS | gi_recursive
+        self.ignored_root_dirs = gi_root
         self.limits = set()
 
     def entries(self):
@@ -216,7 +236,8 @@ class _Walk:
                     continue
                 yield child, parts, entry["type"], entry.get("size", 0)
                 if entry["type"] == "dir":
-                    if name.casefold() in self.ignored_dirs:
+                    folded = name.casefold()
+                    if folded in self.ignored_dirs or (not current.parts and folded in self.ignored_root_dirs):
                         self.ignored += 1
                     elif not _may_match_below(parts, self.pattern):
                         continue

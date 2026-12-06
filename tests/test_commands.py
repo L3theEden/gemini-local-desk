@@ -194,7 +194,7 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(expired["cancelled"])
 
     def test_live_output_streaming_and_real_duration(self):
-        command = self.script("import sys, time\nprint('stream-one', flush=True)\ntime.sleep(0.2)\nprint('stream-two', flush=True)\n")
+        command = self.script("import sys, time\nprint('stream-one', flush=True)\ntime.sleep(0.03)\nprint('stream-tail', flush=True)\ntime.sleep(0.25)\n")
         _, plan = self.preview(command)
         cancel = threading.Event()
         snapshots = []
@@ -202,9 +202,13 @@ class CommandTests(unittest.TestCase):
         result = self.engine.execute(plan, cancel_event=cancel)
         self.assertEqual(result["exit_code"], 0)
         self.assertIsInstance(result["duration_ms"], int)
-        self.assertGreaterEqual(result["duration_ms"], 100)
+        self.assertGreaterEqual(result["duration_ms"], 150)
         self.assertTrue(any("stream-one" in text for text, _ in snapshots))
-        self.assertIn("stream-two", result["output"])
+        # Even when followed by a silent sleep, the throttled second burst must flush before exit.
+        self.assertTrue(any("stream-tail" in text for text, _ in snapshots))
+        # Mid-codepoint UTF-8 split at live tail should stay clean UTF-8.
+        partial_utf8 = "中文".encode("utf-8")[:-1]
+        self.assertEqual(engine._command_output(partial_utf8, False, live=True), ("中", False))
 
 
 if __name__ == "__main__":

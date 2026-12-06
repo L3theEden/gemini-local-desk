@@ -8,6 +8,7 @@ import re
 import secrets
 import stat
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -106,7 +107,7 @@ def _summary_result(text):
         return text
     metadata = {key: result[key] for key in (
         "tool", "path", "cwd", "exit_code", "timed_out", "cancelled", "error", "code", "executed",
-        "bytes_written", "status", "src", "dst", "authorization") if key in result}
+        "bytes_written", "status", "src", "dst", "authorization", "duration_ms") if key in result}
     if isinstance(result.get("files"), list):
         metadata["files"] = [{key: item[key] for key in ("path", "error", "start", "end", "next_start", "version")
                               if key in item} for item in result["files"][:8] if isinstance(item, dict)]
@@ -168,9 +169,9 @@ class SessionJournal:
         self._append({"event": "session", "id": identifier, "kind": kind, "parent_id": parent_id,
                       "pid": os.getpid(), "created_at": time.time(), "updated_at": time.time()})
 
-    def _append(self, event):
-        if self.exhausted:
-            return
+    def _append(self, event, *, allow_exhausted=False):
+        if self.exhausted and not allow_exhausted:
+            return False
         raw = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         try:
             self.store._ensure(self.workspace_dir)
@@ -185,17 +186,21 @@ class SessionJournal:
                 current = os.fstat(stream.fileno())
                 if not _trusted(current) or before is not None and not os.path.samestat(before, current):
                     raise ValueError("本机会话文件已变化。")
-                if current.st_size + len(raw) > MAX_SESSION_BYTES - _ARCHIVE_RESERVE:
-                    marker = (json.dumps({"event": "limit", "updated_at": time.time()}) + "\n").encode("utf-8")
-                    if current.st_size + len(marker) <= MAX_SESSION_BYTES:
-                        stream.write(marker)
-                        stream.flush()
-                    self.exhausted = True
+                cap = MAX_SESSION_BYTES if allow_exhausted else MAX_SESSION_BYTES - _ARCHIVE_RESERVE
+                if current.st_size + len(raw) > cap:
+                    if not allow_exhausted:
+                        marker = (json.dumps({"event": "limit", "updated_at": time.time()}) + "\n").encode("utf-8")
+                        if current.st_size + len(marker) <= MAX_SESSION_BYTES:
+                            stream.write(marker)
+                            stream.flush()
+                        self.exhausted = True
                     raise ValueError("本机会话文件已达到 2 MiB 上限。")
                 stream.write(raw)
                 stream.flush()
+                return True
         except (OSError, ValueError):
             self.store.warning = _WARNING
+            return False
 
     def record(self, row):
         if self.archived:
@@ -211,16 +216,15 @@ class SessionJournal:
             event = {"event": "patch", "id": row_id, "set": changed, "updated_at": time.time()}
             if removed:
                 event["unset"] = removed
-            self._append(event)
-            self._written[row_id] = clean
+            if self._append(event):
+                self._written[row_id] = clean
             return
-        self._append({"event": "message", "row": clean, "updated_at": time.time()})
-        if isinstance(row_id, str):
+        if self._append({"event": "message", "row": clean, "updated_at": time.time()}) and isinstance(row_id, str):
             self._written[row_id] = clean
 
     def archive(self):
         if not self.archived:
-            self._append({"event": "archived", "updated_at": time.time()})
+            self._append({"event": "archived", "updated_at": time.time()}, allow_exhausted=True)
             self.archived = True
             self.store._active_ids.discard(self.id)
             self.store._prune()
@@ -232,6 +236,7 @@ class WorkspaceStore:
         self.warning = None
         self._active_ids = set()
         self._meta_cache = {}
+        self._lock = threading.RLock()
         self.open_workspace(root)
 
     def _ensure(self, workspace_dir=None):
@@ -245,29 +250,31 @@ class WorkspaceStore:
 
     @contextmanager
     def _store_lock(self):
-        """Serialize cross-process mutations to recent.json, meta.json, and pruning."""
-        _directory(self.data_dir)
-        lock_path = self.data_dir / ".store.lock"
-        if lock_path.exists() or lock_path.is_symlink():
-            if not _trusted(lock_path.lstat()):
-                raise ValueError("本机记录锁文件不安全。")
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600)
-        with os.fdopen(fd, "r+b") as lock:
-            if not _trusted(os.fstat(lock.fileno())):
-                raise ValueError("本机记录锁文件已变化。")
-            if fcntl is not None:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            elif msvcrt is not None:
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
+        """Serialize in-process and cross-process mutations to recent.json, meta.json, and pruning."""
+        with self._lock:
+            _directory(self.data_dir)
+            lock_path = self.data_dir / ".store.lock"
+            if lock_path.exists() or lock_path.is_symlink():
+                if not _trusted(lock_path.lstat()):
+                    raise ValueError("本机记录锁文件不安全。")
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600)
+            with os.fdopen(fd, "r+b") as lock:
+                current = os.fstat(lock.fileno())
+                if not _trusted(current) or not os.path.samestat(current, lock_path.lstat()):
+                    raise ValueError("本机记录锁文件已变化。")
                 if fcntl is not None:
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 elif msvcrt is not None:
                     lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    if fcntl is not None:
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                    elif msvcrt is not None:
+                        lock.seek(0)
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
     def open_workspace(self, root, mode=None):
         root = Path(root).resolve(strict=True)
@@ -329,12 +336,19 @@ class WorkspaceStore:
             raise ValueError("未知的会话来源。")
         if parent_id is not None and (not isinstance(parent_id, str) or not _ID.fullmatch(parent_id)):
             raise ValueError("原会话标识无效。")
-        self._prune(reserve=1)
-        if len(self._list()) >= MAX_SESSIONS:
-            raise ValueError("本项目已有 20 份活动会话，请先结束或归档旧会话。")
-        identifier = f"s{time.time_ns()}_{secrets.token_hex(4)}"
-        self._active_ids.add(identifier)
-        return SessionJournal(self, identifier, kind, parent_id)
+        try:
+            with self._store_lock():
+                self._prune_unlocked(reserve=1)
+                if len(self._list()) >= MAX_SESSIONS:
+                    raise ValueError("本项目已有 20 份活动会话，请先结束或归档旧会话。")
+                identifier = f"s{time.time_ns()}_{secrets.token_hex(4)}"
+                self._active_ids.add(identifier)
+                return SessionJournal(self, identifier, kind, parent_id)
+        except OSError:
+            self.warning = _WARNING
+            identifier = f"s{time.time_ns()}_{secrets.token_hex(4)}"
+            self._active_ids.add(identifier)
+            return SessionJournal(self, identifier, kind, parent_id)
 
     def _load(self, identifier):
         if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
@@ -446,26 +460,29 @@ class WorkspaceStore:
         except OSError:
             return False
 
+    def _prune_unlocked(self, reserve=0):
+        sessions = self._list()
+        excess = len(sessions) + reserve - MAX_SESSIONS
+        for item in reversed(sessions):
+            if excess <= 0:
+                break
+            if not item["archived"]:
+                continue
+            if not item.get("explicit_archived") and self._other_process_alive(item.get("pid")):
+                continue
+            try:
+                path = self.sessions_dir / (item["id"] + ".jsonl")
+                if _trusted(path.lstat()):
+                    path.unlink()
+                    self._meta_cache.pop(str(path), None)
+                    excess -= 1
+            except OSError:
+                self.warning = _WARNING
+
     def _prune(self, reserve=0):
         try:
             with self._store_lock():
-                sessions = self._list()
-                excess = len(sessions) + reserve - MAX_SESSIONS
-                for item in reversed(sessions):
-                    if excess <= 0:
-                        break
-                    if not item["archived"]:
-                        continue
-                    if not item.get("explicit_archived") and self._other_process_alive(item.get("pid")):
-                        continue
-                    try:
-                        path = self.sessions_dir / (item["id"] + ".jsonl")
-                        if _trusted(path.lstat()):
-                            path.unlink()
-                            self._meta_cache.pop(str(path), None)
-                            excess -= 1
-                    except OSError:
-                        self.warning = _WARNING
+                self._prune_unlocked(reserve=reserve)
         except (OSError, ValueError):
             self.warning = _WARNING
 
@@ -481,72 +498,72 @@ class WorkspaceStore:
         if os.path.normcase(path) == os.path.normcase(str(self.root)):
             raise ValueError("不能移除当前项目的本地记录。")
         try:
-            self._ensure()
-        except (OSError, ValueError):
+            with self._store_lock():
+                self._ensure()
+                identifier = hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
+                directory = self.workspace_dir.parent / identifier
+                removed = 0
+                try:
+                    directory_info = directory.lstat()
+                except FileNotFoundError:
+                    directory_info = None
+                except OSError:
+                    raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
+                if directory_info is not None:
+                    try:
+                        if directory == self.workspace_dir or not _trusted(directory_info, directory=True):
+                            raise ValueError("本地记录目录不安全，已停止移除。")
+                        meta = _json(directory / "meta.json")
+                    except (OSError, ValueError, RecursionError):
+                        raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
+                    # The directory name already pins the exact path string; the stored
+                    # meta must agree before anything is deleted.
+                    if not isinstance(meta, dict) or meta.get("path") != path:
+                        raise ValueError("本地记录与该项目不匹配，已停止移除。")
+                    try:
+                        sessions = directory / "sessions"
+                        # Validate the complete deletion set before removing anything.
+                        # Never follow linked directories or remove unknown contents.
+                        planned = []
+                        directories = [(directory, directory_info)]
+                        for entry in directory.iterdir():
+                            info = entry.lstat()
+                            if entry.name == "sessions" and _trusted(info, directory=True):
+                                directories.append((entry, info))
+                                for record in entry.iterdir():
+                                    record_info = record.lstat()
+                                    if record.suffix != ".jsonl" or not _ID.fullmatch(record.stem) or not _trusted(record_info):
+                                        raise ValueError("会话目录含有异常记录，已停止移除。")
+                                    planned.append((record, record_info))
+                            elif entry.name == "meta.json" and _trusted(info):
+                                planned.append((entry, info))
+                            else:
+                                raise ValueError("本地记录目录含有未知或不安全的内容，已停止移除。")
+                        for entry, before in directories + planned:
+                            current = entry.lstat()
+                            if (not _trusted(current, directory=stat.S_ISDIR(before.st_mode))
+                                    or not os.path.samestat(before, current)):
+                                raise ValueError("本地记录已变化，已停止移除。")
+                        for entry, _ in planned:
+                            entry.unlink()
+                            removed += entry.parent == sessions
+                        if len(directories) > 1:
+                            sessions.rmdir()
+                        directory.rmdir()
+                    except OSError:
+                        self.warning = _WARNING
+                        raise ValueError("无法删除该项目的本地记录。") from None
+                try:
+                    recent = [item for item in self._recent() if item["path"] != path]
+                    _atomic(self.data_dir / "recent.json", recent)
+                except (OSError, ValueError):
+                    self.warning = _WARNING
+                    raise ValueError("无法更新最近项目列表。") from None
+                self._meta_cache = {k: v for k, v in self._meta_cache.items() if not k.startswith(str(directory))}
+                return {"path": path, "removed_sessions": removed}
+        except OSError:
             self.warning = _WARNING
             raise ValueError("无法访问本机记录目录。") from None
-        identifier = hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
-        directory = self.workspace_dir.parent / identifier
-        removed = 0
-        try:
-            directory_info = directory.lstat()
-        except FileNotFoundError:
-            directory_info = None
-        except OSError:
-            raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
-        if directory_info is not None:
-            try:
-                if directory == self.workspace_dir or not _trusted(directory_info, directory=True):
-                    raise ValueError("本地记录目录不安全，已停止移除。")
-                meta = _json(directory / "meta.json")
-            except (OSError, ValueError, RecursionError):
-                raise ValueError("无法核对该项目的本地记录，已停止移除。") from None
-            # The directory name already pins the exact path string; the stored
-            # meta must agree before anything is deleted.
-            if not isinstance(meta, dict) or meta.get("path") != path:
-                raise ValueError("本地记录与该项目不匹配，已停止移除。")
-            try:
-                sessions = directory / "sessions"
-                # Validate the complete deletion set before removing anything.
-                # Never follow linked directories or remove unknown contents.
-                planned = []
-                directories = [(directory, directory_info)]
-                for entry in directory.iterdir():
-                    info = entry.lstat()
-                    if entry.name == "sessions" and _trusted(info, directory=True):
-                        directories.append((entry, info))
-                        for record in entry.iterdir():
-                            record_info = record.lstat()
-                            if record.suffix != ".jsonl" or not _ID.fullmatch(record.stem) or not _trusted(record_info):
-                                raise ValueError("会话目录含有异常记录，已停止移除。")
-                            planned.append((record, record_info))
-                    elif entry.name == "meta.json" and _trusted(info):
-                        planned.append((entry, info))
-                    else:
-                        raise ValueError("本地记录目录含有未知或不安全的内容，已停止移除。")
-                for entry, before in directories + planned:
-                    current = entry.lstat()
-                    if (not _trusted(current, directory=stat.S_ISDIR(before.st_mode))
-                            or not os.path.samestat(before, current)):
-                        raise ValueError("本地记录已变化，已停止移除。")
-                for entry, _ in planned:
-                    entry.unlink()
-                    removed += entry.parent == sessions
-                if len(directories) > 1:
-                    sessions.rmdir()
-                directory.rmdir()
-            except OSError:
-                self.warning = _WARNING
-                raise ValueError("无法删除该项目的本地记录。") from None
-        try:
-            with self._store_lock():
-                recent = [item for item in self._recent() if item["path"] != path]
-                _atomic(self.data_dir / "recent.json", recent)
-        except (OSError, ValueError):
-            self.warning = _WARNING
-            raise ValueError("无法更新最近项目列表。") from None
-        self._meta_cache = {k: v for k, v in self._meta_cache.items() if not k.startswith(str(directory))}
-        return {"path": path, "removed_sessions": removed}
 
     def history(self, identifier, before=None):
         try:

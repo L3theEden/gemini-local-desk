@@ -1,7 +1,7 @@
 "use strict";
 
 function createEventStream({getToken, onEvent, onStatusChange}) {
-  let connected = false, controller = null, retryTimer = null, refreshTimer = null;
+  let connected = false, stopped = false, controller = null, retryTimer = null, refreshTimer = null;
 
   function trigger() {
     if (refreshTimer) return;
@@ -12,9 +12,12 @@ function createEventStream({getToken, onEvent, onStatusChange}) {
   }
 
   async function start(backoff = 3000) {
+    stopped = false;
+    clearTimeout(retryTimer); retryTimer = null;
     const token = getToken();
     if (!token || controller) return;
     const current = controller = new AbortController();
+    let unauthorized = false;
     try {
       const response = await fetch("/api/events", {
         method: "GET",
@@ -22,6 +25,10 @@ function createEventStream({getToken, onEvent, onStatusChange}) {
         cache: "no-store",
         signal: current.signal
       });
+      if (response.status === 401 || response.status === 403) {
+        unauthorized = true;
+        return;
+      }
       if (!response.ok || !response.body) throw new Error("SSE unavailable");
       connected = true;
       backoff = 3000;
@@ -46,7 +53,7 @@ function createEventStream({getToken, onEvent, onStatusChange}) {
         connected = false;
         onStatusChange(false);
       }
-      if (getToken() && !retryTimer) {
+      if (!stopped && !unauthorized && getToken() && !retryTimer) {
         retryTimer = setTimeout(() => {
           retryTimer = null;
           void start(Math.min(backoff * 2, 15000));
@@ -56,11 +63,15 @@ function createEventStream({getToken, onEvent, onStatusChange}) {
   }
 
   function stop() {
+    stopped = true;
     clearTimeout(retryTimer); retryTimer = null;
     clearTimeout(refreshTimer); refreshTimer = null;
     controller?.abort();
     controller = null;
-    connected = false;
+    if (connected) {
+      connected = false;
+      onStatusChange(false);
+    }
   }
 
   window.addEventListener("pagehide", stop);

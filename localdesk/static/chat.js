@@ -71,12 +71,17 @@ const ChatView = (() => {
   }
   // Parse a deliberately small Markdown subset; every fragment goes through textContent.
   function inline(parent, text) {
-    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]{1,200}\]\(https?:\/\/[^\s)<>]{1,2048}\))/g;
+    const re = /(`[^`\n]+`|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]{1,200}\]\(https?:\/\/[^\s)<>]{1,2048}\))/g;
     let last = 0;
     for (const match of text.matchAll(re)) {
       parent.append(text.slice(last,match.index));
       const token = match[0];
       if (token[0] === "`") parent.append(node("code","",token.slice(1,-1)));
+      else if (token.startsWith("***")) {
+        const strong = node("strong");
+        strong.append(node("em","",token.slice(3,-3)));
+        parent.append(strong);
+      }
       else if (token.startsWith("**")) parent.append(node("strong","",token.slice(2,-2)));
       else if (token.startsWith("~~")) parent.append(node("del","",token.slice(2,-2)));
       else if (token[0] === "*") parent.append(node("em","",token.slice(1,-1)));
@@ -202,9 +207,18 @@ const ChatView = (() => {
   }
   function copyButton(text, label="复制输出") {
     const button = node("button","quiet",label); button.type = "button";
+    let resetTimer = null;
     button.addEventListener("click",async () => {
-      try {await navigator.clipboard.writeText(text); button.textContent = "已复制";}
-      catch {button.textContent = "复制失败，请手动选择原文";}
+      clearTimeout(resetTimer);
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("unavailable");
+        await navigator.clipboard.writeText(text);
+        button.textContent = "已复制";
+        resetTimer = setTimeout(() => { button.textContent = label; }, 1800);
+      } catch {
+        document.dispatchEvent(new CustomEvent("desk:copy",{detail:{text}}));
+        button.textContent = label;
+      }
     });
     return button;
   }
@@ -499,6 +513,10 @@ const ChatView = (() => {
       stamp.setAttribute("role","status"); stamp.setAttribute("aria-label",status);
       stamp.dataset.outcome = result.cancelled ? "stopped" : result.exit_code === 0 && !result.timed_out ? "pass" : "fail";
       badge.append(node("span","sr-only",status),stamp);
+      if (Number.isInteger(result.duration_ms) && result.duration_ms >= 0) {
+        const dur = result.duration_ms < 1000 ? `${result.duration_ms}ms` : `${(result.duration_ms / 1000).toFixed(1)}s`;
+        badge.append(node("span","command-duration",dur));
+      }
       if (result.timed_out) badge.append(node("span","command-outcome","已超时"));
       else if (result.cancelled) badge.append(node("span","command-outcome","已中止"));
       if (["git","allowlist"].includes(result.authorization)) badge.append(node("span","command-authorization",result.authorization === "git" ? "Git 自动执行" : "白名单自动执行"));
@@ -568,15 +586,18 @@ const ChatView = (() => {
     (choices[id] ??= {})[key] = !details.open;
     try { sessionStorage.setItem(preferenceKey,JSON.stringify({bridge:scope,choices})); } catch { /* Memory still works. */ }
   });
+  const allowedTools = new Set(["context","list","search","read","write","edit","move","remove","command","ask_user","tool_help"]);
   function embeddedToolJson(text) {
-    const blocks = [...text.matchAll(/^[ \t]*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm)];
+    const blocks = [...text.matchAll(/^[ \t]*(```+|~~~+)(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$/gmi)];
     if (blocks.length !== 1) return null;
-    const raw = blocks[0][1].trim();
-    if (!raw || raw.length > 64 * 1024 || raw === text.trim()) return null;
+    if (blocks[0][0].trim() === text.trim()) return null;
+    const raw = blocks[0][2].trim();
+    if (!raw || raw.length > 64 * 1024) return null;
     try {
       const parsed = JSON.parse(raw);
       const isCall = item => !!item && typeof item === "object" && !Array.isArray(item) &&
-        typeof item.tool === "string" && !!item.args && typeof item.args === "object" && !Array.isArray(item.args);
+        typeof item.tool === "string" && allowedTools.has(item.tool) &&
+        !!item.args && typeof item.args === "object" && !Array.isArray(item.args);
       if (isCall(parsed) || (Array.isArray(parsed) && parsed.length >= 2 && parsed.length <= 8 && parsed.every(isCall))) return raw;
     } catch {}
     return null;
@@ -742,7 +763,6 @@ const ChatView = (() => {
           group.append(summary,items);
         } else {
           items = group.querySelector(".readonly-items");
-          if (choices[slot.key]?.group !== undefined) group.open = choices[slot.key].group;
         }
         const label = `已探索 ${slot.els.length} 项项目资料`;
         if (group.dataset.count !== String(slot.els.length)) {

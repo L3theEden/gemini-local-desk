@@ -320,10 +320,11 @@ def _object_placeholder(text):
 
 def _quotes_posted_result(user_text, reply):
     """Check a backlog reply against the result posted to its own native user row."""
-    if not user_text.lstrip().startswith("{"):
+    cleaned = _message_text(user_text)
+    if not cleaned.startswith("{"):
         return False
     try:
-        envelope = decode(_message_text(user_text))
+        envelope = decode(cleaned)
     except ValueError:
         return False
     if not _is_result_envelope(envelope):

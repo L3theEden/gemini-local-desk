@@ -151,6 +151,24 @@ server.serve_forever()
     const failed=page.locator('[data-tool="command"]').filter({hasText:'PROOF_FAILURE'}).last();
     await failed.waitFor();await failed.locator('.tool-card').evaluate(el=>el.open=true);
     assert.equal(await failed.locator('.exit-stamp').textContent(),'exit 7');
+    assert.match(await failed.locator('.command-duration').textContent(),/^\d+(?:ms|\.\ds)$/);
+    // New Markdown elements, code-block copy button, and safe drifted-JSON preview in write mode.
+    await api('policy',{mode:'write'});
+    await peer('answer',{id:'markdown-and-drift',text:'说明：*斜体*、~~删除~~、***粗斜***。\n\n---\n\n```json\n{"tool":"write","args":{"path":"drifted.txt","content":"must-review"}}\n```'});
+    const mdRow=page.locator('.assistant-message').filter({hasText:'粗斜'}).last();
+    await mdRow.waitFor();
+    assert.equal(await mdRow.locator('em').first().textContent(),'斜体');
+    assert.equal(await mdRow.locator('del').textContent(),'删除');
+    assert.equal(await mdRow.locator('hr').count(),1);
+    await mdRow.getByRole('button',{name:'复制代码'}).click();
+    assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/drifted\.txt/);
+    await mdRow.getByRole('button',{name:'按工具请求预览'}).click();
+    await page.locator('#review:not([hidden])').waitFor();
+    assert(!fs.existsSync(path.join(project,'drifted.txt')),'Drifted JSON preview must require review even in write mode');
+    await page.locator('#cancel').click();
+    await page.locator('#review').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#desk-request').inputValue(),'','Cancelling drifted JSON preview must not jam manual draft');
+    await api('policy',{mode:'ask'});
     await failed.getByRole('button',{name:'在右侧查看全部'}).click();
     await page.locator('#inspector-dialog').waitFor();
     assert.equal(await page.locator('#inspector-content').textContent(),JSON.parse(failure.reply).result.output);

@@ -37,7 +37,7 @@ const apiOperations = new Set([
   "questions/submit","exports/source","exports/markdown","diagnostics/export","diagnostics/event",
   "workspaces","workspaces/forget","workspace/switch","workspace/complete","sessions/history",
   "sessions/rename","sessions/delete","workspace/suggest","handoff/preview","handoff/prepare",
-  "checkpoints","checkpoints/undo","checkpoints/undo_all"
+  "checkpoints","checkpoints/undo","checkpoints/undo_all","events"
 ]);
 const workbenchScripts = new Set(["/app.js","/chat.js","/pairing.js","/questions.js","/stream.js"]);
 let workbenchVersion = null, extensionReady = null;
@@ -207,6 +207,7 @@ function report(error, prefix="", action="", commandId=null) {
   if ([401,403].includes(error.status)) {
     ready = false; bridge = null; resumableMac = null; activeCommand = null; lastError = "";
     gitAuto = false;
+    if (typeof eventStream !== "undefined") eventStream.stop();
     rememberManualCommand(null);
     rememberManualQuestion(null);
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
@@ -499,7 +500,8 @@ function controls() {
   $("command-stop").disabled = locked || !activeCommand || stopping;
   const liveOutput = $("command-live-output");
   if (liveOutput) {
-    const chunk = activeCommand?.output || "";
+    const rawChunk = activeCommand?.output || "";
+    const chunk = rawChunk ? (activeCommand?.output_truncated ? "…（仅显示最近 8 KiB 输出）\n" : "") + ChatView.reviewText(rawChunk) : "";
     const stickBottom = liveOutput.hidden || (liveOutput.scrollHeight - liveOutput.scrollTop - liveOutput.clientHeight < 24);
     liveOutput.hidden = !chunk;
     if (chunk && liveOutput.textContent !== chunk) {
@@ -581,8 +583,10 @@ function applyOverview(data) {
     rememberManualQuestion(null);
     clearManualResult();
   }
+  const hadCommand = !!activeCommand;
   if (activeCommand && !data.command) endedCommand = {id: activeCommand.id, manual: !bridge};
   activeCommand = data.command || null;
+  if (hadCommand !== !!activeCommand && typeof scheduleRefresh === "function") scheduleRefresh();
   pendingReverts = Number.isInteger(data.pending_reverts) ? data.pending_reverts : 0;
   bridge = data.bridge;
   if (bridge) newSessionRequested = false;
@@ -803,6 +807,7 @@ async function connect() {
     $("desk-prompt").textContent = data.prompt; $("prompt-details").hidden = false;
     ready = true; localOffline = false; uncertainStart = false; notice(); applyOverview(data);
     connection("ok","本机已连接"); controls(); await refresh();
+    if (typeof eventStream !== "undefined") void eventStream.start();
     void availability();
   } catch (err) { ready = false; connection("error","未连接"); report(err,"","retry"); controls(); }
 }
@@ -953,9 +958,7 @@ $("messages").addEventListener("click",event => {
     if (!ready || localOffline || task || ticket || activeCommand || manualBatchActive || archivedSession || (bridge && historyData.state !== "ready")) {
       feedback("请先完成当前操作后再预览工具请求"); return;
     }
-    if (request.value.trim()) {feedback("手动传递输入框中已有草稿，请先清空后再预览"); return;}
-    request.value = previewTool.dataset.previewToolJson;
-    void preview(true);
+    void preview(true, previewTool.dataset.previewToolJson, {forceReview: true});
   }
 });
 field.addEventListener("keydown",e => {
@@ -1017,6 +1020,7 @@ $("copy-prompt").onclick = () => copyText($("desk-prompt").textContent);
 $("copy-result").onclick = () => copyText($("desk-result").textContent);
 $("copy-intro").onclick = () => copyText($("intro-text").textContent);
 $("copy-dialog").addEventListener("close",() => {$("copy-text").value = "";});
+document.addEventListener("desk:copy",e => {void copyText(e.detail?.text || "");});
 
 function lastTool() {
   return historyData.messages.findLast(row => row.role === "tool");
@@ -1313,15 +1317,17 @@ function handleManualBatch(response, focus = true) {
     setTicket(null); request.value = ""; showResult({results:response.results},focus); controls();
   }
 }
-async function preview(rerun = false) {
+async function preview(rerun = false, overrideText = null, {forceReview = false} = {}) {
   const localRerun = rerun === true && ready && !localOffline && !task && !ticket && !activeCommand && !manualBatchActive
     && !archivedSession && (!bridge || historyData.state === "ready");
-  if ((request.disabled && !localRerun) || !request.value.trim()) return;
+  const text = typeof overrideText === "string" ? overrideText : request.value;
+  if ((request.disabled && !localRerun) || !text.trim()) return;
   task = "preview"; ++generation; controls(); notice(); rememberManualCommand(null); rememberManualQuestion(null); clearManualResult();
   try {
-    const next = await api("preview",{text:request.value});
+    const payload = forceReview ? {text, always_review: true} : {text};
+    const next = await api("preview", payload);
     if (next.manual_batch) {handleManualBatch(next);}
-    else if ("result" in next) {request.value = ""; showResult(next);}
+    else if ("result" in next) {if (overrideText === null) request.value = ""; showResult(next);}
     else {setTicket(next,"manual"); mountReview(); closeDrawer(); controls(); await closeDialog($("recovery-dialog")); $("review-heading").focus();}
   } catch (err) {report(err,mode !== "ask" && !err.status ? "请求状态未确认，请先查看工作区再重新提交。" : "");}
   finally {task = ""; ++generation; controls(); await refresh();}
@@ -1394,10 +1400,9 @@ if ("Notification" in window) {
     if (!box.checked) feedback("审批提醒将显示在工作台中");
   };
 }
-document.addEventListener("visibilitychange",() => {if (!document.hidden) void refresh();});
 // Local session controls never revive old transport IDs or approval tickets.
-let archivedSession = null, workspaceRefreshAt = 0, workspaceRefreshing = false;
-let historyViewGeneration = 0, historyPageLoading = false;
+let archivedSession = null, workspaceRefreshAt = 0, workspaceRefreshing = false, workspaceRefreshQueued = false;
+let historyViewGeneration = 0, historyPageLoading = false, handoffPreviewSerial = 0;
 let selectedReferences = [], referenceTimer, referenceMatches = [], referenceIndex = 0, referenceRange = null, referenceGeneration = 0;
 let undoPreview = null;
 function openRecovery(tab = "manual") {
@@ -1450,6 +1455,23 @@ function settleSwitchConfirmed(proceed) {
 $("switch-confirm-continue").onclick = () => settleSwitchConfirmed(true);
 $("switch-confirm-cancel").onclick = () => settleSwitchConfirmed(false);
 $("switch-confirm-dialog").addEventListener("close",() => {switchConfirmed?.(false); switchConfirmed = null;});
+function exitArchivedView() {
+  ++historyViewGeneration;
+  archivedSession = null;
+  historyPageLoading = false;
+  $("session-earlier").disabled = false;
+  $("return-live").hidden = true;
+  $("export-session").hidden = true;
+  $("session-earlier").hidden = true;
+  renderSessions();
+}
+function resetWorkspaceViewCache() {
+  workspaceRefreshAt = 0;
+  for (const id of ["recent-workspaces","changed-files","checkpoint-steps"]) {
+    delete $(id).dataset.signature;
+  }
+  if (workspaceRefreshing) workspaceRefreshQueued = true;
+}
 $("workspace-switch").onclick = async () => {
   const path = $("workspace-entry").value.trim();
   if (!path || $("workspace-switch").disabled) return;
@@ -1457,10 +1479,11 @@ $("workspace-switch").onclick = async () => {
   $("workspace-switch").disabled = true; $("workspace-switch-status").textContent = "正在切换项目…";
   try {
     resetAllowlistDiscovery();
+    resetWorkspaceViewCache();
     await api("workspace/switch",{path});
-    ++historyViewGeneration; archivedSession = null; newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
+    exitArchivedView(); newSessionRequested = false; confirmedAuto = false; policyConfirmation = false;
     historyData = {revision:0,state:"disconnected",messages:[],can_send:false};
-    clearReferences(); await connect(); closeDialog($("workspace-dialog"));
+    clearReferences(); await connect(); await refreshWorkspaceViews(true); closeDialog($("workspace-dialog"));
   } catch (error) {$("workspace-switch-status").textContent = error.message;}
   finally {$("workspace-switch").disabled = false;}
 };
@@ -1706,7 +1729,7 @@ async function refreshWorkspaceViews(force = false) {
           };
           row.append(railButton(item.name,item.path,async () => {
             if (!await confirmSwitchLoss()) return;
-            try {resetAllowlistDiscovery(); await api("workspace/switch",{path:item.path}); ++historyViewGeneration; archivedSession = null; confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; selectedReferences = []; renderReferences(); await connect(); closeDialog($("workspace-dialog"));}
+            try {resetAllowlistDiscovery(); resetWorkspaceViewCache(); await api("workspace/switch",{path:item.path}); exitArchivedView(); confirmedAuto = false; policyConfirmation = false; newSessionRequested = false; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; clearReferences(); await connect(); await refreshWorkspaceViews(true); closeDialog($("workspace-dialog"));}
             catch (error) {feedback(error.message);}
           }), forget);
           workspaces.append(row);
@@ -1769,9 +1792,16 @@ async function refreshWorkspaceViews(force = false) {
         for (const button of $("messages").querySelectorAll("[data-undo-checkpoint]")) {button.disabled = undone.has(button.dataset.undoCheckpoint); if (button.disabled) button.textContent = "✓ 已撤销";}
       }
     }
-  } finally {workspaceRefreshing = false; controls();}
+  } finally {
+    workspaceRefreshing = false;
+    controls();
+    if (workspaceRefreshQueued) {
+      workspaceRefreshQueued = false;
+      void refreshWorkspaceViews(true);
+    }
+  }
 }
-$("return-live").onclick = async () => {++historyViewGeneration; archivedSession = null; historyPageLoading = false; $("session-earlier").disabled = false; $("return-live").hidden = true; $("export-session").hidden = true; $("session-earlier").hidden = true; historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; renderChat(); await refresh();};
+$("return-live").onclick = async () => {exitArchivedView(); historyData = {revision:0,state:"disconnected",messages:[],can_send:false}; renderChat(); await refresh();};
 $("session-earlier").onclick = async () => {
   if (!archivedSession || historyData.next_before == null || historyPageLoading) return;
   const id = archivedSession, view = historyViewGeneration;
@@ -1860,13 +1890,19 @@ field.addEventListener("keydown",event => {
   else if (event.key === "Escape") {event.preventDefault(); closeReferences();}
 },true);
 function outgoingReferences() {return [...new Set(selectedReferences)];}
-function clearReferences() {selectedReferences = []; renderReferences(); closeReferences();}
+function clearReferences() {clearTimeout(referenceTimer); ++referenceGeneration; selectedReferences = []; renderReferences(); closeReferences();}
 async function previewHandoff() {
+  const serial = ++handoffPreviewSerial;
   $("handoff-status").textContent = "正在核对本机会话…";
   const body = {next_goal:$("handoff-goal").value};
   if (archivedSession) body.session_id = archivedSession;
-  try {const result = await api("handoff/preview",body); $("handoff-preview").textContent = typeof result.summary === "string" ? result.summary : JSON.stringify(result.summary || result,null,2); $("handoff-status").textContent = "";}
-  catch (error) {$("handoff-status").textContent = error.message;}
+  try {
+    const result = await api("handoff/preview",body);
+    if (serial !== handoffPreviewSerial) return;
+    $("handoff-preview").textContent = typeof result.summary === "string" ? result.summary : JSON.stringify(result.summary || result,null,2);
+    $("handoff-status").textContent = "";
+  }
+  catch (error) {if (serial === handoffPreviewSerial) $("handoff-status").textContent = error.message;}
 }
 $("open-handoff").onclick = () => {void openPanel("handoff-dialog"); void previewHandoff();};
 $("handoff-refresh").onclick = previewHandoff;
@@ -1874,7 +1910,7 @@ $("handoff-confirm").onclick = async () => {
   $("handoff-confirm").disabled = true;
   const body = {next_goal:$("handoff-goal").value};
   if (archivedSession) body.session_id = archivedSession;
-  try {await api("handoff/prepare",body); ++historyViewGeneration; archivedSession = null; closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
+  try {await api("handoff/prepare",body); exitArchivedView(); closeDialog($("handoff-dialog")); await refresh(); openConnection(); feedback("交接摘要已准备，请先打开新的空白 Gemini 聊天再连接");}
   catch (error) {$("handoff-status").textContent = error.message;}
   finally {$("handoff-confirm").disabled = false;}
 };
@@ -1906,4 +1942,4 @@ function scheduleRefresh() {
 }
 document.addEventListener("visibilitychange",() => {if (!document.hidden) {scheduleRefresh(); if (ready) void refresh();}});
 scheduleRefresh();
-void connect().then(() => {if (ready) void eventStream.start();});
+void connect();

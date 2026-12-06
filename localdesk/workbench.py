@@ -264,12 +264,13 @@ class WorkbenchFeatures:
     def _current_operation_bridge(self, bridge):
         return bridge is self.bridge or bridge is self.manual_bridge
 
-    def _prepare_manual_batch(self, request):
+    def _prepare_manual_batch(self, request, *, always_review=False):
         if self.manual_bridge and self.manual_bridge.turn and self.manual_bridge.turn.reply is None:
             raise RequestError(409, "已有手动批量请求，请先完成或拒绝当前审批。")
         self._archive_chat(self.manual_bridge)
         bridge = self.manual_bridge = Bridge("manual")
         turn = bridge.turn = Turn("manual-" + secrets.token_urlsafe(18), b"", "batch", "批量工具请求")
+        turn.always_review = always_review
         turn.entry = bridge.chat.begin_tool("batch")
         # Manual batches keep their own history session; they never replace
         # the workspace's current live session.

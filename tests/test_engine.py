@@ -221,8 +221,15 @@ class EngineTests(unittest.TestCase):
         # Common engineering dotfiles/dotdirs are editable while secret names stay blocked everywhere.
         self.execute("write", path=".github/workflows/ci.yml", content="name: CI\n")
         self.execute("write", path=".gitignore", content="coverage/\n")
+        self.execute("write", path=".vscode/settings.json", content='{"editor.tabSize": 2}\n')
+        self.execute("write", path=".vscode/tasks.json", content='{"version": "2.0.0"}\n')
+        (self.root / ".vscode" / "launch.json").write_text('{"env":{"SECRET":"1"}}', encoding="utf-8")
         self.assertEqual(self.execute("read", path=".github/workflows/ci.yml")["text"], "name: CI\n")
-        for blocked in (".github/.env", ".vscode/secrets.json", ".ssh/config", ".git/HEAD"):
+        self.assertEqual(self.execute("read", path=".vscode/settings.json")["text"], '{"editor.tabSize": 2}\n')
+        self.assertEqual([e["name"] for e in self.execute("list", path=".vscode")["entries"]],
+                         ["settings.json", "tasks.json"])
+        for blocked in (".github/.env", ".vscode/secrets.json", ".vscode/launch.json", ".vscode/sftp.json",
+                        ".ssh/config", ".git/HEAD"):
             with self.subTest(blocked=blocked), self.assertRaises(ValueError):
                 self.preview("write", path=blocked, content="nope")
 

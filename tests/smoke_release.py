@@ -13,7 +13,7 @@ from zipfile import ZipFile
 def main():
     archive = (Path(__file__).resolve().parents[1] / "dist/gemini-local-desk.pyz").resolve()
     with ZipFile(archive) as app:
-        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics", "allowlist"):
+        for module in ("desktop", "mac_chat", "mac_ax", "relay", "context", "search", "chat", "diagnostics", "allowlist", "routes"):
             assert f"localdesk/{module}.py" in app.namelist(), module
         mark = app.read("localdesk/static/brand.png")
         assert mark.startswith(b"\x89PNG\r\n\x1a\n")
@@ -51,13 +51,18 @@ def main():
                 with urlopen(req, timeout=5) as response:
                     return json.load(response)
 
-            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/brand.png"):
+            for resource in ("/", "/style.css", "/app.js", "/chat.js", "/questions.js", "/pairing.js", "/stream.js", "/brand.png"):
                 with urlopen(origin + resource, timeout=5) as response:
                     body = response.read()
                     assert body, resource
                     if resource == "/brand.png":
                         assert response.headers.get_content_type() == "image/png"
                         assert body == mark
+            sse_req = Request(origin + "/api/events", headers={"X-Desk-Token": parsed.fragment})
+            with urlopen(sse_req, timeout=5) as sse:
+                assert "text/event-stream" in sse.headers.get("Content-Type", "")
+                first_event = sse.readline().decode("utf-8")
+                assert first_event.startswith("data: "), first_event
             legacy, = api("session", {})["allowlist"]
             assert legacy["source"] == "legacy_task"
             api("policy", {"mode": "ask"})

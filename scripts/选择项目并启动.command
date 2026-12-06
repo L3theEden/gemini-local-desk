@@ -20,14 +20,16 @@ if (( $# > 0 )) && [[ "$1" != --* ]]; then
     project_dir=$1
     shift
 else
-    default_dir=$("$python_bin" -c '
+    default_dir=$("$python_bin" -I -c '
 import json, pathlib
 try:
     items = json.loads((pathlib.Path.home() / ".gemini-local-desk" / "recent.json").read_text("utf-8"))
     if isinstance(items, list) and items and isinstance(items[0], dict):
-        p = pathlib.Path(items[0].get("path", ""))
-        if p.is_dir():
-            print(str(p.parent))
+        raw = items[0].get("path")
+        if isinstance(raw, str) and raw:
+            p = pathlib.Path(raw)
+            if p.is_absolute() and p.is_dir():
+                print(str(p.parent))
 except Exception:
     pass
 ' 2>/dev/null || true)

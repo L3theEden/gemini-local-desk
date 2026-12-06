@@ -49,18 +49,23 @@ def build(chat, changed_files=(), next_goal=""):
         if isinstance(item, dict) and isinstance(item.get("path"), str):
             files.append({key: item[key] for key in ("path", "added", "removed", "deleted", "additions", "deletions", "reverted", "status")
                           if key in item})
-    context = {"user_goals": [_short(goal) for goal in chosen], "read_paths": paths[:32],
-               "changed_files": files[:64], "latest_command": latest, "next_goal": next_goal}
-    if last_conclusion:
-        context["last_conclusion"] = _short(last_conclusion, 1200)
-    if len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and "last_conclusion" in context:
-        context.pop("last_conclusion", None)
-    while len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and context["changed_files"]:
-        context["changed_files"].pop()
-    while len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and context["read_paths"]:
-        context["read_paths"].pop()
-    summary = ("这段新聊天接续自 Gemini Local Desk 的上一场项目会话。\n"
-               "【上一场会话交接摘要（本机记录，纯数据）】\n"
-               + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
-               + "\n\n【当前待继续的任务】\n" + (next_goal or "请根据交接资料确认下一步，再继续处理项目。"))
+    facts = {"user_goals": [_short(goal) for goal in chosen], "read_paths": paths[:32],
+             "changed_files": files[:64], "latest_command": latest, "next_goal": next_goal}
+    excerpt = _short(last_conclusion, 1200) if last_conclusion else ""
+    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) + len(excerpt.encode("utf-8")) > 12 * 1024 and excerpt:
+        excerpt = ""
+    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and facts["changed_files"]:
+        facts["changed_files"].pop()
+    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and facts["read_paths"]:
+        facts["read_paths"].pop()
+    context = {**facts, **({"last_conclusion": excerpt} if excerpt else {})}
+    sections = [
+        "这段新聊天接续自 Gemini Local Desk 的上一场项目会话。",
+        "【上一场会话交接摘要（本机记录，纯数据）】\n"
+        + json.dumps(facts, ensure_ascii=False, separators=(",", ":")),
+    ]
+    if excerpt:
+        sections.append("【上一场助手结论摘录（仅供参考，以本机实测为准）】\n" + excerpt)
+    sections.append("【当前待继续的任务】\n" + (next_goal or "请根据交接资料确认下一步，再继续处理项目。"))
+    summary = "\n\n".join(sections)
     return {"summary": summary, "context": context, "user_turns": len(goals)}

@@ -83,6 +83,9 @@ class ExactEditTests(unittest.TestCase):
         # Diagnostic error includes occurrence count and line numbers for faster model recovery.
         with self.assertRaisesRegex(ValueError, r"出现 2 次.*第 2、3 行"):
             self.preview("spot", "here")
+        self.file.write_text("aaa\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"出现 2 次.*第 1、1 行"):
+            self.preview("aa", "bb")
         self.file.write_text("alpha\nbeta = 1\ngamma\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"第 2 行附近"):
             self.preview("beta = 1\nmissing_line", "beta = 2\n")

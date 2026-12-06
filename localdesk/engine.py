@@ -57,6 +57,7 @@ SAFE_DOT_NAMES = frozenset({
     ".stylelintrc", ".stylelintrc.json", ".babelrc", ".browserslistrc",
     ".flake8", ".pylintrc", ".pre-commit-config.yaml", ".vscode",
 })
+SAFE_VSCODE_FILES = frozenset({"settings.json", "tasks.json", "extensions.json"})
 DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\.|$)", re.I)
 DOS_ALIAS = re.compile(r"~[1-9][0-9]*(?:\.[^.]{0,3})?$")
 POSIX = os.name == "posix"
@@ -67,6 +68,16 @@ def _private(name):
     if any(fnmatch.fnmatchcase(folded, p) for p in PRIVATE_NAMES):
         return True
     return name.startswith(".") and folded not in SAFE_DOT_NAMES
+
+
+def _private_parts(parts):
+    if any(_private(p) for p in parts):
+        return True
+    for index, part in enumerate(parts):
+        if part.casefold() == ".vscode" and index + 1 < len(parts):
+            if index + 2 < len(parts) or parts[index + 1].casefold() not in SAFE_VSCODE_FILES:
+                return True
+    return False
 
 
 def _invalid_name(name):
@@ -82,7 +93,7 @@ def _relative(value, allow_root=False):
     path = PurePosixPath(value)
     if path.is_absolute() or (not allow_root and not path.parts) or len(path.parts) > 64:
         raise ValueError("请提供工作目录内的相对路径。")
-    if any(_private(p) or _invalid_name(p) for p in path.parts):
+    if _private_parts(path.parts) or any(_invalid_name(p) for p in path.parts):
         raise ValueError("路径包含受保护的名称或无效字符。")
     return path.as_posix()
 
@@ -181,12 +192,11 @@ def _match_lines(before, needle, limit=5):
     lines = []
     pos = before.find(needle)
     count = 0
-    step = max(1, len(needle))
     while pos >= 0:
         count += 1
         if len(lines) < limit:
             lines.append(before.count("\n", 0, pos) + 1)
-        pos = before.find(needle, pos + step)
+        pos = before.find(needle, pos + 1)
     return count, lines
 
 
@@ -877,10 +887,6 @@ class Engine:
         with self._write_lock:
             return self._checkpoints.usage()
 
-    def reset_checkpoints(self):
-        with self._write_lock:
-            self._checkpoints.reset()
-
     def preview_undo(self, checkpoint_id):
         with self._write_lock:
             cp = self._checkpoints.get(checkpoint_id)
@@ -1234,13 +1240,14 @@ class Engine:
     @staticmethod
     def _list(path, directory, *, max_entries=MAX_ENTRIES, max_scan=MAX_SCAN, for_search=False):
         entries, truncated, scanned, skipped = [], False, 0, 0
+        parent_parts = () if path in {"", "."} else PurePosixPath(path).parts
         with os.scandir(directory) as iterator:
             for index, entry in enumerate(iterator):
                 if index >= max_scan:
                     truncated = True
                     break
                 scanned += 1
-                if _private(entry.name) or _invalid_name(entry.name):
+                if _private_parts(parent_parts + (entry.name,)) or _invalid_name(entry.name):
                     continue
                 try:
                     # Windows DirEntry stat caches omit the hard-link count.
@@ -1410,14 +1417,28 @@ def _pipe_reader(pipe):
     return read
 
 
-def _command_output(raw, truncated):
+def _trim_incomplete_utf8_tail(raw):
+    # A live pipe read may split a multi-byte UTF-8 sequence at the end.
+    tail = min(3, len(raw))
+    for back in range(1, tail + 1):
+        byte = raw[-back]
+        if byte < 0x80:
+            return raw
+        if byte >= 0xc0:
+            expected = 2 if byte < 0xe0 else 3 if byte < 0xf0 else 4
+            return raw[:-back] if back < expected else raw
+    return raw
+
+
+def _command_output(raw, truncated, *, live=False):
     # A tail cut can begin partway through a UTF-8 code point.
     start = 0
     if truncated:
         while start < min(3, len(raw)) and 0x80 <= raw[start] < 0xc0:
             start += 1
+    view = _trim_incomplete_utf8_tail(raw[start:]) if live else raw[start:]
     try:
-        text = raw[start:].decode("utf-8")
+        text = view.decode("utf-8")
     except UnicodeDecodeError:
         # Many Windows command-line programs still write the OEM code page.
         text = raw.decode("utf-8" if POSIX else "oem", errors="replace")
@@ -1440,6 +1461,7 @@ def _run_process(argv, cwd, *, command=False, timeout_seconds=None, cancel_event
     truncated = timed_out = cancelled = False
     deadline = started + (TASK_TIMEOUT if timeout_seconds is None else timeout_seconds)
     last_emit = 0.0
+    dirty = False
     job = None
     cleanup_warning = None
     try:
@@ -1471,16 +1493,27 @@ def _run_process(argv, cwd, *, command=False, timeout_seconds=None, cancel_event
                         # Continue draining builds and tests so their actual exit
                         # status and last diagnostic lines are available.
                         del output[:-MAX_OUTPUT]
+                    dirty = True
                     if on_output is not None:
                         now = time.monotonic()
                         if last_emit == 0.0 or now - last_emit >= 0.15:
                             last_emit = now
+                            dirty = False
                             try:
-                                on_output(*_command_output(bytes(output), truncated))
+                                on_output(*_command_output(bytes(output), truncated, live=True))
                             except Exception:
                                 pass
                     continue
-                elif chunk == b"":
+                if dirty and on_output is not None:
+                    now = time.monotonic()
+                    if now - last_emit >= 0.15:
+                        last_emit = now
+                        dirty = False
+                        try:
+                            on_output(*_command_output(bytes(output), truncated, live=True))
+                        except Exception:
+                            pass
+                if chunk == b"":
                     # A process can close stdout and continue running. Keep
                     # polling it so that a later stop request stays responsive.
                     read = None

@@ -126,8 +126,8 @@ Gemini 在「全自动」模式下可用 `tool_help` 查询 `command`，获取�
 
 | 档位 | 允许自动运行的范围 |
 | --- | --- |
-| **`read`（只读 Git 检查）** | 放行 `status`、`diff`、`log`、`show`、`branch`（仅查看列表或当前分支，拦截增删改参数）、`rev-parse`、`ls-files`、`blame`、`grep`（无外部传呼器）及只读 `config` 查询，自动附带 `--no-optional-locks` 避免改写索引锁；严格拦截 `--no-index`、`--output`、`--ext-diff`/`--textconv` 以及 `config list/get --file` 等越界读取参数。 |
-| **`write`（放开全部常用 Git 写入与远端操作）** | 在 `read` 基础上尊重勾选放开 `add`、`commit`、`rebase`、`cherry-pick`、`merge`、`checkout`/`switch`、`stash`、`tag`、`pull`、`push` 及仓库既有钩子，避免高频 Git 审批疲劳；混入非 Git Shell 指令（如 `&& rm`）或跨目录 `-C ..` 仍回到人工审批卡。 |
+| **`read`（只读 Git 检查）** | 放行 `status`、`diff`、`log`、`show`、`branch`（仅查看列表或当前分支，拦截增删改参数）、`rev-parse`、`ls-files`、`blame`、`grep`（无外部传呼器）及只读 `config` 查询，自动附带 `--no-optional-locks` 避免改写索引锁；严格拦截 `--no-index`、隐式外部/绝对路径 `diff`、`grep --untracked/--no-exclude-standard/-f`、`--output`、`--ext-diff`/`--textconv` 以及 `config list/get --file` 等越界读取参数。 |
+| **`write`（常用 Git 写入与远端操作）** | 在 `read` 基础上放开 `add`、`commit`、`rebase`、`cherry-pick`、`merge`、`checkout`/`switch`、`stash`、`tag`、`pull`、`push` 及仓库既有钩子，避免高频 Git 审批疲劳；`config` 写入、跨目录 `-C ..`、`submodule foreach`、`bisect run`、`rebase -x` 及混入非 Git Shell 指令（如 `&& rm`）仍回到人工审批卡。 |
 
 混用其他 Shell 指令、使用重定向或超出当前档位的 Git 请求会自动回退至人工审批卡。切换到非「全自动」模式时自动暂停，重启工作台后默认关闭（`off`）。
 
