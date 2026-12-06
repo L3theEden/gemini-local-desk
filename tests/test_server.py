@@ -207,3 +207,28 @@ class DeskIntegrationTests(unittest.TestCase):
         replay.read()
         self.assertEqual(replay.status, 403)
         conn.close()
+
+    def test_events_stream_requires_token_and_pushes_state_mutations(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        conn.request("GET", "/api/events", headers={"Host": self.server.authority})
+        unauth = conn.getresponse()
+        unauth.read()
+        self.assertEqual(unauth.status, 403)
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        conn.request("GET", "/api/events", headers={"Host": self.server.authority, "X-Desk-Token": self.server.token})
+        stream = conn.getresponse()
+        self.assertEqual(stream.status, 200)
+        self.assertIn("text/event-stream", stream.getheader("Content-Type", ""))
+        first = stream.readline().decode("utf-8")
+        stream.readline()  # blank event separator
+        self.assertTrue(first.startswith("data: "))
+        first_seq = json.loads(first[6:])["seq"]
+        status, _ = self.post("policy", {"mode": "read"})
+        self.assertEqual(status, 200)
+        second = stream.readline().decode("utf-8")
+        stream.readline()
+        self.assertTrue(second.startswith("data: "))
+        self.assertGreater(json.loads(second[6:])["seq"], first_seq)
+        conn.close()

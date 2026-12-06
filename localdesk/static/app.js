@@ -1887,15 +1887,65 @@ if (conversationBar) {
 }
 
 bindDialogDismissal();
-let pollTimer = null;
+let pollTimer = null, sseConnected = false, sseController = null, sseRetryTimer = null, sseRefreshTimer = null;
 function scheduleRefresh() {
   clearTimeout(pollTimer);
-  const delay = activeCommand ? 450 : (document.hidden && !bridge ? 4000 : 1200);
+  const delay = activeCommand ? (sseConnected ? 900 : 450)
+    : (sseConnected ? (document.hidden && !bridge ? 12000 : 5000)
+      : (document.hidden && !bridge ? 4000 : 1200));
   pollTimer = setTimeout(async () => {
     try {await refresh();}
     finally {scheduleRefresh();}
   }, delay);
 }
-document.addEventListener("visibilitychange",() => {if (!document.hidden) scheduleRefresh();});
+function triggerSseRefresh() {
+  if (sseRefreshTimer) return;
+  sseRefreshTimer = setTimeout(() => {
+    sseRefreshTimer = null;
+    if (ready) void refresh();
+  }, 100);
+}
+async function startEventStream(backoff = 3000) {
+  if (!token || sseController) return;
+  const controller = sseController = new AbortController();
+  try {
+    const response = await fetch("/api/events", {
+      method: "GET",
+      headers: {"X-Desk-Token": token},
+      cache: "no-store",
+      signal: controller.signal
+    });
+    if (!response.ok || !response.body) throw new Error("SSE unavailable");
+    sseConnected = true;
+    backoff = 3000;
+    scheduleRefresh();
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      if (buffer.includes("\n\n")) {
+        const chunks = buffer.split("\n\n");
+        buffer = chunks.pop() || "";
+        if (chunks.some(chunk => chunk.includes("data:"))) triggerSseRefresh();
+      }
+    }
+  } catch { /* Adaptive polling continues seamlessly while SSE reconnects. */ }
+  finally {
+    if (sseController === controller) sseController = null;
+    sseConnected = false;
+    scheduleRefresh();
+    if (token && !sseRetryTimer) {
+      sseRetryTimer = setTimeout(() => {
+        sseRetryTimer = null;
+        void startEventStream(Math.min(backoff * 2, 15000));
+      }, backoff);
+    }
+  }
+}
+window.addEventListener("pagehide", () => { sseController?.abort(); });
+document.addEventListener("visibilitychange",() => {if (!document.hidden) {scheduleRefresh(); if (ready) void refresh();}});
 scheduleRefresh();
-void connect();
+void connect().then(() => {if (ready) void startEventStream();});

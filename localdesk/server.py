@@ -119,6 +119,8 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
         self.work_lock = threading.Lock()
         self.execution_lock = threading.Lock()
         self.lifecycle_lock = threading.RLock()
+        self._event_cond = threading.Condition()
+        self._event_seq = 0
         self.active_command = None
         self.last_manual_command = None
         self.closing = False
@@ -155,7 +157,26 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
             self._launch_code = None
             return True
 
+    _READ_ONLY_ROUTES = frozenset({
+        "/api/session", "/api/overview", "/api/chat/history", "/api/bridge/status",
+        "/api/bridge/classify", "/api/trusted/discover", "/api/workspaces",
+        "/api/sessions/history", "/api/workspace/suggest", "/api/workspace/complete",
+        "/api/checkpoints", "/api/handoff/preview", "/api/questions/pending",
+        "/api/command/result", "/api/exports/source", "/api/diagnostics/export",
+    })
+
+    def _notify_event(self):
+        with self._event_cond:
+            self._event_seq += 1
+            self._event_cond.notify_all()
+
     def dispatch(self, route, body):
+        result = self._dispatch_route(route, body)
+        if route not in self._READ_ONLY_ROUTES:
+            self._notify_event()
+        return result
+
+    def _dispatch_route(self, route, body):
         if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
             return self._diagnostics_request(route, body)
         if route not in API_SHAPES:
@@ -1272,6 +1293,7 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                         def _record_live(text, trunc):
                             op.live_output = text
                             op.live_truncated = bool(trunc)
+                            self._notify_event()
                         op.cancel_event.on_output = _record_live
                         output = self.engine.execute(op.state, cancel_event=op.cancel_event)
                     result = {"tool": op.tool, **output}
@@ -1335,11 +1357,18 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
                             return op.bridge.turn.snapshot()
         return receipt
 
+    def shutdown(self):
+        with self.work_lock:
+            self.closing = True
+        self._notify_event()
+        super().shutdown()
+
     def server_close(self):
         with self.work_lock:
             self.closing = True
             if self.active_command:
                 self.active_command[1].cancel_event.set()
+        self._notify_event()
         super().server_close()
         self._archive_chat(self.bridge)
 
@@ -1373,9 +1402,49 @@ class DeskHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _serve_events(self):
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self.server.origin:
+            self.reply(403, {"error": "请在本机工作台操作。"})
+            return
+        token = self.headers.get("X-Desk-Token", "")
+        if not token.isascii() or not hmac.compare_digest(token, self.server.token):
+            self.reply(403, {"error": "连接已失效，请从终端重新打开完整地址。"})
+            return
+        self.connection.settimeout(25)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            with self.server._event_cond:
+                seq = self.server._event_seq
+            self.wfile.write(f'data: {{"seq":{seq}}}\n\n'.encode("ascii"))
+            self.wfile.flush()
+            while not self.server.closing:
+                with self.server._event_cond:
+                    if self.server._event_seq == seq and not self.server.closing:
+                        self.server._event_cond.wait(timeout=15.0)
+                    if self.server.closing:
+                        break
+                    next_seq = self.server._event_seq
+                if next_seq != seq:
+                    seq = next_seq
+                    self.wfile.write(f'data: {{"seq":{seq}}}\n\n'.encode("ascii"))
+                else:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+
     def do_GET(self):
         if self.headers.get("Host") != self.server.authority:
             self.reply(403, {"error": "仅允许指定的本机地址。"})
+        elif self.path == "/api/events":
+            self._serve_events()
         elif self.path.startswith("/?launch="):
             code = self.path[len("/?launch="):]
             if self.server.consume_launch(code):
