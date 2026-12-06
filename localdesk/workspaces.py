@@ -164,6 +164,7 @@ class SessionJournal:
         self.workspace_dir = store.workspace_dir
         self.path = store.sessions_dir / (identifier + ".jsonl")
         self.archived = self.exhausted = False
+        self._written = {}
         self._append({"event": "session", "id": identifier, "kind": kind, "parent_id": parent_id,
                       "pid": os.getpid(), "created_at": time.time(), "updated_at": time.time()})
 
@@ -199,7 +200,23 @@ class SessionJournal:
     def record(self, row):
         if self.archived:
             return
-        self._append({"event": "message", "row": stored_row(row), "updated_at": time.time()})
+        clean = stored_row(row)
+        row_id = clean.get("id")
+        previous = self._written.get(row_id) if isinstance(row_id, str) else None
+        if previous is not None:
+            changed = {key: value for key, value in clean.items() if previous.get(key) != value}
+            removed = [key for key in previous if key not in clean]
+            if not changed and not removed:
+                return
+            event = {"event": "patch", "id": row_id, "set": changed, "updated_at": time.time()}
+            if removed:
+                event["unset"] = removed
+            self._append(event)
+            self._written[row_id] = clean
+            return
+        self._append({"event": "message", "row": clean, "updated_at": time.time()})
+        if isinstance(row_id, str):
+            self._written[row_id] = clean
 
     def archive(self):
         if not self.archived:
@@ -357,6 +374,24 @@ class WorkspaceStore:
                             or not isinstance(row.get("text"), str)):
                         raise ValueError("无效的会话消息。")
                     rows[row["id"]] = stored_row(row)
+                elif event.get("event") == "patch":
+                    row_id = event.get("id")
+                    updates = event.get("set")
+                    removals = event.get("unset", [])
+                    if (not isinstance(row_id, str) or row_id not in rows
+                            or not isinstance(updates, dict)
+                            or not isinstance(removals, list) or any(not isinstance(k, str) for k in removals)):
+                        raise ValueError("无效的会话状态补丁。")
+                    merged = dict(rows[row_id])
+                    for key in removals:
+                        if key not in {"id", "role", "text"}:
+                            merged.pop(key, None)
+                    merged.update(updates)
+                    if (merged.get("id") != row_id
+                            or merged.get("role") not in {"user", "assistant", "tool", "system"}
+                            or not isinstance(merged.get("text"), str)):
+                        raise ValueError("无效的会话状态补丁。")
+                    rows[row_id] = stored_row(merged)
                 else:
                     raise ValueError("未知的会话记录。")
             except (ValueError, UnicodeError, TypeError, RecursionError):

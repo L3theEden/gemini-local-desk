@@ -210,6 +210,30 @@ class WorkspaceTests(unittest.TestCase):
         second.open_workspace(other_root)
         self.assertEqual(second._meta_cache, {})
 
+    def test_state_transitions_write_compact_patch_events_and_replay_identically(self):
+        journal = self.store.begin_session("web")
+        large_detail = "line\n" * 600
+        large_result = json.dumps({"result": {"tool": "command", "exit_code": 0, "output": "ok\n" * 800}})
+        row = {"id": "t1", "role": "tool", "tool": "command", "text": "运行命令", "state": "pending", "detail": large_detail}
+        journal.record(row)
+        row["state"] = "running"
+        journal.record(row)
+        row["state"] = "executed"
+        row["result"] = large_result
+        journal.record(row)
+        row["delivery"] = "delivered"
+        journal.record(row)
+        journal.record(row)  # Exact no-op duplicate should not append another line.
+        raw_lines = [json.loads(line) for line in journal.path.read_text(encoding="utf-8").splitlines()]
+        events = [entry["event"] for entry in raw_lines]
+        self.assertEqual(events, ["session", "message", "patch", "patch", "patch"])
+        # The delivery patch must not duplicate detail or result.
+        self.assertEqual(raw_lines[-1]["set"], {"delivery": "delivered"})
+        loaded = self.store.history(journal.id)["messages"]
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual((loaded[0]["state"], loaded[0]["delivery"]), ("executed", "delivered"))
+        self.assertEqual(json.loads(loaded[0]["result"])["result"]["exit_code"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

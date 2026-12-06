@@ -13,19 +13,8 @@ from .chat import RequestError, _text
 from .engine import Engine
 from .protocol import instructions
 from .relay import Bridge, Operation, Ticket, Turn
+from .routes import FEATURE_SHAPES
 from .workspaces import WorkspaceStore
-
-
-FEATURE_SHAPES = {
-    "/api/workspaces": set(), "/api/workspace/switch": {"path"},
-    "/api/workspaces/forget": {"path"},
-    "/api/sessions/history": {"id"}, "/api/workspace/complete": {"prefix"},
-    "/api/sessions/rename": {"id", "title"},
-    "/api/sessions/delete": {"id"}, "/api/workspace/suggest": {"query"},
-    "/api/handoff/preview": set(), "/api/handoff/prepare": set(),
-    "/api/checkpoints": set(), "/api/checkpoints/undo": {"id"},
-    "/api/checkpoints/undo_all": set(),
-}
 
 
 class WorkbenchFeatures:

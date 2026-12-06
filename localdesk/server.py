@@ -17,8 +17,9 @@ from .engine import legacy_task_command, validate_command_text
 from .git_command import GIT_POLICY_LEVELS
 from .protocol import decode, instructions, pairing_instructions, parse_bridge_request, parse_request, tool_help
 from .relay import Bridge, GitGrant, MacPairing, Operation, POLICIES, QuestionReceipt, RequestError, Ticket, Turn
+from .routes import API_OPTIONAL, API_SHAPES, FEATURE_SHAPES
 from . import attachments
-from .workbench import FEATURE_SHAPES, WorkbenchFeatures
+from .workbench import WorkbenchFeatures
 
 
 MAX_AUTO_COMMAND_SECONDS = 30
@@ -137,31 +138,10 @@ class DeskServer(WorkbenchFeatures, ThreadingHTTPServer):
     def dispatch(self, route, body):
         if route in ("/api/diagnostics/export", "/api/diagnostics/event"):
             return self._diagnostics_request(route, body)
-        shapes = {"/api/session": set(), "/api/overview": set(), "/api/policy": {"mode"}, "/api/preview": {"text"},
-                  "/api/allowlist/add": {"entry"}, "/api/allowlist/remove": {"entry"},
-                  "/api/trusted/discover": set(), "/api/git-auto": {"enabled"}, "/api/git-policy": {"level"},
-                  "/api/chat/history": set(), "/api/chat/send": {"bridge", "id", "text"},
-                  "/api/exports/markdown": {"bridge", "id", "path"},
-                  "/api/exports/source": {"bridge", "id"},
-                  "/api/execute": {"id"}, "/api/cancel": {"id"},
-                  "/api/questions/pending": {"id"}, "/api/questions/submit": {"id", "answers"},
-                  "/api/command/stop": {"id"}, "/api/command/result": {"id"},
-                  "/api/bridge/start": {"kind"}, "/api/bridge/resume": {"bridge"}, "/api/bridge/status": {"bridge"},
-                  "/api/bridge/pair/begin": set(), "/api/bridge/pair/finish": {"id"},
-                  "/api/bridge/request": {"bridge", "id", "text"}, "/api/bridge/classify": {"bridge", "text"},
-                  "/api/bridge/answer": {"bridge", "id", "text"}, "/api/bridge/activity": {"bridge", "state"},
-                  "/api/bridge/delivered": {"bridge", "id"},
-                  "/api/bridge/ack": {"bridge", "id"}, "/api/bridge/stop": {"bridge"}, **FEATURE_SHAPES}
-        if route not in shapes:
+        if route not in API_SHAPES:
             raise RequestError(404, "未知接口。")
-        optional = {"/api/bridge/start": {"question", "refs"}, "/api/bridge/stop": {"reason"}, "/api/bridge/pair/begin": {"replace"},
-                    "/api/allowlist/add": {"cwd", "alias", "source"}, "/api/allowlist/remove": {"cwd"}, "/api/execute": {"remember"},
-                    "/api/bridge/activity": {"id", "text"}, "/api/chat/history": {"bridge", "after"},
-                    "/api/chat/send": {"after_message", "refs"}, "/api/cancel": {"user_feedback"},
-                    "/api/handoff/preview": {"next_goal", "session_id"}, "/api/handoff/prepare": {"next_goal", "session_id"},
-                    "/api/sessions/history": {"before"},
-                    "/api/bridge/answer": {"command_candidate", "tool_candidate"}}.get(route, set())
-        if not isinstance(body, dict) or set(body) - optional != shapes[route]:
+        optional = API_OPTIONAL.get(route, set())
+        if not isinstance(body, dict) or set(body) - optional != API_SHAPES[route]:
             raise RequestError(400, "请求字段不正确。")
         if route in FEATURE_SHAPES:
             return self._dispatch_feature(route, body)

@@ -9,22 +9,13 @@ from datetime import datetime, timezone
 from typing import NamedTuple, Optional
 
 from . import __version__
+from .routes import OPERATIONS
 
 
 MAX_EVENTS = 256
 MAX_BROWSER_EVENTS = 48
 MAX_DIAGNOSTICS_BODY = 16 * 1024
 _SCRIPTS = ("app.js", "chat.js", "pairing.js", "questions.js")
-OPERATIONS = frozenset({
-    "session", "overview", "policy", "preview", "execute", "cancel", "chat/history", "chat/send",
-    "exports/markdown", "exports/source", "questions/pending", "questions/submit", "command/stop",
-    "command/result", "bridge/start", "bridge/resume", "bridge/status", "bridge/pair/begin",
-    "bridge/pair/finish", "bridge/request", "bridge/classify", "bridge/answer", "bridge/activity",
-    "bridge/delivered", "bridge/ack", "bridge/stop", "diagnostics/export", "diagnostics/event",
-    "allowlist/add", "allowlist/remove", "git-auto", "git-policy", "trusted/discover",
-    "workspaces", "workspace/switch", "sessions/history", "workspace/suggest", "handoff/preview",
-    "handoff/prepare", "checkpoints", "checkpoints/undo", "checkpoints/undo_all",
-})
 _TOOLS = frozenset({"ask_user", "context", "list", "read", "search",
                     "mkdir", "edit", "write", "move", "remove", "undo", "command", "run", "tool_help", "batch"})
 _ERROR_CATEGORIES = ((FileNotFoundError, "not_found"), (PermissionError, "permission_denied"),
