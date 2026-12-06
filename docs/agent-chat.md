@@ -54,7 +54,7 @@
 
 - **保存到项目。** 在目标回答下点 **保存为 .md**，输入如 `报告/校准记录.md` 的路径，点 **预览保存** 查看待建目录及新增或覆盖的内容，最后点 **确认保存**。即使允许 Gemini 自动写文件，手动保存也要亲自确认。工作台保存这条回答的 Markdown 原文，包括表格和代码块。如果提示旧回答只剩预览，可以到原聊天取回全文。
 - **导出到 Google 云端硬盘。** 在 Gemini 网页的目标回答下选 **分享和导出 → 导出到 Google 文档**。Mac App 可在该回答的操作菜单查找同名选项。导出会在当前 Google 账号的云端硬盘创建一份新文档。工作或学校账号的可用菜单取决于 Workspace 设置和客户端。[Google 官方导出说明](https://support.google.com/gemini/answer/14184041?hl=zh-Hans)
-- **没有导出菜单时。** 在工作台的该条回答下展开 **导出到 Google 文档**，点 **复制回答（含表格）**，再点 **新建 Google 文档**。核对 Google 账号，点入新文档正文，按 ⌘V（Windows 用 Ctrl+V）粘贴富文本。核对表头、行数和最后一段，等待文档保存到云端硬盘。临时聊天离开后可能无法从历史记录重新打开，可以在离开前完成复制或保存。[Gemini 临时聊天说明](https://support.google.com/gemini/answer/13275745?hl=zh-Hans)
+- **没有导出菜单时。** 在工作台的该条回答下点击 **复制**（在支持的浏览器中同时写入便携 HTML 表格与 Markdown 原文），打开 Google 文档正文后按 ⌘V（Windows 用 Ctrl+V）粘贴富文本。核对表头、行数和最后一段，等待文档保存到云端硬盘。临时聊天离开后可能无法从历史记录重新打开，可以在离开前完成复制或保存。[Gemini 临时聊天说明](https://support.google.com/gemini/answer/13275745?hl=zh-Hans)
 
 若工作台提示 **已复制 Markdown**，在 Google 文档正文中右键选择 **从 Markdown 粘贴**。浏览器阻止自动复制时，工作台会选中全文，按 ⌘C 或 Ctrl+C 复制，再用同一菜单粘贴。[Google 文档中的 Markdown](https://support.google.com/docs/answer/12014036?hl=zh-Hans)
 

@@ -9,7 +9,17 @@ import secrets
 import stat
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 
 MAX_SESSION_BYTES = 2 * 1024 * 1024
@@ -155,7 +165,7 @@ class SessionJournal:
         self.path = store.sessions_dir / (identifier + ".jsonl")
         self.archived = self.exhausted = False
         self._append({"event": "session", "id": identifier, "kind": kind, "parent_id": parent_id,
-                      "created_at": time.time(), "updated_at": time.time()})
+                      "pid": os.getpid(), "created_at": time.time(), "updated_at": time.time()})
 
     def _append(self, event):
         if self.exhausted:
@@ -216,34 +226,62 @@ class WorkspaceStore:
         _directory(directory)
         _directory(directory / "sessions")
 
+    @contextmanager
+    def _store_lock(self):
+        """Serialize cross-process mutations to recent.json, meta.json, and pruning."""
+        _directory(self.data_dir)
+        lock_path = self.data_dir / ".store.lock"
+        if lock_path.exists() or lock_path.is_symlink():
+            if not _trusted(lock_path.lstat()):
+                raise ValueError("本机记录锁文件不安全。")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600)
+        with os.fdopen(fd, "r+b") as lock:
+            if not _trusted(os.fstat(lock.fileno())):
+                raise ValueError("本机记录锁文件已变化。")
+            if fcntl is not None:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            elif msvcrt is not None:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
     def open_workspace(self, root, mode=None):
         root = Path(root).resolve(strict=True)
         if not root.is_dir():
             raise ValueError("工作区必须是有效目录。")
         self.root = root
+        self._meta_cache.clear()
         identifier = hashlib.sha256(os.fsencode(str(root))).hexdigest()[:24]
         self.workspace_dir = self.data_dir / "workspaces" / identifier
         self.sessions_dir = self.workspace_dir / "sessions"
         self.mode = mode if isinstance(mode, str) and mode in {"ask", "read", "write", "all"} else "read"
         try:
-            self._ensure()
-            if mode is None:
-                try:
-                    previous = _json(self.workspace_dir / "meta.json")
-                    if (isinstance(previous, dict) and previous.get("path") == str(root)
-                            and isinstance(previous.get("mode"), str)
-                            and previous["mode"] in {"ask", "read", "write", "all"}):
-                        self.mode = previous["mode"]
-                except FileNotFoundError:
-                    pass
-                except (OSError, ValueError, RecursionError):
-                    self.warning = _WARNING
-            _atomic(self.workspace_dir / "meta.json", {"path": str(root), "name": root.name,
-                                                      "updated_at": time.time(), "mode": self.mode})
-            recent = self._recent()
-            recent = [{"path": str(root), "name": root.name, "updated_at": time.time()},
-                      *(item for item in recent if item["path"] != str(root))][:MAX_RECENT]
-            _atomic(self.data_dir / "recent.json", recent)
+            with self._store_lock():
+                self._ensure()
+                if mode is None:
+                    try:
+                        previous = _json(self.workspace_dir / "meta.json")
+                        if (isinstance(previous, dict) and previous.get("path") == str(root)
+                                and isinstance(previous.get("mode"), str)
+                                and previous["mode"] in {"ask", "read", "write", "all"}):
+                            self.mode = previous["mode"]
+                    except FileNotFoundError:
+                        pass
+                    except (OSError, ValueError, RecursionError):
+                        self.warning = _WARNING
+                _atomic(self.workspace_dir / "meta.json", {"path": str(root), "name": root.name,
+                                                          "updated_at": time.time(), "mode": self.mode})
+                recent = self._recent()
+                recent = [{"path": str(root), "name": root.name, "updated_at": time.time()},
+                          *(item for item in recent if item["path"] != str(root))][:MAX_RECENT]
+                _atomic(self.data_dir / "recent.json", recent)
         except (OSError, ValueError, RecursionError):
             self.warning = _WARNING
 
@@ -287,7 +325,7 @@ class WorkspaceStore:
         self._ensure()
         data = _read(self.sessions_dir / (identifier + ".jsonl"), MAX_SESSION_BYTES)
         rows, meta = {}, {"id": identifier, "title": "项目对话", "updated_at": 0, "parent_id": None,
-                          "archived": False, "truncated": False}
+                          "archived": False, "explicit_archived": False, "pid": None, "truncated": False}
         for line in data.splitlines():
             try:
                 event = json.loads(line.decode("utf-8"))
@@ -299,6 +337,9 @@ class WorkspaceStore:
                 if event.get("event") == "session":
                     meta["parent_id"] = event.get("parent_id") if _ID.fullmatch(str(event.get("parent_id", ""))) else None
                     meta["kind"] = event.get("kind") if event.get("kind") in {"mac", "web", "manual"} else "web"
+                    pid = event.get("pid")
+                    if type(pid) is int and pid > 0:
+                        meta["pid"] = pid
                 elif event.get("event") == "renamed":
                     title = event.get("title")
                     if isinstance(title, str) and title.strip():
@@ -306,6 +347,7 @@ class WorkspaceStore:
                                                 .encode("utf-8", errors="replace").decode("utf-8"))
                 elif event.get("event") == "archived":
                     meta["archived"] = True
+                    meta["explicit_archived"] = True
                 elif event.get("event") == "limit":
                     meta["truncated"] = True
                 elif event.get("event") == "message":
@@ -357,22 +399,40 @@ class WorkspaceStore:
             self.warning = _WARNING
         return sorted(sessions, key=lambda item: item["updated_at"], reverse=True)
 
+    @staticmethod
+    def _other_process_alive(pid):
+        if os.name != "posix" or type(pid) is not int or pid <= 0 or pid == os.getpid():
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
     def _prune(self, reserve=0):
-        sessions = self._list()
-        excess = len(sessions) + reserve - MAX_SESSIONS
-        for item in reversed(sessions):
-            if excess <= 0:
-                break
-            if not item["archived"]:
-                continue
-            try:
-                path = self.sessions_dir / (item["id"] + ".jsonl")
-                if _trusted(path.lstat()):
-                    path.unlink()
-                    self._meta_cache.pop(str(path), None)
-                    excess -= 1
-            except OSError:
-                self.warning = _WARNING
+        try:
+            with self._store_lock():
+                sessions = self._list()
+                excess = len(sessions) + reserve - MAX_SESSIONS
+                for item in reversed(sessions):
+                    if excess <= 0:
+                        break
+                    if not item["archived"]:
+                        continue
+                    if not item.get("explicit_archived") and self._other_process_alive(item.get("pid")):
+                        continue
+                    try:
+                        path = self.sessions_dir / (item["id"] + ".jsonl")
+                        if _trusted(path.lstat()):
+                            path.unlink()
+                            self._meta_cache.pop(str(path), None)
+                            excess -= 1
+                    except OSError:
+                        self.warning = _WARNING
+        except (OSError, ValueError):
+            self.warning = _WARNING
 
     def overview(self):
         workspaces = [{**item, "current": item["path"] == str(self.root)} for item in self._recent()]
@@ -443,12 +503,14 @@ class WorkspaceStore:
             except OSError:
                 self.warning = _WARNING
                 raise ValueError("无法删除该项目的本地记录。") from None
-        recent = [item for item in self._recent() if item["path"] != path]
         try:
-            _atomic(self.data_dir / "recent.json", recent)
+            with self._store_lock():
+                recent = [item for item in self._recent() if item["path"] != path]
+                _atomic(self.data_dir / "recent.json", recent)
         except (OSError, ValueError):
             self.warning = _WARNING
             raise ValueError("无法更新最近项目列表。") from None
+        self._meta_cache = {k: v for k, v in self._meta_cache.items() if not k.startswith(str(directory))}
         return {"path": path, "removed_sessions": removed}
 
     def history(self, identifier, before=None):

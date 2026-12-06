@@ -191,6 +191,25 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(bridge.chat.outbound["text"], "本机资料\n用户原文")
         self.assertEqual(bridge.chat.send(bridge, "q1", "用户原文", wire_text="ignored-retry"), {"ok": True, "id": "q1"})
 
+    def test_prune_skips_live_other_process_session_and_clears_cache_on_switch(self):
+        live = self.store.begin_session("web")
+        archived = []
+        for _ in range(19):
+            item = self.store.begin_session("web")
+            item.archive()
+            archived.append(item.id)
+        second = WorkspaceStore(self.root, self.data)
+        with patch.object(WorkspaceStore, "_other_process_alive", side_effect=lambda pid: pid == os.getpid()):
+            second.begin_session("web")
+        ids = {item["id"] for item in second.overview()["sessions"]}
+        self.assertIn(live.id, ids)
+        self.assertNotIn(archived[0], ids)
+        other_root = self.base / "other-project"
+        other_root.mkdir()
+        self.assertTrue(second._meta_cache)
+        second.open_workspace(other_root)
+        self.assertEqual(second._meta_cache, {})
+
 
 if __name__ == "__main__":
     unittest.main()

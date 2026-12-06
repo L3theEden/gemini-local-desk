@@ -349,6 +349,8 @@ flowchart LR
 
 ### 5.2 配色系统（Color Tokens Specification）
 
+> **设计演进说明**：本节保留 2.0 初期蓝色系令牌方案作为历史记录；2.1+ 生产工作台已统一升级为「验真工作台（The Bench of Proof）」墨黑留白 / 校样宣白 + 朱红唯一强调色体系，当前实际令牌以 [ui-redesign-spec.md](ui-redesign-spec.md) 与 [ui-implementation.md](ui-implementation.md) 为准。
+
 视觉基调定位于 **「温润纸墨 + 精密仪器（Editorial Craft × Precision Workbench）」**：避免刺眼的纯黑纯白和高饱和霓虹色，日间模式采用微暖石板纸色保护长时间代码阅读，夜间模式采用深海蓝灰分层，所有正文与交互文本严格满足 **WCAG 2.1 AA 对比度标准（正文 ≥ 4.5:1，大字号/图标 ≥ 3.0:1）**。
 
 #### 表面与边框语义令牌（Surfaces & Borders）
