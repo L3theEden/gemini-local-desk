@@ -1,6 +1,7 @@
 """Deterministic handoffs from locally recorded outcomes, never inferred success."""
 
 import json
+from .limits import MAX_HANDOFF_BYTES, MAX_HANDOFF_FILES, MAX_HANDOFF_PATHS
 
 
 def _short(value, limit=1200):
@@ -49,14 +50,14 @@ def build(chat, changed_files=(), next_goal=""):
         if isinstance(item, dict) and isinstance(item.get("path"), str):
             files.append({key: item[key] for key in ("path", "added", "removed", "deleted", "additions", "deletions", "reverted", "status")
                           if key in item})
-    facts = {"user_goals": [_short(goal) for goal in chosen], "read_paths": paths[:32],
-             "changed_files": files[:64], "latest_command": latest, "next_goal": next_goal}
+    facts = {"user_goals": [_short(goal) for goal in chosen], "read_paths": paths[:MAX_HANDOFF_PATHS],
+             "changed_files": files[:MAX_HANDOFF_FILES], "latest_command": latest, "next_goal": next_goal}
     excerpt = _short(last_conclusion, 1200) if last_conclusion else ""
-    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) + len(excerpt.encode("utf-8")) > 12 * 1024 and excerpt:
+    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) + len(excerpt.encode("utf-8")) > MAX_HANDOFF_BYTES and excerpt:
         excerpt = ""
-    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and facts["changed_files"]:
+    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) > MAX_HANDOFF_BYTES and facts["changed_files"]:
         facts["changed_files"].pop()
-    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) > 12 * 1024 and facts["read_paths"]:
+    while len(json.dumps(facts, ensure_ascii=False).encode("utf-8")) > MAX_HANDOFF_BYTES and facts["read_paths"]:
         facts["read_paths"].pop()
     context = {**facts, **({"last_conclusion": excerpt} if excerpt else {})}
     sections = [

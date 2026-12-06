@@ -12,6 +12,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from .limits import MAX_SESSION_BYTES, MAX_SESSIONS, MAX_RECENT, MAX_TOOL_PREVIEW
 
 try:
     import fcntl
@@ -23,10 +24,6 @@ except ImportError:
     msvcrt = None
 
 
-MAX_SESSION_BYTES = 2 * 1024 * 1024
-MAX_SESSIONS = 20
-MAX_RECENT = 10
-MAX_TOOL_PREVIEW = 4 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 _WARNING = "部分本机会话记录无法读取或保存，已跳过异常记录。"

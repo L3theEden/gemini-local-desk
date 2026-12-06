@@ -42,7 +42,9 @@ FEATURE_SHAPES = {
     "/api/workspace/complete": {"prefix"},
     "/api/sessions/rename": {"id", "title"},
     "/api/sessions/delete": {"id"},
-    "/api/workspace/suggest": {"query"},
+    # Historical name: this route suggests project file paths for the
+# composer's @ references. The v3 codec split should rename it.
+"/api/workspace/suggest": {"query"},
     "/api/handoff/preview": set(),
     "/api/handoff/prepare": set(),
     "/api/checkpoints": set(),

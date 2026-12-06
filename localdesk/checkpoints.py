@@ -6,10 +6,9 @@ import difflib
 import secrets
 import stat
 from dataclasses import dataclass
+from .limits import MAX_CHECKPOINT_BYTES, MAX_CHECKPOINTS
 
 
-MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024
-MAX_CHECKPOINTS = 1024
 
 
 @dataclass(frozen=True)

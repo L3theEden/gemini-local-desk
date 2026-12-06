@@ -9,11 +9,9 @@ import threading
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from .limits import MAX_ALLOWLIST_ENTRIES, MAX_ALLOWLIST_BYTES, MAX_ALIAS_LENGTH
 
 
-MAX_ALLOWLIST_ENTRIES = 64
-MAX_ALLOWLIST_BYTES = 64 * 1024
-MAX_ALIAS_LENGTH = 40
 _MAX_COMMAND_LENGTH = 4 * 1024
 _PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _ARGUMENT = re.compile(r"[A-Za-z0-9_./:=+@,-]+")

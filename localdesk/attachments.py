@@ -2,11 +2,9 @@
 
 import json
 import re
+from .limits import MAX_REFERENCES, MAX_FILE_BYTES, MAX_TOTAL_BYTES
 
 
-MAX_REFERENCES = 5
-MAX_FILE_BYTES = 16 * 1024
-MAX_TOTAL_BYTES = 32 * 1024
 _MENTION = re.compile(r"(?:^|[\s(\[{\"'`])@([^\s)\]}\"'`,;!?，。；！？]+)")
 
 

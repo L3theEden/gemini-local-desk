@@ -3,15 +3,9 @@
 import hashlib
 import json
 import secrets
+from .limits import MAX_HISTORY, MAX_MESSAGES, MAX_IDS, MAX_ANSWER, MAX_DISPLAY, MAX_DRAFT, MAX_TOOL_RESULT
 
 
-MAX_HISTORY = 512 * 1024
-MAX_MESSAGES = 120
-MAX_IDS = 2048
-MAX_ANSWER = 256 * 1024
-MAX_DISPLAY = 96 * 1024
-MAX_DRAFT = 12 * 1024
-MAX_TOOL_RESULT = 16 * 1024
 
 
 class RequestError(ValueError):

@@ -20,10 +20,9 @@ from .relay import Bridge, GitGrant, MacPairing, Operation, POLICIES, QuestionRe
 from .routes import API_OPTIONAL, API_SHAPES, FEATURE_SHAPES
 from . import attachments
 from .workbench import WorkbenchFeatures
+from .limits import MAX_AUTO_COMMAND_SECONDS, MAX_BATCH_REPLY_BYTES
 
 
-MAX_AUTO_COMMAND_SECONDS = 30
-MAX_BATCH_REPLY_BYTES = 32 * 1024
 
 _ITEM_TITLES = {"tool_help": "查看工具说明", "context": "读取项目概览"}
 

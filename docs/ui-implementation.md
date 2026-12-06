@@ -1,6 +1,6 @@
 # 验真工作台
 
-这一版按[设计大纲](ui-redesign-spec.md)与[交互原型](ui-redesign-preview.html)重构工作台。默认使用墨黑主题，朱红留给主要操作与焦点，退出码和连接状态使用各自的语义色。品牌采用用户选定的 C「折翼」透明 PNG，顶栏、连接空状态与 favicon 使用同一资产，随程序离线分发。[品牌设计与生成记录](brand-candidates/README.md)
+这一版按[设计大纲](ui-redesign-spec.md)与[交互原型](ui-redesign-preview.html)重构工作台。默认使用墨黑主题，朱红留给主要操作与焦点，退出码和连接状态使用各自的语义色。品牌采用用户选定的 C「折翼」透明 PNG，顶栏、连接空状态与 favicon 使用同一资产，随程序离线分发。
 
 ## 使用入口
 
