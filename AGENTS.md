@@ -26,7 +26,7 @@
 
 ## 审批、连接与诊断
 
-- 临时命令默认逐条审批。「全自动」模式下，已连接的聊天可按当前项目白名单精确匹配命令和工作目录，或按本次工作台授予的 Git 权限运行独立 Git 命令或纯 Git `&&` 链。自动执行直接调用已核定的程序，手动提交的临时命令始终逐条审批。旧 `--tasks` 数组仅在当前项目映射会话受信任命令，切换项目时清空。Git 分为只读（`read`）与读写放行（`write`）两档，只在全自动模式生效，重启、切换工作区后关闭：`read` 档严防越界读取（拦截 `--no-index` 与隐式外部路径 `diff`、`grep --untracked/--no-exclude-standard/-f`、`git config list/get --file`、`--ext-diff`/`--output`）；`write` 档放行常用纯 Git 写入、变基与远端操作，仍对 `config` 写入、跨目录 `-C ..`、`submodule foreach`、`bisect run`、`rebase -x` 及混入非 Git Shell 指令走人工审批。
+- 临时命令默认逐条审批。「全自动」模式下，已连接的聊天可按当前项目白名单精确匹配命令和工作目录，或按本次工作台授予的 Git 权限运行独立 Git 命令或纯 Git `&&` 链。自动执行直接调用已核定的程序，手动提交的临时命令始终逐条审批。旧 `--tasks` 数组仅在当前项目映射会话受信任命令，切换项目时清空。Git 分为只读（`read`）与读写放行（`write`）两档，只在全自动模式生效，重启、切换工作区后关闭：`read` 档严防越界读取（拦截 `--no-index` 与隐式外部路径 `diff`、`grep --untracked/--no-exclude-standard/-f`、`blame --contents`、`cat-file --filters`、`git config list/get --file`、`--ext-diff`/`--textconv`/`--output` 及相应缩写）；`write` 档放行常用纯 Git 写入、变基与远端操作，仍对 `config` 写入、跨目录 `-C ..`、`submodule foreach`、`bisect run`、`rebase -x` 及混入非 Git Shell 指令走人工审批。
 - `write`、`edit`、`move`、`remove` 执行前保存可恢复快照。总预算 32 MiB，预算不足不修改文件；撤销后立即释放对应内存与活动计数配额（跨同工作区新会话保留未撤销快照，切换工作区或重启后清空）。`remove` 在询问、只读、读写下强制审批，全自动仅在可恢复时执行。撤销先核对当前指纹，冲突生成新差异与一次性确认票据，执行时再复核；禁止直接传 `force`。撤销后下一问同步一次路径，重试不得重复注入。
 - 正常 CLI 启动启用私有 JSONL，嵌入式 `DeskServer` 测试可显式传临时 `state_dir`。历史只读，不能恢复审批或发送状态。单会话 2 MiB、单项目 20 场、最近项目 10 项，大工具结果保留至多 4 KiB 摘要与真实退出状态。切换工作区必须空闲并轮换引擎、规则和会话，旧票据全部失效。
 - 历史分页 `before=0` 取最新 80 条，正整数为排他消息索引，后续使用 `next_before`；前端锁定并发加载，并丢弃切换视图后的旧回包。复制 Markdown 读取全部已保存记录，保持容量截断提示。重命名同样受 2 MiB 预算约束；移除项目记录在删除前检查目录、元数据和所有待删项，拒绝链接与非私有记录。命令重跑走手动审批，不使用自动 Git 授权，也不覆盖手动草稿。
@@ -70,6 +70,7 @@
 | 右侧面板风格、白名单规则与项目推荐交互 | `node tests/drawer-ui-smoke.cjs` |
 | 网页扩展完整往返 | `node tests/extension-smoke.cjs` |
 | 网页回复识别与 Python 分类一致性 | `node tests/watcher-wire-smoke.cjs` |
+| 事件流恢复、换令牌与重连竞态 | `node tests/stream-smoke.cjs`（无第三方依赖） |
 
 - 修改协议识别时，用同组样例验证 Mac、网页和手动预览。修改批量调度或授权时，覆盖单项失败、逐条审批、Git 自动执行后接普通命令审批和回执截断。[命令样例](tests/command-wire-cases.json) · [工具样例](tests/tool-wire-cases.json)
 - 修改页面或扩展时，在构建后运行对应的浏览器脚本。需要可加载 Playwright 的 Node.js 和桌面 Chrome，可用 `PYTHON` 指定工作台解释器。扩展测试在真实 Chrome 中使用合成聊天页面。Gemini Mac App 真机测试使用专门准备的空白临时聊天，报告中分别注明合成桥接、真实 Chrome 和 Mac 真机的实测情况。

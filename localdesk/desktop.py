@@ -68,7 +68,18 @@ class DesktopBridge:
                     raise ValueError("上一条批准正在核对，请稍候。")
                 self.approval = (bridge, ticket, observation)
         try:
-            error = observation.result(timeout=max(0, expires - time.monotonic()))
+            while True:
+                remaining = expires - time.monotonic()
+                if remaining <= 0:
+                    raise FutureTimeout
+                try:
+                    error = observation.result(timeout=remaining)
+                    break
+                except FutureTimeout:
+                    # A timed condition wait can finish slightly early on some
+                    # platforms. Only the original absolute ticket deadline is
+                    # authoritative; retry without extending that deadline.
+                    continue
             if error:
                 raise ValueError(error)
         except FutureTimeout:

@@ -5,8 +5,9 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from localdesk.desktop import DesktopBridge
@@ -65,6 +66,34 @@ class ChatDouble:
 
     def ask(self, name, **args):
         self.messages.put(json.dumps({"tool": name, "args": args}))
+
+
+class ApprovalDeadlineTests(unittest.TestCase):
+    def make_desktop(self):
+        desktop = DesktopBridge(SimpleNamespace())
+        desktop.active = ("bridge",)
+        return desktop
+
+    def test_early_future_timeout_retries_until_absolute_deadline(self):
+        desktop = self.make_desktop()
+        observation = Mock(spec=Future)
+        observation.result.side_effect = FutureTimeout
+        with patch("localdesk.desktop.Future", return_value=observation), patch(
+                "localdesk.desktop.time.monotonic", side_effect=(100.0, 100.75, 101.0)):
+            with self.assertRaisesRegex(ValueError, "过期"):
+                desktop.verify_approval("bridge", "ticket", 101.0)
+        self.assertEqual(observation.result.call_args_list, [call(timeout=1.0), call(timeout=0.25)])
+        self.assertIsNone(desktop.approval)
+
+    def test_fresh_observation_before_deadline_survives_early_timeout(self):
+        desktop = self.make_desktop()
+        observation = Mock(spec=Future)
+        observation.result.side_effect = [FutureTimeout, None]
+        with patch("localdesk.desktop.Future", return_value=observation), patch(
+                "localdesk.desktop.time.monotonic", side_effect=(100.0, 100.75)):
+            desktop.verify_approval("bridge", "ticket", 101.0)
+        self.assertEqual(observation.result.call_args_list, [call(timeout=1.0), call(timeout=0.25)])
+        self.assertIsNone(desktop.approval)
 
 
 class DesktopBridgeTests(unittest.TestCase):

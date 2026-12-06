@@ -158,8 +158,13 @@ def _check_subcommand(name, args, *, mode="write"):
             raise ValueError(_WRITE_REVIEW)
         if name in {"diff", "log", "show", "shortlog"} and (
                 _has_exec_option(args, "--output", "o" if name == "diff" else "")
-                or _has_exec_option(args, "--ext-diff", "")
-                or _has_exec_option(args, "--textconv", "")):
+                or _has_exec_option(args, "--ext-diff", "")):
+            raise ValueError(_WRITE_REVIEW)
+        if name in {"diff", "log", "show", "shortlog", "blame", "grep", "cat-file"} and _has_exec_option(
+                args, "--textconv", ""):
+            raise ValueError(_WRITE_REVIEW)
+        if (name == "cat-file" and _has_exec_option(args, "--filters", "")
+                or name == "blame" and _has_exec_option(args, "--contents", "")):
             raise ValueError(_WRITE_REVIEW)
         if name in {"diff", "grep"} and _has_exec_option(args, "--no-index", ""):
             raise ValueError(_WRITE_REVIEW)

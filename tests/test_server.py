@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from localdesk.engine import Engine, legacy_task_command
-from localdesk.server import DeskServer
+from localdesk.server import DeskHandler, DeskServer
 
 
 class DeskStartupBurstTests(unittest.TestCase):
@@ -249,6 +249,29 @@ class DeskIntegrationTests(unittest.TestCase):
         cross.read()
         self.assertEqual(cross.status, 403)
         conn.close()
+
+    def test_events_stream_releases_client_slot_when_handshake_disconnects(self):
+        # A browser may abort fetch before the response headers reach it. Such
+        # disconnects must not permanently consume all sixteen event slots.
+        headers = {"Host": self.server.authority, "X-Desk-Token": self.server.token}
+        with patch.object(DeskHandler, "end_headers", side_effect=BrokenPipeError):
+            for _ in range(self.server._max_sse_clients + 1):
+                conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+                try:
+                    conn.request("GET", "/api/events", headers=headers)
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        conn.getresponse()
+                finally:
+                    conn.close()
+                self.assertEqual(self.server._sse_clients, 0)
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            conn.request("GET", "/api/events", headers=headers)
+            stream = conn.getresponse()
+            self.assertEqual(stream.status, 200)
+            self.assertTrue(stream.readline().startswith(b"data: "))
+        finally:
+            conn.close()
 
     def test_preview_always_review_blocks_silent_mutation_and_routes_match_frontend(self):
         self.post("policy", {"mode": "write"})

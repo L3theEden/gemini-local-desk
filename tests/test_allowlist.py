@@ -1,6 +1,7 @@
 """Review and execution boundaries for workspace trusted command authorization."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -204,6 +205,66 @@ class DeskAllowlistTests(unittest.TestCase):
             self.assertEqual(staged["state"], "done")
             self.assertEqual(json.loads(staged["reply"])["result"]["exit_code"], 0)
             self.acknowledge("git-write-add")
+
+    def test_read_git_reviews_external_contents_and_configured_filters(self):
+        # These nominally read-only commands can read outside the project or
+        # execute a configured textconv/smudge helper. Keep them behind review.
+        with patch.dict(os.environ, {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull}):
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+            git("init", "-q", "--template=")
+            (self.root / "tracked.txt").write_text("ordinary\n", encoding="utf-8")
+            (self.root / ".gitattributes").write_text("tracked.txt filter=desk diff=desk\n", encoding="utf-8")
+            git("add", "tracked.txt", ".gitattributes")
+            git("-c", "user.name=Desk", "-c", "user.email=desk@example.invalid", "commit", "-qm", "init")
+            git("config", "filter.desk.smudge", "echo DESK_FILTER_MARKER")
+            git("config", "diff.desk.textconv", "echo DESK_TEXTCONV_MARKER")
+            outside = self.root.parent / "outside.txt"
+            outside.write_text("DESK_OUTSIDE_MARKER\n", encoding="utf-8")
+            external_path = shlex.quote(outside.as_posix())
+            commands = (
+                f"git blame --contents {external_path} -- tracked.txt",
+                f"git blame --contents={external_path} -- tracked.txt",
+                f"git blame --conten {external_path} -- tracked.txt",
+                "git blame --textconv -- tracked.txt",
+                "git blame --textc -- tracked.txt",
+                "git cat-file --filters HEAD:tracked.txt",
+                "git cat-file --filt HEAD:tracked.txt",
+                "git cat-file --textconv HEAD:tracked.txt",
+                "git cat-file --textc HEAD:tracked.txt",
+                "git grep --textconv DESK_TEXTCONV",
+                "git grep --textc DESK_TEXTCONV",
+            )
+            self.call("policy", mode="all")
+            self.call("git-policy", level="read")
+            with patch.object(self.server.engine, "execute", wraps=self.server.engine.execute) as execute:
+                for index, command in enumerate(commands):
+                    key = f"git-external-review-{index}"
+                    with self.subTest(command=command):
+                        pending = self.request(key, command)
+                        self.assertEqual(pending["state"], "pending")
+                        execute.assert_not_called()
+                        self.call("cancel", id=pending["preview"]["id"])
+                        self.acknowledge(key)
+
+            # Existing full Git authorization keeps its explicit wider scope.
+            # Running the same commands proves the fixture exercises the helper
+            # and external-file paths, rather than relying on invalid syntax.
+            self.call("git-policy", level="write")
+            for index, (command, marker) in enumerate((
+                (commands[0], "DESK_OUTSIDE_MARKER"),
+                (commands[5], "DESK_FILTER_MARKER"),
+                (commands[7], "DESK_TEXTCONV_MARKER"),
+                (commands[9], "DESK_TEXTCONV_MARKER"),
+            )):
+                key = f"git-explicit-wide-{index}"
+                reply = self.request(key, command)
+                self.assertEqual(reply["state"], "done")
+                result = json.loads(reply["reply"])["result"]
+                self.assertEqual((result["authorization"], result["exit_code"]), ("git", 0), result)
+                self.assertIn(marker, result["output"])
+                self.acknowledge(key)
 
     def test_explicit_git_grant_runs_git_chains_and_leaves_shell_requests_pending(self):
         self.assertFalse(self.call("session")["git_auto"])

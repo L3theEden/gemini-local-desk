@@ -1434,15 +1434,15 @@ class DeskHandler(BaseHTTPRequestHandler):
                 self.reply(503, {"error": "事件流连接过多或工作台正在关闭。"})
                 return
             self.server._sse_clients += 1
-        self.connection.settimeout(25)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.close_connection = True
         try:
+            self.connection.settimeout(25)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.close_connection = True
             with self.server._event_cond:
                 seq = self.server._event_seq
             self.wfile.write(f'data: {{"seq":{seq}}}\n\n'.encode("ascii"))
