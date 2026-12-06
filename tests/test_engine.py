@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from localdesk import chat, engine
+from localdesk import chat, engine, process_exec
 
 
 class EngineTests(unittest.TestCase):
@@ -333,7 +333,7 @@ class EngineTests(unittest.TestCase):
     def test_exiting_process_group_rechecks_permission_error(self):
         proc = Mock(pid=12345)
         with patch.object(os, "killpg", side_effect=[PermissionError(), ProcessLookupError()]) as kill:
-            self.assertIsNone(engine._kill_task(proc))
+            self.assertIsNone(process_exec.kill_task(proc))
         self.assertEqual(kill.call_count, 2)
         proc.wait.assert_called_once()
         proc.kill.assert_not_called()
@@ -341,7 +341,7 @@ class EngineTests(unittest.TestCase):
         proc.wait.side_effect = subprocess.TimeoutExpired("test", 0.1)
         proc.poll.return_value = None
         with patch.object(os, "killpg", side_effect=PermissionError()):
-            self.assertIn("12345", engine._kill_task(proc))
+            self.assertIn("12345", process_exec.kill_task(proc))
         proc.kill.assert_called_once()
 
     def test_task_timeout_and_large_output_preserve_completion_and_history_tail(self):
@@ -351,7 +351,7 @@ class EngineTests(unittest.TestCase):
             "busy": [sys.executable, "-c", "import sys,time; sys.stdout.buffer.write(b'x' * 100000); time.sleep(20)"],
             "large": [sys.executable, "-c", program],
         })
-        with patch.object(engine, "TASK_TIMEOUT", 0.4):
+        with patch.object(process_exec, "TASK_TIMEOUT", 0.4):
             self.assertTrue(self.execute("run", task="busy")["timed_out"])
         result = {"tool": "run", **self.execute("run", task="large")}
         self.assertTrue((self.root / "finished").exists())
@@ -376,9 +376,9 @@ class EngineTests(unittest.TestCase):
         proc.returncode = proc.poll.return_value = 13
         # read would block immediately before the process's final write and exit.
         read = Mock(side_effect=[None, b"last write\n", b""])
-        with patch.object(subprocess, "Popen", return_value=proc), patch.object(engine, "_windows_job", return_value=None), \
-                patch.object(engine, "_kill_task") as cleanup, patch.object(engine, "_pipe_reader", return_value=read):
-            result = engine._run_process(["unused"], self.root)
+        with patch.object(subprocess, "Popen", return_value=proc), patch.object(process_exec, "windows_job", return_value=None), \
+                patch.object(process_exec, "kill_task") as cleanup, patch.object(process_exec, "pipe_reader", return_value=read):
+            result = process_exec.run_process(["unused"], self.root)
         self.assertEqual(result["output"], "last write\n")
         self.assertFalse(result["output_truncated"])
         cleanup.assert_not_called()
