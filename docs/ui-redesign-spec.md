@@ -37,6 +37,18 @@ Gemini Local Desk 的核心价值不是「另一个 AI 聊天框」，而是**�
 | 失败 / Exit 非 0 | `--status-fail` | `#FF5A52` | `#C92A2A` | 仅用于非零退出码、协议异常、文件冲突 |
 | 待审批 / 阻塞 | `--status-pending` | `#F59E0B` | `#B45309` | 仅用于等待人工确认的工具请求 |
 
+### 2.1.1 材质深度、圆角与状态边界
+
+在核心色彩令牌之上，暗色（墨黑留白）与亮色（校样宣白）分别维护独立的深度与边框质感令牌，避免浅色主题发平或暗色主题发闷：
+
+- **统一圆角体系**：常规按钮、筛选输入框、工具回执卡、审批卡、提示条与抽屉控件统一 `4px` 建筑圆角；底部输入槽（`#composer`）与居中模态弹窗统一 `6px` 圆角；行内代码与退出码印章统一 `3px` 圆角。
+- **层次与光影**：
+  - 暗色主题使用克制顶边内高光（`--inset-top`、`--inset-primary`）与深阴影建立层叠秩序；亮色主题使用冷中性微阴影与 `1px` 结构细线呈现校样纸面层次。
+  - 主画布顶部保留极低不透明度的微光渐变（`--canvas-sheen`）；顶栏在时间线向下滚动时通过 `.is-scrolled` 切换边界线与轻阴影分离（`--shadow-header`）。
+  - 右侧检查抽屉与弹窗背景叠加轻度虚化（`backdrop-filter: blur(1.5px–2px)`），与主画布拉开层次而不遮挡语境。
+- **语义左竖线与静态状态环**：审批卡、工具回执卡、白名单模式条与告警条统一采用 `1px` 细外框 + 左侧 `3px` 语义竖线（通过 `--status-pass` / 待批 `--status-pending` / 失败 `--status-fail`）；顶栏与底栏连接圆点使用静态柔和光环（`--ring-pass` / `--ring-fail`），不做常驻闪烁。
+- **统一聚焦环**：所有输入框、筛选框、输入槽与抽屉表单共享温和的朱红聚焦边框与 `3px` 柔和外光环（`--ring-accent`），键盘焦点与鼠标交互保持同一视觉语言。
+
 ### 2.2 字体与三级字号纪律
 
 全站严格限制为 **2 套字体家族** 与 **3 级正文尺度**（首屏所有文字均 >= `13px`）：
@@ -151,13 +163,15 @@ Gemini Local Desk 的核心价值不是「另一个 AI 聊天框」，而是**�
 
 ### 5.2 动效与无障碍
 
-- **统一缓动与时长**：`160ms–220ms`，`cubic-bezier(0.22, 1, 0.36, 1)`，**严禁 `transition: all`**，仅显式过渡 `transform`、`opacity`、`background-color`、`border-color`。
+- **统一缓动与时长**：`160ms–210ms`，`cubic-bezier(0.22, 1, 0.36, 1)`，**严禁 `transition: all`**，仅显式过渡 `transform`、`opacity`、`background-color`、`border-color`、`color`、`box-shadow`、`grid-template-columns` 等明确属性。
 - **标志性微交互（验真落印）**：退出码返回时，状态格执行 `160ms` 轻缩放落位（`scale(1.06) -> scale(1)` + `opacity: 0 -> 1`）。
 - **无障碍**：全局遵循 `@media (prefers-reduced-motion: reduce)`；所有交互控件具备清晰的 `:focus-visible` 朱红焦点环；支持屏幕阅读器 `aria-live="polite"` 播报命令执行完成与退出码。
 
 ---
 
-## 6. 技术选型与工程结构建议
+## 6. 技术选型与实际落地架构
+
+> **当前落地说明**：实际工作台已直接采用**原生 HTML、CSS、JavaScript** 实现于 `localdesk/static/`，零前端构建工具与运行时依赖，由 Python 3.9+ 标准库静态托管并随 `.pyz` 离线分发（详见 [ui-implementation.md](./ui-implementation.md)）。下方框架方案仅作为早期设计参考保留。
 
 配合 Python 3.9+ 标准库后端与 `.pyz` 单文件分发诉求，推荐以下轻量化、零运行时 Node 依赖的前端栈：
 
